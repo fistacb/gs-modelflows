@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from PIL import Image
-from scipy.ndimage import binary_fill_holes, gaussian_filter, median_filter
+from scipy.ndimage import binary_closing, binary_fill_holes, gaussian_filter, percentile_filter
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 from skimage.measure import marching_cubes
@@ -131,10 +131,11 @@ def extract_tsdf_mesh(
     src_ply: Path,
     out_dir: Path,
     *,
-    grid_res: int = 304,
-    render_res: int = 512,
-    tsdf_sigma: float = 0.85,
-    taubin_iters: int = 8,
+    grid_res: int = 384,
+    render_res: int = 1024,
+    tsdf_sigma: float = 0.40,
+    taubin_iters: int = 3,
+    close_radius: int = 2,
     target_height_mm: float = 0.0,
 ) -> dict:
     t0 = time.perf_counter()
@@ -213,11 +214,12 @@ def extract_tsdf_mesh(
         d_u16 = np.asarray(Image.open(rdict["depth"]), dtype=np.float32)
         d_m = (d_u16 * depth_units[i]).astype(np.float32)
         alpha = (np.asarray(Image.open(rdict["color"]).convert("RGBA"), dtype=np.float32)[:, :, 3] / 255.0).astype(np.float32)
-        d_m[alpha < 0.35] = 0.0
-        # 3x3 median filter on valid foreground depth removes 1-pixel ray-punchthrough spikes (pinholes on armor/cloth)
-        # while preserving sharp edges (lips, brow, reliefs, blades) with zero blurring!
-        d_med = median_filter(d_m, size=3)
-        d_m = np.where((alpha >= 0.35) & (d_med > 0.05), d_med, d_m).astype(np.float32)
+        fg = (alpha >= 0.35) & (d_m > 0.05)
+        # 25th-percentile 3x3 filter on foreground depth rejects deeper stochastic ray-punchthrough spikes
+        # without eroding silhouettes or blurring sharp edges (lips, brow, armor reliefs, blades).
+        d_inf = np.where(fg, d_m, 99.0).astype(np.float32)
+        d_p25 = percentile_filter(d_inf, percentile=25, size=3)
+        d_m = np.where(fg | ((alpha >= 0.50) & (d_p25 < 50.0)), np.where(d_p25 < 50.0, d_p25, d_m), 0.0).astype(np.float32)
         cam_data.append((
             torch.from_numpy(cam_pos).to(device),
             torch.from_numpy(R).to(device),
@@ -263,8 +265,12 @@ def extract_tsdf_mesh(
                     in_band = sdf >= -trunc
                     if in_band.any():
                         bidx = vidx[in_band]
-                        acc_tsdf[bidx] += torch.clamp(sdf[in_band] / trunc, -1.0, 1.0)
-                        acc_w[bidx] += 1.0
+                        s_val = sdf[in_band]
+                        # Downweight far free-space votes (sdf > trunc) so stochastic ray punchthrough on
+                        # layered/mossy splats cannot override solid surface votes and carve micro-pits.
+                        w = torch.where(s_val > trunc, torch.full_like(s_val, 0.20), torch.ones_like(s_val))
+                        acc_tsdf[bidx] += torch.clamp(s_val / trunc, -1.0, 1.0) * w
+                        acc_w[bidx] += w
 
             # Unobserved interior voxels are sealed inside (-0.5); require >= 3 consistent empty views & weak surface
             # evidence to carve empty space (prevents 1-pixel splat-gap pinholes).
@@ -279,8 +285,13 @@ def extract_tsdf_mesh(
 
     fusion_sec = time.perf_counter() - t_f0
 
-    # Seal only internal pinholes without morphological dilation/closing that blurs fine reliefs
+    # Seal internal cavities and sub-nozzle surface pinholes without melting macro reliefs/features
     inside = binary_fill_holes(tsdf_vol < 0.0)
+    if close_radius > 0:
+        r = int(close_radius)
+        zz, yy, xx = np.ogrid[-r : r + 1, -r : r + 1, -r : r + 1]
+        ball = (xx * xx + yy * yy + zz * zz) <= (r * r + 0.5)
+        inside = binary_fill_holes(binary_closing(inside, structure=ball))
     tsdf_clean = np.where(inside, np.minimum(tsdf_vol, -0.08), np.maximum(tsdf_vol, 0.02)).astype(np.float32)
     if tsdf_sigma > 0.0:
         tsdf_clean = gaussian_filter(tsdf_clean, sigma=float(tsdf_sigma))
@@ -330,17 +341,21 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Extract a sharp, smooth mesh from 3DGS .ply via vork 36-view 16-bit depth TSDF Fusion.")
     ap.add_argument("--ply", type=Path, required=True, help="Input Z-up 3DGS .ply file.")
     ap.add_argument("--out-dir", type=Path, required=True, help="Output directory.")
-    ap.add_argument("--grid-res", type=int, default=320, help="TSDF voxel resolution (default 320).")
-    ap.add_argument("--tsdf-sigma", type=float, default=0.35, help="Light Gaussian smoothing sigma on TSDF volume (default 0.35).")
-    ap.add_argument("--taubin-iters", type=int, default=2, help="Light volume-preserving Taubin smoothing iterations (default 2).")
+    ap.add_argument("--grid-res", type=int, default=384, help="TSDF voxel resolution (default 384).")
+    ap.add_argument("--render-res", type=int, default=1024, help="vork depth render resolution (default 1024).")
+    ap.add_argument("--tsdf-sigma", type=float, default=0.40, help="Light Gaussian smoothing sigma on TSDF volume (default 0.40).")
+    ap.add_argument("--taubin-iters", type=int, default=3, help="Light volume-preserving Taubin smoothing iterations (default 3).")
+    ap.add_argument("--close-radius", type=int, default=2, help="Sub-nozzle 3D closing radius in voxels to seal surface pinholes (default 2, 0 to disable).")
     ap.add_argument("--target-height-mm", type=float, default=0.0, help="Optional target height in mm (0 = keep original scale).")
     args = ap.parse_args()
     extract_tsdf_mesh(
         args.ply,
         args.out_dir,
         grid_res=args.grid_res,
+        render_res=args.render_res,
         tsdf_sigma=args.tsdf_sigma,
         taubin_iters=args.taubin_iters,
+        close_radius=args.close_radius,
         target_height_mm=args.target_height_mm,
     )
 
