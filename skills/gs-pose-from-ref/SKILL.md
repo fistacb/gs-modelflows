@@ -59,3 +59,21 @@ python skills/gs-pose-from-ref/scripts/pose_from_ref.py \
 - `--keypoints-json path.json`：2D 自動検出の代わりに手動/外部指定の 17 関節 JSON を使用。
 - `--overrides-json path.json`：特定ボーンのオイラー角微調整を上書き適用。
 - `--no-qa`：QA 比較シートのレンダリングをスキップして `.ply` のみ高速出力。
+
+---
+
+## 動画モーション転写 ＆ スプライト一気通貫（[pose_from_video.py](./scripts/pose_from_video.py)）
+
+スマホの自撮り動画やフリー素材動画（MP4 / WebM / MOV / GIF）から FFmpeg でコマ抜きし、全フレーム GPU 骨格推定＋時間方向ガウシアン平滑化＋DQS 変形を行い、**並走比較 GIF** と **HD-2D 透過スプライトシート＆GIF（`--to-sprite`）** を一括出力します。
+
+```powershell
+python skills/gs-pose-from-ref/scripts/pose_from_video.py \
+  --ref-video work/pose_ref_poc/videos/human_jumping_jacks.webm \
+  --char-v1 work/hood-01/05_rig/v1 \
+  --out-dir work/pose_ref_poc/hood_human_jj \
+  --start 3.0 \
+  --fps 8.0 \
+  --max-frames 16 \
+  --to-sprite \
+  --sprite-size 128
+```
