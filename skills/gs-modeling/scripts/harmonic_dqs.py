@@ -572,21 +572,21 @@ def compute_harmonic_skin_weights(
     head_joint_z = float(bones["head"]["head"][2])
     armpit_z = sh_z - 0.068
 
-    # Auto-detect hanging back capes / cloak skirts (extending clearly behind the spine/hip plane or flared wide below the arms)
-    # so they follow the torso (chest/spine_lower) instead of collapsing into arms or legs.
+    # Auto-detect hanging back capes / cloak skirts (extending clearly behind the spine/hip plane)
+    # so they follow the torso smoothly from shoulder to hem without mid-waist pinching or leg capture.
     spine_back_y = max(
         float(bones["spine_lower"]["head"][1]),
         float(bones["chest"]["head"][1]),
         float(bones["thigh_L"]["head"][1]),
         float(bones["thigh_R"]["head"][1]),
     )
+    # Exclude only the outer shoulder-tip overhang directly behind the T-pose arms so it blends smoothly
+    not_shoulder_tip = ~((np.abs(bxyz[:, 0] - face_cx) > sh_hw + 0.09) & (bxyz[:, 2] > armpit_z - 0.08))
     cape_core = (
-        (
-            (bxyz[:, 1] > spine_back_y + 0.048)
-            | ((np.abs(bxyz[:, 0] - face_cx) > sh_hw + 0.065) & (bxyz[:, 2] < arm_min_z - 0.03) & (bxyz[:, 1] > spine_back_y + 0.015))
-        )
-        & (bxyz[:, 2] <= armpit_z - 0.09)
+        (bxyz[:, 1] > spine_back_y + 0.042)
+        & (bxyz[:, 2] <= neck_z - 0.01)
         & (bxyz[:, 2] >= 0.18)
+        & not_shoulder_tip
         & ~(arm_core_L | arm_core_R)
     )
 
