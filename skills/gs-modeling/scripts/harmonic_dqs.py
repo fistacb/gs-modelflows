@@ -530,12 +530,28 @@ def compute_harmonic_skin_weights(
             d = np.where(bxyz[:, 2] < neck_z - 0.01, d + 0.35, d * 0.85)
         dists[:, bi] = d
 
-    # Segment outer arm cores via 3D CC + upper-arm cylinder (automatically adapts to T-pose & A-pose!)
+    # Segment outer arm cores via 3D CC + upper-arm cylinder, bounded by an anatomical arm tube
+    # so capes, cloaks, or wide hanging sleeves touching the shoulders/arms are never swallowed into arm_core.
     arm_core_L = np.zeros(nb, dtype=bool)
     arm_core_R = np.zeros(nb, dtype=bool)
     arm_cut_x = max(sh_hw + 0.045, sh_hw * 1.45)
     for side, sgn, mask_out in (("L", +1.0, arm_core_L), ("R", -1.0, arm_core_R)):
-        cand = np.where(((bxyz[:, 0] - face_cx) * sgn > arm_cut_x) & (bxyz[:, 2] >= arm_min_z) & (bxyz[:, 2] <= sh_z + 0.09))[0]
+        # Compute minimum distance to actual arm bone segments on this side
+        arm_bnames = [b for b in (f"upper_arm_{side}", f"forearm_{side}", f"forearm_twist_{side}", f"hand_{side}") if b in bones]
+        d_arm_tube = np.full(nb, 1e6, dtype=np.float32)
+        for ab in arm_bnames:
+            d_arm_tube = np.minimum(
+                d_arm_tube,
+                dist_to_segment(bxyz, np.asarray(bones[ab]["head"], np.float32), np.asarray(bones[ab]["tail"], np.float32)),
+            )
+        in_arm_tube = d_arm_tube <= 0.068
+
+        cand = np.where(
+            ((bxyz[:, 0] - face_cx) * sgn > arm_cut_x)
+            & (bxyz[:, 2] >= arm_min_z)
+            & (bxyz[:, 2] <= sh_z + 0.09)
+            & in_arm_tube
+        )[0]
         if len(cand) >= 20:
             cxyz = bxyz[cand]
             adj_c = cKDTree(cxyz).sparse_distance_matrix(cKDTree(cxyz), max_distance=0.016, output_type="coo_matrix")
@@ -550,28 +566,50 @@ def compute_harmonic_skin_weights(
         rel = bxyz - h_ua[None, :]
         s_ua = (rel @ u_ua) / l_ua
         perp_ua = np.linalg.norm(rel - (s_ua * l_ua)[:, None] * u_ua[None, :], axis=1)
-        ua_cyl = (s_ua >= 0.28) & (s_ua <= 1.05) & (perp_ua <= 0.072) & ((bxyz[:, 0] - face_cx) * sgn > sh_hw + 0.025)
+        ua_cyl = (s_ua >= 0.28) & (s_ua <= 1.05) & (perp_ua <= 0.064) & ((bxyz[:, 0] - face_cx) * sgn > sh_hw + 0.025)
         mask_out |= ua_cyl
 
     head_joint_z = float(bones["head"]["head"][2])
     armpit_z = sh_z - 0.068
+
+    # Auto-detect hanging back capes / cloak skirts (extending clearly behind the spine/hip plane or flared wide below the arms)
+    # so they follow the torso (chest/spine_lower) instead of collapsing into arms or legs.
+    spine_back_y = max(
+        float(bones["spine_lower"]["head"][1]),
+        float(bones["chest"]["head"][1]),
+        float(bones["thigh_L"]["head"][1]),
+        float(bones["thigh_R"]["head"][1]),
+    )
+    cape_core = (
+        (
+            (bxyz[:, 1] > spine_back_y + 0.048)
+            | ((np.abs(bxyz[:, 0] - face_cx) > sh_hw + 0.065) & (bxyz[:, 2] < arm_min_z - 0.03) & (bxyz[:, 1] > spine_back_y + 0.015))
+        )
+        & (bxyz[:, 2] <= armpit_z - 0.09)
+        & (bxyz[:, 2] >= 0.18)
+        & ~(arm_core_L | arm_core_R)
+    )
+
     torso_core = (
         ((np.abs(bxyz[:, 0] - face_cx) < sh_hw * 1.05) & (bxyz[:, 2] >= hip_z - 0.02) & (bxyz[:, 2] <= neck_z + 0.02))
         | ((np.abs(bxyz[:, 0] - face_cx) < sh_hw + 0.024) & (bxyz[:, 2] >= hip_z - 0.02) & (bxyz[:, 2] <= armpit_z))
     ) & ~(arm_core_L | arm_core_R)
     waist_core = (np.abs(bxyz[:, 0] - face_cx) < sh_hw + 0.050) & (bxyz[:, 2] >= hip_z - 0.02) & (bxyz[:, 2] <= armpit_z - 0.065) & ~(arm_core_L | arm_core_R)
     head_core = bxyz[:, 2] > head_joint_z + 0.004
-    leg_core = (bxyz[:, 2] < hip_z - 0.02) & ~(arm_core_L | arm_core_R)
+    leg_core = (bxyz[:, 2] < hip_z - 0.02) & ~(arm_core_L | arm_core_R | cape_core)
 
-    pinned = torso_core | waist_core | arm_core_L | arm_core_R | head_core | leg_core
+    pinned = torso_core | waist_core | cape_core | arm_core_L | arm_core_R | head_core | leg_core
     is_arm_b_L = np.array([b.endswith("_L") and b.startswith(("upper_arm_", "forearm_", "hand_")) for b in skin_bones])
     is_arm_b_R = np.array([b.endswith("_R") and b.startswith(("upper_arm_", "forearm_", "hand_")) for b in skin_bones])
     is_torso_b = np.array([b in ("spine_lower", "chest", "neck", "clavicle_L", "clavicle_R") for b in skin_bones])
+    is_cape_b = np.array([b in ("spine_lower", "chest") for b in skin_bones])
     is_head_b = np.array([b == "head" for b in skin_bones])
     is_leg_b = np.array([b.startswith(("thigh_", "shin_", "foot_")) for b in skin_bones])
 
     dists_pin = dists.copy()
     dists_pin[torso_core | waist_core] = np.where(is_torso_b[None, :], dists_pin[torso_core | waist_core], 10.0)
+    if np.any(cape_core) and np.any(is_cape_b):
+        dists_pin[cape_core] = np.where(is_cape_b[None, :], dists_pin[cape_core], 10.0)
     dists_pin[arm_core_L] = np.where(is_arm_b_L[None, :], dists_pin[arm_core_L], 10.0)
     dists_pin[arm_core_R] = np.where(is_arm_b_R[None, :], dists_pin[arm_core_R], 10.0)
     dists_pin[head_core] = np.where(is_head_b[None, :], dists_pin[head_core], 10.0)
