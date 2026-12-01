@@ -19,11 +19,15 @@ description: >-
 > **重要（3D プリント／単色クレイ向けの入力分岐）**:
 > `gs-modeling` で制作したキャラクターを 3D プリントや単色メッシュ化する場合は、Stage 4 で可動目用に眼窩を彫り込んだ `05_rig/v1/master.ply` ではなく、**眼窩彫り込み前の `03_body/body.ply`** に `rig_skeleton.json` でポーズを適用した `.ply` を入力に使うこと。これにより、単色クレイ時に眼窩が骸骨状の穴や睨みスリットとして露出するのを防ぎ、未塗装フィギュア原型のような自然な顔プロポーションを保てる。
 
-1. **ガウシアン密度場からのサーフェス抽出（`extract_density_mesh.py`）**
-   - 低不透明度のハロー・浮遊ノイズを除外（既定 `opacity >= 0.20`）し、薄すぎるサーフェルを最小スケール（既定 `0.0016`）でわずかに肉付けしてサンプリングの隙間を塞ぐ。
-   - 3D ボクセルグリッド（既定 `420` 分割）上で**異方性ガウシアン共分散（回転クォータニオン＋3軸スケール）**による正確な楕円体マハラノビス距離で密度場を評価する（`GS_COMFYUI_DIR` が指定されていれば ComfyUI の GPU `_splat_density` を使用し、未指定時は PyTorch ネイティブの異方性密度計算を使用）。※等方球近似はサーフェルがポップコーン状に膨らむ原因になるため使用しない。
-   - **凹部保護ソリッド充填（`fill_volume`）**: 6 近傍の 3D モルフォロジー閉処理（既定 `closing=2`）→ 純粋な `binary_fill_holes` → 最大連結成分抽出で中実ボリュームを生成。※従来の 3 軸スキャンライン充填はフード奥や前髪・マント内側などの凹空間を誤って埋めてしまうため既定 OFF（必要時のみ `--scanline-fill`）。
-   - 最小限の段差取りガウシアン平滑化（既定 `sigma=0.55`）後、Marching Cubes（`level=0.50`）でメッシュを抽出し `.npz`（＋任意で `.obj`）へ保存する。
+1. **サーフェス抽出（推奨：`extract_vork_tsdf_mesh.py` ／ 従来：`extract_density_mesh.py`）**
+   - **`vork` 多視点 16-bit 深度 TSDF Fusion（推奨・高精細＆印刷向け滑らか仕上げ）**：
+     - `vork` で周囲 36 視点の 16-bit レイトレース深度＋透過マスクを一括撮影（約 2.5 秒）し、GPU 上で 3D TSDF 統合＋未観測内部ソリッド閉塞＋ガウシアン平滑化（既定 `sigma=0.95`）＋体積保持 Taubin スムージング（既定 `iters=10`）を実行。
+     - 従来の密度場方式より顔（眉・目・鼻）・枝角・鎧レリーフ・刃がシャープに出つつ、腰布や表面の不要なブツブツを滑らかに整理した `.glb` ＆ Blender 受け渡し用 Z-up `.obj` を約 30 秒で出力する。
+   - **従来のガウシアン密度場抽出（`extract_density_mesh.py`、`vork` 不在時）**：
+     - 低不透明度のハロー・浮遊ノイズを除外（既定 `opacity >= 0.20`）し、薄すぎるサーフェルを最小スケール（既定 `0.0016`）でわずかに肉付けしてサンプリングの隙間を塞ぐ。
+     - 3D ボクセルグリッド（既定 `420` 分割）上で**異方性ガウシアン共分散（回転クォータニオン＋3軸スケール）**による正確な楕円体マハラノビス距離で密度場を評価する（`GS_COMFYUI_DIR` が指定されていれば ComfyUI の GPU `_splat_density` を使用し、未指定時は PyTorch ネイティブの異方性密度計算を使用）。※等方球近似はサーフェルがポップコーン状に膨らむ原因になるため使用しない。
+     - **凹部保護ソリッド充填（`fill_volume`）**: 6 近傍の 3D モルフォロジー閉処理（既定 `closing=2`）→ 純粋な `binary_fill_holes` → 最大連結成分抽出で中実ボリュームを生成。※従来の 3 軸スキャンライン充填はフード奥や前髪・マント内側などの凹空間を誤って埋めてしまうため既定 OFF（必要時のみ `--scanline-fill`）。
+     - 最小限の段差取りガウシアン平滑化（既定 `sigma=0.55`）後、Marching Cubes（`level=0.50`）でメッシュを抽出し `.npz`（＋任意で `.obj`）へ保存する。
 
 2. **Blender ボクセルリメッシュ・エッジ保存バイラテラル法線ノイズ除去・水密 STL 出力（`assemble_watertight_stl.py`）**
    - 人物メッシュ（`--body-npz` / `--body-obj`）と、任意のプロップ（`--extra-mesh`）および円形台座（`--add-base`）を処理し、Blender の `REMESH` モディファイア（`VOXEL`, 人物目安 `voxel_size=0.00175〜0.0024`）で水密化する。
@@ -40,7 +44,18 @@ description: >-
 
 ## 実行コマンド例
 
-### Step 1: 3DGS `.ply` → 密度場サーフェスメッシュ（`.npz` / `.obj`）
+### Step 1（推奨）: `vork` 36 視点 16-bit 深度 TSDF 抽出（`.glb` ＋ Blender 用 Z-up `.obj`）
+
+```bash
+python skills/gs-to-mesh/scripts/extract_vork_tsdf_mesh.py \
+  --ply work/my-char/posed.ply \
+  --out-dir work/my-char/mesh_tsdf \
+  --grid-res 304 \
+  --tsdf-sigma 0.95 \
+  --taubin-iters 10
+```
+
+### Step 1（従来・密度場）: 3DGS `.ply` → 密度場サーフェスメッシュ（`.npz` / `.obj`）
 
 ```bash
 python skills/gs-to-mesh/scripts/extract_density_mesh.py \
