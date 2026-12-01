@@ -25,14 +25,16 @@ description: >-
    - **凹部保護ソリッド充填（`fill_volume`）**: 6 近傍の 3D モルフォロジー閉処理（既定 `closing=2`）→ 純粋な `binary_fill_holes` → 最大連結成分抽出で中実ボリュームを生成。※従来の 3 軸スキャンライン充填はフード奥や前髪・マント内側などの凹空間を誤って埋めてしまうため既定 OFF（必要時のみ `--scanline-fill`）。
    - 最小限の段差取りガウシアン平滑化（既定 `sigma=0.55`）後、Marching Cubes（`level=0.50`）でメッシュを抽出し `.npz`（＋任意で `.obj`）へ保存する。
 
-2. **Blender ボクセル結合・エッジ保存バイラテラル法線ノイズ除去・一体 STL 出力（`assemble_watertight_stl.py`）**
-   - 人物メッシュ（`--body-npz` / `--body-obj`）と、任意のプロップ（`--extra-mesh`）および円形台座（`--add-base`）を結合し、Blender の `REMESH` モディファイア（`VOXEL`, 既定 `voxel_size=0.0024`）で完全一体化する。
+2. **Blender ボクセルリメッシュ・エッジ保存バイラテラル法線ノイズ除去・水密 STL 出力（`assemble_watertight_stl.py`）**
+   - 人物メッシュ（`--body-npz` / `--body-obj`）と、任意のプロップ（`--extra-mesh`）および円形台座（`--add-base`）を処理し、Blender の `REMESH` モディファイア（`VOXEL`, 人物目安 `voxel_size=0.00175〜0.0024`）で水密化する。
+   - **武器・持ち物がある場合の分離リメッシュ原則（握り癒着防止）**: キャラ本体と武器（槍・剣など）を `Join` してから 1 回のボクセルリメッシュにかけると、手の指と武器の柄の隙間が溶けて塊に癒着する。武器持ちポーズでは**キャラ本体（`voxel ~0.00175`）と武器（`voxel ~0.00145`）を別々に密度場抽出・別々にボクセルリメッシュ＆平滑化**し、それぞれ `nonmanifold_edges == 0`・1 連結を確認してから同一座標・同一実寸スケールで STL / GLB 書き出しする（スライサーが非癒着のまま正常に処理できる）。
    - **浮遊ゴミ除去＆水密チェック**: 連結成分解析で極小の浮遊片を削除し、三角化＋法線再計算を行い、**非多様体エッジ（`nonmanifold_edges == 0`）** を検証する。
-   - **エッジ保存バイラテラル法線フィルタリング（`bilateral_normal_denoise`）**: 既定 `--bilateral-iters 18 --bilateral-sigma 0.45 --bilateral-vert-iters 12` で、法線が近い滑らかな面（顔・フード・マント）のガタツキだけを滑らかにし、法線が大きく変化するディテール稜線（前髪・花飾り・リボン・スカートフリル・台座エッジ）は自動保存する。
+   - **エッジ保存バイラテラル法線フィルタリング（`bilateral_normal_denoise`）**:
+     - 標準の強い平滑化（`--bilateral-iters 18 --bilateral-vert-iters 12`）は細かい鎧・顔ディテールを溶かしやすく、逆に弱すぎる設定（`iters 4 / closing 1`）は 3DGS スプラットの粒々によるざらつきが残る。**細密キャラ／フィギュア原型では `closing 2 / smooth-sigma ~0.50` ＋ `bilateral_normal_denoise(n_normal_iters=8..10, sigma_r=0.42..0.43, n_vert_iters=5..6)` を推奨**する。
    - **底面接地＆実寸スケール**: 底面をわずかに平坦クリップして `Z = 0` に接地させ、`--base-diameter-mm`（例：ミニチュア 1 インチ規格 `25.4 mm`）または `--target-height-mm` に合わせてスケーリングし、`.stl`（＋任意で `.glb`）と検証 JSON レポートを出力する。
 
-3. **6 方向クレイ比較 QA（`--render-qa-dir`）**
-   - Cycles クレイマテリアルで `0°, 45°, 90°, 180°, 225°, 270°` の 6 方向をレンダリングし、元の 3DGS スプラット（Spark レンダリング）と輪郭・ポーズ・接地・細部残存を比較確認する。
+3. **6 方向クレイ比較 QA（`--render-qa-dir` ＆ Workbench+Cavity）**
+   - Cycles クレイマテリアル（またはディテール・ざらつき確認に優れた **Blender Workbench + STUDIO ライト + Cavity 両方向強調**）で多方向およびバストアップをレンダリングし、元の 3DGS スプラット（Spark レンダリング）と輪郭・ポーズ・握り境界・接地・表面の滑らかさを比較確認する。
 
 ---
 
