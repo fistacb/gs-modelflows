@@ -93,26 +93,40 @@ def estimate_normals_and_ao(xyz: np.ndarray, opacity_prob: np.ndarray, k: int = 
         s_bin = (surf_xyz[:, 2] >= lo) & (surf_xyz[:, 2] <= hi)
         z_frac = (0.5 * (lo + hi) - z_min) / h
         if z_frac < 0.48:
-            # Lower half: separate left/right centers for bifurcated legs
+            # Lower half: separate left/right horizontal centers for bifurcated legs (cylindrical outward, dz=0)
             for sign_mask, s_side in (
                 (in_bin & (xyz[:, 0] >= cx_med), s_bin & (surf_xyz[:, 0] >= cx_med)),
                 (in_bin & (xyz[:, 0] < cx_med), s_bin & (surf_xyz[:, 0] < cx_med)),
             ):
                 if sign_mask.any():
                     c = np.median(surf_xyz[s_side], axis=0) if s_side.sum() > 20 else np.array([cx_med, cy_med, 0.5 * (lo + hi)])
-                    outward_ref[sign_mask] = xyz[sign_mask] - c
+                    vec = xyz[sign_mask] - c
+                    vec[:, 2] = 0.0
+                    outward_ref[sign_mask] = vec
         else:
             c = np.median(surf_xyz[s_bin], axis=0) if s_bin.sum() > 20 else np.array([cx_med, cy_med, 0.5 * (lo + hi)])
-            outward_ref[in_bin] = xyz[in_bin] - c
+            vec = xyz[in_bin] - c
+            # Cylindrical outward (dz=0) prevents vertical sawtooth normal bands at slice boundaries;
+            # gently add upward +Z only near the crown of the head (z_frac > 0.88).
+            vec[:, 2] = np.clip((z_frac - 0.88) / 0.12, 0.0, 1.0) * 0.06 * h
+            outward_ref[in_bin] = vec
 
     # Ensure points outside z_bins also get valid outward vector
     zero_ref = np.linalg.norm(outward_ref, axis=1) < 1e-6
     if zero_ref.any():
         outward_ref[zero_ref] = xyz[zero_ref] - np.array([cx_med, cy_med, 0.5 * (z_min + z_max)])
 
-    flip = np.einsum("ni,ni->n", normals, outward_ref) < 0.0
+    outward_unit = normalize(outward_ref)
+    flip = np.einsum("ni,ni->n", normals, outward_unit) < 0.0
     normals[flip] *= -1.0
     normals = normalize(normals)
+
+    # Confidence-weighted surface normal fusion:
+    # Where dense interior splats pull PCA normals sideways/inward (dot < 0.35), smoothly fall back
+    # to the clean outward ellipsoid normal so anime faces and thin cloths never develop bruise-like dark patches.
+    align = np.clip(np.einsum("ni,ni->n", normals, outward_unit), 0.0, 1.0)
+    pca_conf = np.clip((align - 0.25) / 0.50, 0.0, 1.0) * (1.0 - 0.45)  # max 55% PCA + 45% smooth outward shell
+    normals = normalize(pca_conf[:, None] * normals + (1.0 - pca_conf[:, None]) * outward_unit)
 
     # Smooth normals over k=32 neighbors so thin cloths and anime faces shade cleanly without blotches
     k_sm = min(32, len(surf_tree_pts))
