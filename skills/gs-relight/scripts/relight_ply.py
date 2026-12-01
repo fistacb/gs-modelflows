@@ -96,12 +96,15 @@ def march_voxel_visibility(
     dims: np.ndarray,
     steps_vox: tuple[float, ...],
     density_scale: float = 0.55,
+    normals: np.ndarray | None = None,
+    normal_bias_vox: float = 0.0,
 ) -> np.ndarray:
-    """Raymarch through 3D occupancy grid along `dirs` (shape (3,) or (N,3)); returns visibility in [0, 1]."""
+    """Raymarch through 3D occupancy grid along `dirs` with optional normal bias to eliminate shadow acne."""
     accum = np.zeros(len(xyz), dtype=np.float64)
+    origin = xyz if (normals is None or normal_bias_vox <= 0.0) else (xyz + normals * (normal_bias_vox * voxel_size))
     d = dirs[None, :] if dirs.ndim == 1 else dirs
     for s in steps_vox:
-        q = xyz + d * (s * voxel_size)
+        q = origin + d * (s * voxel_size)
         qi = np.floor((q - p_min) / voxel_size).astype(int)
         in_b = (
             (qi[:, 0] >= 0) & (qi[:, 0] < dims[0]) &
@@ -112,6 +115,22 @@ def march_voxel_visibility(
             qic = qi[in_b]
             accum[in_b] += occ[qic[:, 0], qic[:, 1], qic[:, 2]]
     return np.exp(-density_scale * accum)
+
+
+def smooth_scalar_field(
+    vals: np.ndarray,
+    vis_mask: np.ndarray,
+    sub_idx: np.ndarray | None,
+    nn_sm: np.ndarray,
+    iters: int = 3,
+) -> np.ndarray:
+    """Spatially smooth a per-splat scalar field over surface neighbors to remove voxel stepping/acne."""
+    out = vals.astype(np.float64, copy=True)
+    for _ in range(iters):
+        v_surf = out[vis_mask]
+        v_tree = v_surf[sub_idx] if sub_idx is not None else v_surf
+        out = v_tree[nn_sm].mean(axis=1)
+    return out
 
 
 def estimate_normals_and_ao(xyz: np.ndarray, opacity_prob: np.ndarray, k: int = 18, smooth_iters: int = 4):
@@ -205,7 +224,7 @@ def estimate_normals_and_ao(xyz: np.ndarray, opacity_prob: np.ndarray, k: int = 
         c_tree = c_surf[sub_idx] if sub_idx is not None else c_surf
         raw_conc = c_tree[nn_sm].mean(axis=1)
     ao = np.clip(ground_ao * raw_conc, 0.60, 1.0)
-    return normals, ao, (z_min, z_max, cx_med, cy_med)
+    return normals, ao, (z_min, z_max, cx_med, cy_med), (vis_mask, sub_idx, nn_sm)
 
 
 PRESETS = {
@@ -343,14 +362,14 @@ def relight(
     srgb = np.clip(np.stack([0.5 + SH_C0 * data[f"f_dc_{i}"] for i in range(3)], axis=1), 0.0, 1.0)
     albedo = srgb_to_linear(srgb)
 
-    normals, ao, (z_min, z_max, cx, cy) = estimate_normals_and_ao(xyz, op_prob)
+    normals, ao, (z_min, z_max, cx, cy), (vis_mask, sub_idx, nn_sm) = estimate_normals_and_ao(xyz, op_prob)
     h = max(z_max - z_min, 1e-4)
 
     # Build 3D voxel occupancy grid for soft self-shadowing & exterior-only rim visibility
     occ, p_min, voxel_size, dims = build_occupancy_grid(xyz, op_prob, grid_res=88)
     key_dir = normalize(np.array(cfg["key_dir"], dtype=np.float64))
 
-    # Raymarch toward key light: casts real soft shadows from hood brim, cape, arms, etc.
+    # Raymarch toward key light with normal bias + spatial smoothing to eliminate shadow acne
     shadow_vis = march_voxel_visibility(
         xyz,
         key_dir,
@@ -358,10 +377,14 @@ def relight(
         p_min,
         voxel_size,
         dims,
-        steps_vox=(2.5, 4.5, 7.0, 10.0, 14.0, 19.0, 25.0),
-        density_scale=0.52 if style == "anime" else 0.35,
+        steps_vox=(3.0, 5.5, 8.5, 12.0, 16.5, 22.0, 28.0),
+        density_scale=0.48 if style == "anime" else 0.35,
+        normals=normals,
+        normal_bias_vox=2.2,
     )
-    # Raymarch outward along surface normal: interior cavity walls (inside hood / cape lining) hit the outer shell -> 0!
+    shadow_vis = smooth_scalar_field(shadow_vis, vis_mask, sub_idx, nn_sm, iters=3)
+
+    # Raymarch outward along surface normal with normal bias + smoothing to cleanly separate cavities from exterior
     exterior_vis = march_voxel_visibility(
         xyz,
         normals,
@@ -369,9 +392,12 @@ def relight(
         p_min,
         voxel_size,
         dims,
-        steps_vox=(2.5, 5.0, 8.5, 13.0, 18.0),
-        density_scale=0.85,
+        steps_vox=(3.0, 6.0, 10.0, 15.0, 20.0),
+        density_scale=0.80,
+        normals=normals,
+        normal_bias_vox=2.0,
     )
+    exterior_vis = smooth_scalar_field(exterior_vis, vis_mask, sub_idx, nn_sm, iters=3)
 
     # Mildly compress extreme baked highlights/shadows
     if delight_strength > 0.0:
@@ -389,8 +415,17 @@ def relight(
     rim_mask = ((1.0 - ndotv) ** float(cfg["rim_power"])) * (exterior_vis ** 1.6) * (0.20 + 0.80 * shadow_vis)
     rim_hemi = 0.35 + 0.65 * np.clip(ndotl_raw * 0.5 + 0.5, 0.0, 1.0)
 
+    # Precompute anime softened face normals if needed so point lights also shade anime faces cleanly
+    z_frac = (xyz[:, 2] - z_min) / h
+    face_zone = smoothstep(0.62, 0.74, z_frac) * smoothstep(0.25, 0.72, ndotv) * (exterior_vis > 0.12)
+    n_shade = normals.copy()
+    if style == "anime":
+        n_shade[:, 0] *= (1.0 - 0.65 * face_zone)
+        n_shade = normalize(n_shade)
+
     # Optional point lights & cyan gem glow (computed for both styles)
     extra_irr = np.zeros_like(albedo)
+    pl_wrap = 0.60 if style == "anime" else 0.35
     for pl in cfg.get("point_lights", []):
         pr = pl["pos_rel"]
         lpos = np.array([cx + pr[0] * h, cy + pr[1] * h, z_min + pr[2] * h], dtype=np.float64)
@@ -398,7 +433,7 @@ def relight(
         dist = np.linalg.norm(vec, axis=1)
         ldir = vec / np.maximum(dist[:, None], 1e-6)
         atten = 1.0 / (1.0 + (dist / (pl["radius"] * h)) ** 2)
-        pdiff = np.clip((np.einsum("ni,ni->n", normals, ldir) + 0.35) / 1.35, 0.0, 1.0)
+        pdiff = np.clip((np.einsum("ni,ni->n", n_shade, ldir) + pl_wrap) / (1.0 + pl_wrap), 0.0, 1.0)
         extra_irr += (atten * pdiff)[:, None] * (np.array(pl["color"], dtype=np.float64) * pl["strength"])
 
     emissive_mask = np.zeros(len(xyz), dtype=bool)
@@ -414,32 +449,43 @@ def relight(
             extra_irr += (atten * pdiff)[:, None] * (np.array([0.15, 0.78, 1.00]) * gem_light_strength)
 
     if style == "anime":
-        # Anime-style shading:
-        # 1. Soften cylindrical X-curvature on the upper front face so anime faces don't get muddy vertical nose-split shadows
-        z_frac = (xyz[:, 2] - z_min) / h
-        face_zone = smoothstep(0.62, 0.74, z_frac) * smoothstep(0.30, 0.75, ndotv) * (exterior_vis > 0.15)
-        n_anime = normals.copy()
-        n_anime[:, 0] *= (1.0 - 0.55 * face_zone)
-        n_anime = normalize(n_anime)
+        # Anime-style shading using softened face normals `n_shade`
+        n_anime = n_shade
 
         ndotl_a = np.einsum("ni,i->n", n_anime, key_dir)
-        # Clean stylized cel-soft ramp driven by BOTH softened normal AND real 3D voxel self-shadow (e.g. hood brim!)
-        n_term = smoothstep(-0.32, 0.42, ndotl_a)
-        s_term = smoothstep(0.18, 0.85, shadow_vis)
-        lit_factor = np.clip(n_term * (0.28 + 0.72 * s_term), 0.0, 1.0)
+        # Clean stylized cel-soft ramp driven by BOTH softened normal AND smooth 3D voxel self-shadow
+        n_term = smoothstep(-0.34, 0.42, ndotl_a)
+        s_term = smoothstep(0.20, 0.85, shadow_vis)
+        # Protect anime face from harsh patchy cast-shadow spots (keep face clean & appealing)
+        s_term = np.maximum(s_term, 0.62 * face_zone)
+        lit_factor = np.clip(n_term * (0.32 + 0.68 * s_term), 0.0, 1.0)
         # Slight upward hemisphere boost so top of hood/shoulders catch sky light cleanly
         lit_factor = np.clip(lit_factor + 0.12 * np.clip(n_anime[:, 2], 0.0, 1.0) * exterior_vis, 0.0, 1.0)
 
-        # Clean shadow color with gentle saturation lift (prevents gray/muddy anime skin & reds)
+        # Clean shadow color with gentle saturation lift + anime skin SSS warmth protection
         lit_tint = np.array(cfg["anime_lit_tint"], dtype=np.float64)
         shd_tint = np.array(cfg["anime_shadow_tint"], dtype=np.float64)
         sat_boost = 1.0 + (float(cfg["anime_shadow_sat"]) - 1.0) * (1.0 - lit_factor)
         albedo_styled = boost_saturation_linear(albedo, sat_boost)
 
+        # Soft continuous skin/warm-pastel mask (prevents cool moonlight/green forest from making anime skin look sallow/gray)
+        skin_mask = (
+            smoothstep(0.55, 0.82, srgb[:, 0])
+            * smoothstep(0.45, 0.72, srgb[:, 1])
+            * smoothstep(0.01, 0.08, srgb[:, 0] - srgb[:, 2])
+            * smoothstep(0.32, 0.12, srgb[:, 0] - srgb[:, 1])
+        )
+        skin_warm_ref = np.array([1.00, 0.86, 0.80], dtype=np.float64)
+        # Blend shadow & lit tint slightly toward warm healthy complexion on skin
+        base_tint = shd_tint[None, :] * (1.0 - lit_factor[:, None]) + lit_tint[None, :] * lit_factor[:, None]
+        tint_lum = np.clip(base_tint @ np.array([0.2126, 0.7152, 0.0722]), 0.35, 1.15)[:, None]
+        healthy_tint = tint_lum * skin_warm_ref[None, :]
+        skin_protect = (0.34 * skin_mask * (0.45 + 0.55 * face_zone))[:, None]
+        tint = (1.0 - skin_protect) * base_tint + skin_protect * healthy_tint
+
         # Subtle depth darkening inside true cavities (exterior_vis low -> hood/cape interior stays rich & deep, never hazy)
-        cavity_depth = 0.78 + 0.22 * exterior_vis
-        tint = shd_tint[None, :] * (1.0 - lit_factor[:, None]) + lit_tint[None, :] * lit_factor[:, None]
-        irr = tint * (0.85 + 0.15 * ao_factor)[:, None] * cavity_depth[:, None] + 0.45 * extra_irr
+        cavity_depth = 0.80 + 0.20 * np.maximum(exterior_vis, 0.65 * face_zone)
+        irr = tint * (0.88 + 0.12 * ao_factor)[:, None] * cavity_depth[:, None] + 0.45 * extra_irr
 
         rim_add = (rim_mask * rim_hemi)[:, None] * (np.array(cfg["rim_color"], dtype=np.float64) * (cfg["rim_strength"] * 0.85))
         lit_lin = albedo_styled * irr + rim_add * (0.18 + 0.82 * albedo_styled)
