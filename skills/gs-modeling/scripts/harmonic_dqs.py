@@ -495,6 +495,7 @@ def compute_harmonic_skin_weights(
     sh_z = float(sh_L[2])
     sh_hw = abs(float(sh_L[0]) - face_cx)
     hip_z = float(bones["thigh_L"]["head"][2])
+    knee_z = float(bones["thigh_L"]["tail"][2])
     neck_z = float(bones["neck"]["head"][2])
     arm_min_z = min(float(bones["hand_L"]["tail"][2]), float(bones["forearm_L"]["tail"][2])) - 0.05
 
@@ -600,7 +601,10 @@ def compute_harmonic_skin_weights(
     ) & ~(arm_core_L | arm_core_R)
     waist_core = (np.abs(bxyz[:, 0] - face_cx) < sh_hw + 0.050) & (bxyz[:, 2] >= hip_z - 0.02) & (bxyz[:, 2] <= armpit_z - 0.065) & ~(arm_core_L | arm_core_R)
     head_core = bxyz[:, 2] > head_joint_z + 0.004
-    leg_core = (bxyz[:, 2] < hip_z - 0.02) & ~(arm_core_L | arm_core_R | cape_core)
+    # Keep the center seam between thighs above the knee unpinned (`free`) so skirts/dresses
+    # blend smoothly across spine_lower + thigh_L + thigh_R instead of tearing down the middle when legs open wide.
+    skirt_center_band = (np.abs(bxyz[:, 0] - face_cx) < 0.042) & (bxyz[:, 2] >= knee_z - 0.02) & (bxyz[:, 2] <= hip_z)
+    leg_core = (bxyz[:, 2] < hip_z - 0.02) & ~(arm_core_L | arm_core_R | cape_core | skirt_center_band)
 
     pinned = torso_core | waist_core | cape_core | arm_core_L | arm_core_R | head_core | leg_core
     is_arm_b_L = np.array([b.endswith("_L") and b.startswith(("upper_arm_", "forearm_", "hand_")) for b in skin_bones])
