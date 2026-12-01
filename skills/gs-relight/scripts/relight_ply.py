@@ -50,74 +50,93 @@ def normalize(v: np.ndarray) -> np.ndarray:
     return v / np.maximum(n, 1e-8)
 
 
-def estimate_normals_and_ao(xyz: np.ndarray, opacity_prob: np.ndarray, k: int = 18):
-    """Estimate smooth outward surface normals via batched kNN PCA and height/local AO."""
+def estimate_normals_and_ao(xyz: np.ndarray, opacity_prob: np.ndarray, k: int = 18, smooth_iters: int = 4):
+    """Estimate smooth outward surface normals via batched kNN PCA and blotch-free AO."""
     n_pts = len(xyz)
-    # Build KD-tree on opaque surface points for stable tangent plane estimation
     vis_mask = opacity_prob > 0.20
     if vis_mask.sum() < max(k, 50):
         vis_mask = np.ones(n_pts, dtype=bool)
     surf_xyz = xyz[vis_mask]
 
-    # Subsample surface if very large (>180k) to keep PCA fast (~1-2s on CPU) while accurate
     if len(surf_xyz) > 180000:
         rng = np.random.default_rng(42)
         sub_idx = rng.choice(len(surf_xyz), size=180000, replace=False)
         surf_tree_pts = surf_xyz[sub_idx]
     else:
+        sub_idx = None
         surf_tree_pts = surf_xyz
 
     tree = cKDTree(surf_tree_pts)
     dists, nn = tree.query(xyz, k=k, workers=-1)
-    nbrs = surf_tree_pts[nn]  # (N, k, 3)
+    nbrs = surf_tree_pts[nn]
     mean_p = nbrs.mean(axis=1, keepdims=True)
     diff = nbrs - mean_p
 
-    # Batched 3x3 covariance & smallest eigenvector
     cov = np.einsum("nki,nkj->nij", diff, diff) / float(k)
-    _, eigvecs = np.linalg.eigh(cov)  # ascending eigenvalues -> index 0 is normal
+    _, eigvecs = np.linalg.eigh(cov)
     normals = eigvecs[:, :, 0]
 
-    # Consistent outward orientation using a medium-radius neighborhood (k=64) centroid:
-    # Works accurately for bifurcated limbs (left/right legs, arms, fingers, hood interior) without flipping inner thighs!
-    k_mid = min(64, len(surf_tree_pts))
-    _, nn_mid = tree.query(xyz, k=k_mid, workers=-1)
-    mid_center = surf_tree_pts[nn_mid].mean(axis=1)
-    outward_ref = xyz - mid_center
-    # Fallback weight toward front-outward (-Y) only where local curvature is nearly flat
-    ref_len = np.linalg.norm(outward_ref, axis=1, keepdims=True)
+    # Stable outward reference:
+    # Use a split-limb slice center (separate left/right centers in lower 48% of height so inner thighs orient outward,
+    # single torso/head center above so thin cloths, skirts, and anime faces never flip sign).
     z_min, z_max = float(np.percentile(surf_xyz[:, 2], 1)), float(np.percentile(surf_xyz[:, 2], 99))
     h = max(z_max - z_min, 1e-4)
-    global_center = np.median(surf_xyz, axis=0)
-    flat_fallback = normalize(xyz - global_center)
-    w_local = np.clip(ref_len / (0.008 * h), 0.0, 1.0)
-    orient_vec = normalize(w_local * normalize(outward_ref) + (1.0 - w_local) * flat_fallback)
-    flip = np.einsum("ni,ni->n", normals, orient_vec) < 0.0
+    cx_med = float(np.median(surf_xyz[:, 0]))
+    cy_med = float(np.median(surf_xyz[:, 1]))
+    z_bins = np.linspace(z_min, z_max, 13)
+    outward_ref = np.zeros_like(xyz)
+    for b in range(12):
+        lo, hi = z_bins[b], z_bins[b + 1]
+        in_bin = (xyz[:, 2] >= lo) & (xyz[:, 2] <= hi if b == 11 else xyz[:, 2] < hi)
+        if not in_bin.any():
+            continue
+        s_bin = (surf_xyz[:, 2] >= lo) & (surf_xyz[:, 2] <= hi)
+        z_frac = (0.5 * (lo + hi) - z_min) / h
+        if z_frac < 0.48:
+            # Lower half: separate left/right centers for bifurcated legs
+            for sign_mask, s_side in (
+                (in_bin & (xyz[:, 0] >= cx_med), s_bin & (surf_xyz[:, 0] >= cx_med)),
+                (in_bin & (xyz[:, 0] < cx_med), s_bin & (surf_xyz[:, 0] < cx_med)),
+            ):
+                if sign_mask.any():
+                    c = np.median(surf_xyz[s_side], axis=0) if s_side.sum() > 20 else np.array([cx_med, cy_med, 0.5 * (lo + hi)])
+                    outward_ref[sign_mask] = xyz[sign_mask] - c
+        else:
+            c = np.median(surf_xyz[s_bin], axis=0) if s_bin.sum() > 20 else np.array([cx_med, cy_med, 0.5 * (lo + hi)])
+            outward_ref[in_bin] = xyz[in_bin] - c
+
+    # Ensure points outside z_bins also get valid outward vector
+    zero_ref = np.linalg.norm(outward_ref, axis=1) < 1e-6
+    if zero_ref.any():
+        outward_ref[zero_ref] = xyz[zero_ref] - np.array([cx_med, cy_med, 0.5 * (z_min + z_max)])
+
+    flip = np.einsum("ni,ni->n", normals, outward_ref) < 0.0
     normals[flip] *= -1.0
     normals = normalize(normals)
 
-    # Smooth normals robustly (majority-vote sign alignment + k=24 averaging) so thin cloths & anime faces have zero blotches
-    k_sm = min(24, len(surf_tree_pts))
+    # Smooth normals over k=32 neighbors so thin cloths and anime faces shade cleanly without blotches
+    k_sm = min(32, len(surf_tree_pts))
     _, nn_sm = tree.query(xyz, k=k_sm, workers=-1)
-    for _ in range(3):
+    for _ in range(smooth_iters):
         normals_surf = normals[vis_mask]
-        normals_tree = normals_surf[sub_idx] if len(surf_xyz) > 180000 else normals_surf
-        nbr_n = normals_tree[nn_sm]  # (N, k_sm, 3)
-        avg_n = nbr_n.mean(axis=1)
-        avg_len = np.linalg.norm(avg_n, axis=1, keepdims=True)
-        # Only align where neighborhood has a clear consensus direction
-        valid = (avg_len[:, 0] > 0.15)
+        normals_tree = normals_surf[sub_idx] if sub_idx is not None else normals_surf
+        avg_n = normals_tree[nn_sm].mean(axis=1)
+        valid = np.linalg.norm(avg_n, axis=1) > 0.15
         normals[valid] = normalize(avg_n[valid])
 
-    # Ambient Occlusion:
-    # 1) Ground contact shadow near Z_min
+    # Clean, blotch-free Ambient Occlusion:
+    # Ground contact shadow near Z_min + heavily smoothed soft concavity AO
     z_rel = np.clip((xyz[:, 2] - z_min) / (0.14 * h), 0.0, 1.0)
-    ground_ao = 0.62 + 0.38 * (z_rel ** 0.7)
-    # 2) Local concavity proxy
-    recess = np.einsum("ni,ni->n", mid_center - xyz, normals)
+    ground_ao = 0.68 + 0.32 * (z_rel ** 0.7)
+    # Soft concavity smoothed over k=32 so sparse single-layer splats never create dark speckles
+    recess = np.einsum("ni,ni->n", mean_p[:, 0, :] - xyz, normals)
     med_step = max(float(np.median(dists[:, 1])), 1e-4)
-    concavity_ao = np.clip(1.0 - 0.32 * np.clip(recess / (4.0 * med_step), 0.0, 1.0), 0.65, 1.0)
-    ao = np.clip(ground_ao * concavity_ao, 0.48, 1.0)
+    raw_conc = np.clip(1.0 - 0.18 * np.clip(recess / (3.0 * med_step), 0.0, 1.0), 0.80, 1.0)
+    for _ in range(2):
+        c_surf = raw_conc[vis_mask]
+        c_tree = c_surf[sub_idx] if sub_idx is not None else c_surf
+        raw_conc = c_tree[nn_sm].mean(axis=1)
+    ao = np.clip(ground_ao * raw_conc, 0.60, 1.0)
     return normals, ao
 
 
