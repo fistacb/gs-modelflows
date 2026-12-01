@@ -529,6 +529,7 @@ def main() -> None:
     ap.add_argument("--waypoints", default=None, help='Semicolon-separated 3D waypoints "x,y,z; x,y,z; ..." for 3D A* walk planning.')
     ap.add_argument("--num-frames", type=int, default=64)
     ap.add_argument("--spark-dir", type=Path, default=None, help="Optional spark_demo directory for 4-view showcase & decoupled maps.")
+    ap.add_argument("--vork-showcase", action="store_true", help="Render 4-view showcase directly via vork (no Spark/browser needed).")
     ap.add_argument("--export-maps", action="store_true", help="Also export decoupled Albedo/Depth/Surface Normal triptych.")
     args = ap.parse_args()
 
@@ -549,6 +550,35 @@ def main() -> None:
     vf.save_multilayer_preview(traj, args.out_dir / "nav_multilayer_3d_preview.png")
     out_ply = args.out_dir / f"map_{theme['name']}.ply"
     map_d = assemble_map(frame, theme, vf, args.props_root, out_ply)
+
+    if args.vork_showcase:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "gs-modeling" / "scripts"))
+        from vork_render import render_batch_vork
+        v_views = [
+            ("v0_sw", -26.0, 22.0, 12.6, [0.0, 1.05, 0.0]),
+            ("v1_se",  28.0, 22.0, 12.6, [0.0, 1.05, 0.0]),
+            ("v2_low",  4.0, 11.0,  9.2, [0.0, 1.10, 0.3]),
+            ("v3_top",  0.0, 54.0, 13.0, [0.0, 0.80, 0.0]),
+        ]
+        v_shots = [
+            {"plys": [out_ply], "is_z_up": True, "target": tgt, "distance": dist, "yaw": yaw, "pitch": pitch, "fov": 35.0}
+            for _, yaw, pitch, dist, tgt in v_views
+        ]
+        res = render_batch_vork(
+            args.out_dir / f"_vork_stage_{theme['name']}",
+            v_shots,
+            width=640,
+            height=420,
+            background=theme["background_hex"],
+            profile="std/draft",
+            channels=("color",),
+        )
+        sh = Image.new("RGB", (1280, 840))
+        for i, r in enumerate(res):
+            sh.paste(Image.open(r["color"]).convert("RGB"), ((i % 2) * 640, (i // 2) * 420))
+        sh_path = args.out_dir / f"showcase_{theme['name']}_4view.png"
+        sh.save(sh_path)
+        print(f"Saved 4-view showcase (vork) -> {sh_path}", flush=True)
 
     if args.spark_dir:
         tag = f"stage_{theme['name']}"

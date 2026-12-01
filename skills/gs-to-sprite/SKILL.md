@@ -44,7 +44,22 @@ description: >-
 
 ## 実行コマンド例
 
-### リギング済み 3DGS（`anim.json`）から 4 方向歩きスプライトを生成
+### リギング済み 3DGS（`v1/` パッケージ）から `vork` で爆速 4 方向歩き＋法線・深度マップ生成（推奨）
+
+```bash
+python skills/gs-to-sprite/scripts/render_hd2d_sprites.py \
+  --char-v1 work/hood-01/05_rig/v1 \
+  --out-dir work/hood-01/sprites_vork \
+  --backend vork \
+  --num-frames 12 \
+  --size 128 \
+  --directions front:0,diag:40,side:90,back:180 \
+  --export-maps \
+  --scene-preview
+```
+- `vork` バックエンド時は **1 パス透過 RGBA ＋ 16-bit 深度マップ同時出力**（白・黒・位置の 3 パス不要、48 フレーム＋全マップ＋3 種 GIF が約 9 秒で完了）。
+
+### リギング済み 3DGS（`anim.json`）から Spark で 4 方向歩きスプライトを生成
 
 ```bash
 python skills/gs-to-sprite/scripts/render_hd2d_sprites.py \
