@@ -520,7 +520,8 @@ def compute_harmonic_skin_weights(
         if bname.startswith(("upper_arm_", "forearm_", "hand_")):
             sgn = +1.0 if bname.endswith("_L") else -1.0
             wrong_side = (bxyz[:, 0] - face_cx) * sgn < sh_hw * 0.65
-            d = np.where(wrong_side, d + 0.80, d)
+            below_arm = bxyz[:, 2] < arm_min_z - 0.03
+            d = np.where(wrong_side | below_arm, d + 0.80, d)
         elif bname.startswith(("thigh_", "shin_", "foot_")):
             sgn = +1.0 if bname.endswith("_L") else -1.0
             wrong_side = (bxyz[:, 0] - face_cx) * sgn < -0.015
@@ -582,11 +583,14 @@ def compute_harmonic_skin_weights(
     )
     # Exclude only the outer shoulder-tip overhang directly behind the T-pose arms so it blends smoothly
     not_shoulder_tip = ~((np.abs(bxyz[:, 0] - face_cx) > sh_hw + 0.09) & (bxyz[:, 2] > armpit_z - 0.08))
+    # Back cape OR wide cape/cloak sides hanging strictly below the arm height
+    cape_side_below = (np.abs(bxyz[:, 0] - face_cx) > sh_hw + 0.060) & (bxyz[:, 2] < arm_min_z - 0.025) & (bxyz[:, 2] >= 0.22)
     cape_core = (
-        (bxyz[:, 1] > spine_back_y + 0.042)
-        & (bxyz[:, 2] <= neck_z - 0.01)
+        (
+            ((bxyz[:, 1] > spine_back_y + 0.042) & (bxyz[:, 2] <= neck_z - 0.01) & not_shoulder_tip)
+            | cape_side_below
+        )
         & (bxyz[:, 2] >= 0.18)
-        & not_shoulder_tip
         & ~(arm_core_L | arm_core_R)
     )
 
