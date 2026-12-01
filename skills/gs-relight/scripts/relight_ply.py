@@ -40,8 +40,15 @@ def linear_to_srgb(c: np.ndarray) -> np.ndarray:
 
 
 def aces_tonemap(x: np.ndarray) -> np.ndarray:
+    """Luminance-based ACES Filmic tone map that preserves hue & saturation (prevents sooty/gray shadows on anime colors)."""
+    x = np.maximum(x, 0.0)
+    lum = np.maximum(x @ np.array([0.2126, 0.7152, 0.0722]), 1e-6)
     a, b, c, d, e = 2.51, 0.03, 2.43, 0.59, 0.14
-    return np.clip((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0)
+    lum_out = np.clip((lum * (a * lum + b)) / (lum * (c * lum + d) + e), 0.0, 1.0)
+    # Blend 75% luminance-preserving (vivid, clean shadows) + 25% per-channel ACES (natural bright highlight rolloff)
+    per_ch = np.clip((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0)
+    lum_pres = np.clip(x * (lum_out / lum)[:, None], 0.0, 1.0)
+    return np.clip(0.75 * lum_pres + 0.25 * per_ch, 0.0, 1.0)
 
 
 def normalize(v: np.ndarray) -> np.ndarray:
@@ -156,35 +163,35 @@ def estimate_normals_and_ao(xyz: np.ndarray, opacity_prob: np.ndarray, k: int = 
 
 PRESETS = {
     "sunset": {
-        "description": "Warm golden-hour directional sun from front-right-up + soft violet-blue sky fill + warm rim",
-        "sky_color": [0.58, 0.56, 0.78],
-        "ground_color": [0.36, 0.25, 0.22],
-        "ambient_strength": 0.50,
+        "description": "Warm golden-hour directional sun from front-right-up + clear violet-rose sky fill + warm rim",
+        "sky_color": [0.72, 0.62, 0.86],
+        "ground_color": [0.58, 0.36, 0.32],
+        "ambient_strength": 0.56,
         "key_dir": [-0.62, -0.58, 0.53],
-        "key_color": [1.00, 0.74, 0.46],
-        "key_strength": 1.25,
-        "wrap": 0.45,
-        "rim_color": [1.00, 0.80, 0.45],
-        "rim_strength": 0.42,
+        "key_color": [1.00, 0.78, 0.50],
+        "key_strength": 1.15,
+        "wrap": 0.52,
+        "rim_color": [1.00, 0.82, 0.48],
+        "rim_strength": 0.38,
         "rim_power": 3.0,
-        "ao_strength": 0.40,
-        "exposure": 1.02,
+        "ao_strength": 0.25,
+        "exposure": 1.05,
         "point_lights": [],
     },
     "moonlight": {
-        "description": "Cinematic silver-blue moonlight from upper-left + deep indigo shadows + crisp silver rim",
-        "sky_color": [0.32, 0.42, 0.64],
-        "ground_color": [0.14, 0.18, 0.28],
-        "ambient_strength": 0.52,
+        "description": "Clear silver-blue moonlight from upper-left + clean indigo shadows + crisp silver rim",
+        "sky_color": [0.42, 0.54, 0.82],
+        "ground_color": [0.22, 0.28, 0.46],
+        "ambient_strength": 0.58,
         "key_dir": [0.52, -0.42, 0.74],
-        "key_color": [0.76, 0.88, 1.00],
-        "key_strength": 1.05,
-        "wrap": 0.42,
-        "rim_color": [0.78, 0.92, 1.00],
-        "rim_strength": 0.55,
+        "key_color": [0.80, 0.90, 1.00],
+        "key_strength": 1.00,
+        "wrap": 0.50,
+        "rim_color": [0.80, 0.94, 1.00],
+        "rim_strength": 0.50,
         "rim_power": 2.8,
-        "ao_strength": 0.48,
-        "exposure": 0.95,
+        "ao_strength": 0.30,
+        "exposure": 1.02,
         "point_lights": [],
     },
     "torch": {
