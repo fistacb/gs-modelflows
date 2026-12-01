@@ -50,9 +50,9 @@ description: >-
 python skills/gs-to-mesh/scripts/extract_vork_tsdf_mesh.py \
   --ply work/my-char/posed.ply \
   --out-dir work/my-char/mesh_tsdf \
-  --grid-res 304 \
-  --tsdf-sigma 0.95 \
-  --taubin-iters 10
+  --grid-res 320 \
+  --tsdf-sigma 0.35 \
+  --taubin-iters 2
 ```
 
 ### Step 1（従来・密度場）: 3DGS `.ply` → 密度場サーフェスメッシュ（`.npz` / `.obj`）

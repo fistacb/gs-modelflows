@@ -274,11 +274,9 @@ def extract_tsdf_mesh(
 
     fusion_sec = time.perf_counter() - t_f0
 
-    # Seal any remaining internal cavities & smooth TSDF volume to remove cloth/skirt micro-jitter
-    inside = tsdf_vol < 0.0
-    inside = binary_fill_holes(binary_closing(inside, iterations=1))
-    # Enforce sealed interior sign before Gaussian smoothing
-    tsdf_clean = np.where(inside, np.minimum(tsdf_vol, -0.15), np.maximum(tsdf_vol, 0.05)).astype(np.float32)
+    # Seal only internal pinholes without morphological dilation/closing that blurs fine reliefs
+    inside = binary_fill_holes(tsdf_vol < 0.0)
+    tsdf_clean = np.where(inside, np.minimum(tsdf_vol, -0.08), np.maximum(tsdf_vol, 0.02)).astype(np.float32)
     if tsdf_sigma > 0.0:
         tsdf_clean = gaussian_filter(tsdf_clean, sigma=float(tsdf_sigma))
 
@@ -327,9 +325,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Extract a sharp, smooth mesh from 3DGS .ply via vork 36-view 16-bit depth TSDF Fusion.")
     ap.add_argument("--ply", type=Path, required=True, help="Input Z-up 3DGS .ply file.")
     ap.add_argument("--out-dir", type=Path, required=True, help="Output directory.")
-    ap.add_argument("--grid-res", type=int, default=304, help="TSDF voxel resolution (default 304).")
-    ap.add_argument("--tsdf-sigma", type=float, default=0.85, help="Gaussian smoothing sigma on TSDF volume (default 0.85).")
-    ap.add_argument("--taubin-iters", type=int, default=8, help="Volume-preserving Taubin smoothing iterations (default 8).")
+    ap.add_argument("--grid-res", type=int, default=320, help="TSDF voxel resolution (default 320).")
+    ap.add_argument("--tsdf-sigma", type=float, default=0.35, help="Light Gaussian smoothing sigma on TSDF volume (default 0.35).")
+    ap.add_argument("--taubin-iters", type=int, default=2, help="Light volume-preserving Taubin smoothing iterations (default 2).")
     ap.add_argument("--target-height-mm", type=float, default=0.0, help="Optional target height in mm (0 = keep original scale).")
     args = ap.parse_args()
     extract_tsdf_mesh(
