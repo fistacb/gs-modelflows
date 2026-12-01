@@ -140,6 +140,10 @@ def detect_keypoints_2d(image_path: Path, min_score: float = 0.5) -> tuple[dict[
         x, y, vis = kps[best_i, ji]
         # Convert raw logit-like keypoint score into 0..1 confidence
         conf = float(1.0 / (1.0 + math.exp(-float(kp_scores[best_i, ji]) * 0.35))) if vis > 0 else 0.0
+        # Reject joints clipped at the image border (e.g. out-of-frame ankles in waist-up / knee-up selfies)
+        if name.endswith(("_ankle", "_knee", "_wrist")):
+            if y > h * 0.975 or y < h * 0.015 or x < w * 0.015 or x > w * 0.985:
+                conf = 0.0
         result[name] = (float(x), float(y), conf)
     return result, (w, h)
 
@@ -226,7 +230,9 @@ def lift_2d_to_3d_pose(
     head_pitch_deg = 0.0
     if conf("nose") > 0.3 and conf("left_eye") > 0.3 and conf("right_eye") > 0.3:
         eye_vec = pt2("left_eye") - pt2("right_eye")
-        head_roll_deg = float(np.clip(math.degrees(math.atan2(eye_vec[1], max(abs(eye_vec[0]), 1e-3))) * 0.85, -25.0, 25.0))
+        abs_head_roll = math.degrees(math.atan2(eye_vec[1], max(abs(eye_vec[0]), 1e-3)))
+        # Subtract torso roll so neck/head don't double-tilt on top of an already tilted torso
+        head_roll_deg = float(np.clip((abs_head_roll + torso_roll_deg) * 0.75, -22.0, 22.0))
         eye_mid = 0.5 * (pt2("left_eye") + pt2("right_eye"))
         nose_rel = pt2("nose") - eye_mid
         head_yaw_deg = float(np.clip((nose_rel[0] / max(torso_len * 0.18, 1e-3)) * 22.0, -30.0, 30.0))
@@ -251,9 +257,13 @@ def lift_2d_to_3d_pose(
     local_rots: dict[str, np.ndarray] = {}
 
     # 1. Spine / Torso / Neck / Head
-    local_rots["root"] = _scale_rot(euler_xyz(0.0, torso_roll_deg * 0.25, torso_yaw_deg * 0.45), strength)
-    local_rots["spine_lower"] = _scale_rot(euler_xyz(0.0, torso_roll_deg * 0.35, torso_yaw_deg * 0.25), strength)
-    local_rots["chest"] = _scale_rot(euler_xyz(0.0, torso_roll_deg * 0.40, torso_yaw_deg * 0.30), strength)
+    # Keep root vertical (roll=0) when legs are cropped/standing so the whole character doesn't tip sideways off the ground;
+    # apply torso lean primarily in spine_lower + chest!
+    legs_grounded = (conf("left_ankle") < 0.25 and conf("right_ankle") < 0.25)
+    root_roll = 0.0 if legs_grounded else torso_roll_deg * 0.15
+    local_rots["root"] = _scale_rot(euler_xyz(0.0, root_roll, torso_yaw_deg * 0.45), strength)
+    local_rots["spine_lower"] = _scale_rot(euler_xyz(0.0, torso_roll_deg * 0.45, torso_yaw_deg * 0.25), strength)
+    local_rots["chest"] = _scale_rot(euler_xyz(0.0, torso_roll_deg * 0.45, torso_yaw_deg * 0.30), strength)
     local_rots["neck"] = _scale_rot(euler_xyz(head_pitch_deg * 0.4, -head_roll_deg * 0.4, head_yaw_deg * 0.4), strength)
     local_rots["head"] = _scale_rot(euler_xyz(head_pitch_deg * 0.6, -head_roll_deg * 0.6, head_yaw_deg * 0.6), strength)
 
@@ -291,11 +301,15 @@ def lift_2d_to_3d_pose(
     # 3. Legs (Left / Right)
     for side, kp_side in (("L", "left"), ("R", "right")):
         h_name, k_name, a_name = f"{kp_side}_hip", f"{kp_side}_knee", f"{kp_side}_ankle"
+        has_ankle = conf(a_name) > 0.25
         if conf(h_name) > 0.25 and conf(k_name) > 0.25:
-            # Thigh foreshortening bends knee forward (-Y)
+            # Thigh foreshortening bends knee forward (-Y); if ankle is cropped out-of-frame, keep stance grounded & subtle
             u_th = lift_limb_3d(pt2(h_name), pt2(k_name), exp_ratio=0.78, forward_sign=-1.0)
-            solve_bone_to_world_dir(f"thigh_{side}", u_th, max_deg=85.0, blend=0.92)
-        if conf(k_name) > 0.25 and conf(a_name) > 0.25:
+            if not has_ankle:
+                # Flatten depth tilt when ankle is out of frame so character doesn't lean back into mid-air
+                u_th = _normalize(np.array([u_th[0] * 0.45, -0.08, min(u_th[2], -0.85)], dtype=np.float64))
+            solve_bone_to_world_dir(f"thigh_{side}", u_th, max_deg=85.0 if has_ankle else 22.0, blend=0.92 if has_ankle else 0.50)
+        if conf(k_name) > 0.25 and has_ankle:
             # Shin foreshortening bends shin backward (+Y) relative to knee
             u_sh = lift_limb_3d(pt2(k_name), pt2(a_name), exp_ratio=0.75, forward_sign=+1.0)
             solve_bone_to_world_dir(f"shin_{side}", u_sh, max_deg=95.0, blend=0.92)
