@@ -306,6 +306,25 @@ PRESETS = {
         "anime_shadow_sat": 1.12,
         "point_lights": [],
     },
+    "night_ambient": {
+        "description": "Deep night forest ambience designed to pair with world-space point lights (campfire, lantern, gems)",
+        "sky_color": [0.14, 0.22, 0.44],
+        "ground_color": [0.07, 0.10, 0.20],
+        "ambient_strength": 0.46,
+        "key_dir": [0.35, -0.30, 0.88],
+        "key_color": [0.40, 0.56, 0.88],
+        "key_strength": 0.32,
+        "wrap": 0.45,
+        "rim_color": [0.52, 0.72, 1.00],
+        "rim_strength": 0.34,
+        "rim_power": 3.4,
+        "ao_strength": 0.32,
+        "exposure": 1.00,
+        "anime_lit_tint": [0.34, 0.44, 0.68],
+        "anime_shadow_tint": [0.16, 0.20, 0.38],
+        "anime_shadow_sat": 1.15,
+        "point_lights": [],
+    },
 }
 
 
@@ -347,6 +366,7 @@ def relight(
     gem_light_strength: float = 0.95,
     delight_strength: float | None = None,
     blend_original: float = 0.0,
+    world_point_lights: list[dict] | None = None,
 ):
     if preset_name not in PRESETS:
         raise ValueError(f"Unknown preset '{preset_name}'. Choose from: {list(PRESETS)}")
@@ -435,6 +455,35 @@ def relight(
         atten = 1.0 / (1.0 + (dist / (pl["radius"] * h)) ** 2)
         pdiff = np.clip((np.einsum("ni,ni->n", n_shade, ldir) + pl_wrap) / (1.0 + pl_wrap), 0.0, 1.0)
         extra_irr += (atten * pdiff)[:, None] * (np.array(pl["color"], dtype=np.float64) * pl["strength"])
+
+    # Optional explicit world-space point lights (e.g. campfire, street lamp, crystal from gs-stage)
+    for wpl in (world_point_lights or []):
+        lpos = np.array(wpl["pos"], dtype=np.float64)
+        vec = lpos[None, :] - xyz
+        dist = np.linalg.norm(vec, axis=1)
+        ldir = vec / np.maximum(dist[:, None], 1e-6)
+        rad = max(float(wpl.get("radius", 1.5)), 1e-4)
+        atten = 1.0 / (1.0 + (dist / rad) ** 2)
+        pdiff = np.clip((np.einsum("ni,ni->n", n_shade, ldir) + pl_wrap) / (1.0 + pl_wrap), 0.0, 1.0)
+        # Soft voxel shadow toward the world point light so characters cast real firelight shadows!
+        w_vis = march_voxel_visibility(
+            xyz,
+            ldir,
+            occ,
+            p_min,
+            voxel_size,
+            dims,
+            steps_vox=(3.0, 6.0, 10.0, 15.0, 21.0),
+            density_scale=0.45,
+            normals=normals,
+            normal_bias_vox=2.0,
+        )
+        w_vis = smooth_scalar_field(w_vis, vis_mask, sub_idx, nn_sm, iters=2)
+        if style == "anime":
+            w_vis = np.maximum(w_vis, 0.55 * face_zone)
+        extra_irr += (atten * pdiff * (0.25 + 0.75 * w_vis))[:, None] * (
+            np.array(wpl["color"], dtype=np.float64) * float(wpl.get("strength", 2.0))
+        )
 
     emissive_mask = np.zeros(len(xyz), dtype=bool)
     gem_centers = []
