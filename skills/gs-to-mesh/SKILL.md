@@ -37,8 +37,12 @@ description: >-
      - 標準の強い平滑化（`--bilateral-iters 18 --bilateral-vert-iters 12`）は細かい鎧・顔ディテールを溶かしやすく、逆に弱すぎる設定（`iters 4 / closing 1`）は 3DGS スプラットの粒々によるざらつきが残る。**細密キャラ／フィギュア原型では `closing 2 / smooth-sigma ~0.50` ＋ `bilateral_normal_denoise(n_normal_iters=8..10, sigma_r=0.42..0.43, n_vert_iters=5..6)` を推奨**する。
    - **底面接地＆実寸スケール**: 底面をわずかに平坦クリップして `Z = 0` に接地させ、`--base-diameter-mm`（例：ミニチュア 1 インチ規格 `25.4 mm`）または `--target-height-mm` に合わせてスケーリングし、`.stl`（＋任意で `.glb`）と検証 JSON レポートを出力する。
 
-3. **6 方向クレイ比較 QA（`--render-qa-dir` ＆ Workbench+Cavity）**
-   - Cycles クレイマテリアル（またはディテール・ざらつき確認に優れた **Blender Workbench + STUDIO ライト + Cavity 両方向強調**）で多方向およびバストアップをレンダリングし、元の 3DGS スプラット（Spark レンダリング）と輪郭・ポーズ・握り境界・接地・表面の滑らかさを比較確認する。
+3. **印刷適性の定量 QA（`check_print_mesh_qa.py`）＆ 6 方向クレイ比較 QA**
+   - `check_print_mesh_qa.py --mesh <file.glb|obj> --target-height-mm 120 --nozzle-mm 0.4 --min-wall-mm 0.8` で以下 3 項目を必ず数値検証する：
+     1. **穴・ピンホール検査**：`boundary_edges == 0`, `nonmanifold_edges == 0`, `micro_pinhole_pct`
+     2. **細すぎるパーツ検査**：0.4mm ノズル基準（`min_wall_mm = 0.8mm`）を下回る薄肉率と高さ帯（頭部・胴体・脚部）
+     3. **ディテール保持検査**：顔帯域の法線コントラストで `OVER_SMOOTHED`（溶けすぎ）／`CRISP_OK`／`NOISY` を判定
+   - あわせて Cycles / `vork` / Blender Workbench クレイで多方向およびバストアップをレンダリングし、元の 3DGS スプラットと輪郭・ポーズ・握り境界・接地・表面の滑らかさを比較確認する。
 
 ---
 

@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from PIL import Image
-from scipy.ndimage import binary_closing, binary_fill_holes, gaussian_filter
+from scipy.ndimage import binary_fill_holes, gaussian_filter, median_filter
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 from skimage.measure import marching_cubes
@@ -214,6 +214,10 @@ def extract_tsdf_mesh(
         d_m = (d_u16 * depth_units[i]).astype(np.float32)
         alpha = (np.asarray(Image.open(rdict["color"]).convert("RGBA"), dtype=np.float32)[:, :, 3] / 255.0).astype(np.float32)
         d_m[alpha < 0.35] = 0.0
+        # 3x3 median filter on valid foreground depth removes 1-pixel ray-punchthrough spikes (pinholes on armor/cloth)
+        # while preserving sharp edges (lips, brow, reliefs, blades) with zero blurring!
+        d_med = median_filter(d_m, size=3)
+        d_m = np.where((alpha >= 0.35) & (d_med > 0.05), d_med, d_m).astype(np.float32)
         cam_data.append((
             torch.from_numpy(cam_pos).to(device),
             torch.from_numpy(R).to(device),
@@ -234,7 +238,7 @@ def extract_tsdf_mesh(
             pts = torch.stack([gx_flat, gy_flat, torch.full_like(gx_flat, zs[kz])], dim=1)
             acc_tsdf = torch.zeros(len(pts), device=device, dtype=torch.float32)
             acc_w = torch.zeros(len(pts), device=device, dtype=torch.float32)
-            carved_empty = torch.zeros(len(pts), device=device, dtype=torch.bool)
+            empty_votes = torch.zeros(len(pts), device=device, dtype=torch.int16)
 
             for cam_pos, R, d_img, a_img in cam_data:
                 rel = pts - cam_pos[None, :]
@@ -251,7 +255,7 @@ def extract_tsdf_mesh(
                 dm, am = d_img[vi, ui], a_img[vi, ui]
                 empty = am < 0.08
                 if empty.any():
-                    carved_empty[idx[empty]] = True
+                    empty_votes[idx[empty]] += 1
                 valid = dm > 0.05
                 if valid.any():
                     vidx = idx[valid]
@@ -262,13 +266,14 @@ def extract_tsdf_mesh(
                         acc_tsdf[bidx] += torch.clamp(sdf[in_band] / trunc, -1.0, 1.0)
                         acc_w[bidx] += 1.0
 
-            # Unobserved interior voxels (acc_w == 0 and NOT carved empty by any ray) are sealed inside (-0.5)
-            # instead of +1.0, which eliminates clavicle/armpit pinholes!
+            # Unobserved interior voxels are sealed inside (-0.5); require >= 3 consistent empty views & weak surface
+            # evidence to carve empty space (prevents 1-pixel splat-gap pinholes).
             res_slice = torch.where(
                 acc_w > 0.5,
                 acc_tsdf / torch.clamp(acc_w, min=1.0),
                 torch.full_like(acc_tsdf, -0.5),
             )
+            carved_empty = (empty_votes >= 3) & (acc_w < 2.0)
             res_slice = torch.where(carved_empty, torch.ones_like(res_slice), res_slice)
             tsdf_vol[:, :, kz] = res_slice.reshape(N, N).cpu().numpy()
 
