@@ -228,6 +228,8 @@ def _compute_generic_harmonic_skin_weights(
     n_harmonic_iters: int = 90,
     n_smooth_iters: int = 20,
     mid_x: float | None = None,
+    rgb: np.ndarray | None = None,
+    color_sigma: float = 0.28,
 ) -> tuple[list[str], np.ndarray]:
     """Archetype-agnostic Harmonic Graph-Laplacian Heat-Diffusion skinning weights.
 
@@ -284,6 +286,11 @@ def _compute_generic_harmonic_skin_weights(
         valid = _apply_seam_cuts_to_edges(bxyz, i_e, j_e, valid, all_cuts)
 
     w_edge = np.exp(-(d_e[valid] / (max_edge * 0.60)) ** 2).astype(np.float32)
+    if rgb is not None and len(rgb) == n_pts:
+        brgb = np.asarray(rgb, dtype=np.float32)[body_idx]
+        dc2 = np.sum((brgb[i_e[valid]] - brgb[j_e[valid]]) ** 2, axis=1)
+        w_col = np.maximum(np.exp(-dc2 / max(float(color_sigma) ** 2, 1e-4)), 0.08).astype(np.float32)
+        w_edge *= w_col
     A = csr_matrix((w_edge, (i_e[valid], j_e[valid])), shape=(nb, nb))
     A = 0.5 * (A + A.T)
     deg = np.asarray(A.sum(axis=1)).ravel()
@@ -463,6 +470,8 @@ def compute_harmonic_skin_weights(
     seam_cuts: list[dict] | None = None,
     use_generic: bool | None = None,
     mid_x: float | None = None,
+    rgb: np.ndarray | None = None,
+    color_sigma: float = 0.28,
 ) -> tuple[list[str], np.ndarray]:
     """Data-driven C-infinity smooth Harmonic Graph-Laplacian Heat-Diffusion skinning weights.
 
@@ -481,6 +490,8 @@ def compute_harmonic_skin_weights(
             n_harmonic_iters=n_harmonic_iters,
             n_smooth_iters=n_smooth_iters,
             mid_x=mid_x,
+            rgb=rgb,
+            color_sigma=color_sigma,
         )
 
     skin_bones = [b for b in bones if b not in ("root", "eye_L", "eye_R")]
@@ -506,6 +517,13 @@ def compute_harmonic_skin_weights(
     i_e = np.repeat(np.arange(nb, dtype=np.int32)[:, None], 12, axis=1)
     valid = d_e <= max_edge
     w_edge = np.exp(-(d_e[valid] / (max_edge * 0.60)) ** 2).astype(np.float32)
+    # Bilateral color-aware barrier: dampen weight diffusion across sharp color boundaries
+    # (e.g. red cape touching white sleeve, armor tasset touching fur thigh) while keeping same-material flow smooth.
+    if rgb is not None and len(rgb) == n_pts:
+        brgb = np.asarray(rgb, dtype=np.float32)[body_idx]
+        dc2 = np.sum((brgb[i_e[valid]] - brgb[j_e[valid]]) ** 2, axis=1)
+        w_col = np.maximum(np.exp(-dc2 / max(float(color_sigma) ** 2, 1e-4)), 0.08).astype(np.float32)
+        w_edge *= w_col
 
     A = csr_matrix((w_edge, (i_e[valid], j_e[valid])), shape=(nb, nb))
     A = 0.5 * (A + A.T)

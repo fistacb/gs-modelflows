@@ -341,7 +341,9 @@ def apply_pose_to_v1(
     xyz0 = xyz_of(data).astype(np.float64)
     rot0 = np.stack([data["rot_0"], data["rot_1"], data["rot_2"], data["rot_3"]], axis=1).astype(np.float64)
 
-    # Reuse cached skin_weights.npz if vertex count matches (super fast!), else compute via harmonic_dqs
+    # Reuse cached skin_weights.npz if vertex count matches (super fast!), else compute via color-aware harmonic_dqs
+    SH_C0 = 0.28209479177387814
+    srgb = np.clip(np.stack([0.5 + SH_C0 * data[f"f_dc_{i}"] for i in range(3)], axis=1), 0.0, 1.0)
     sw_path = char_v1 / "skin_weights.npz"
     if sw_path.exists():
         sw = np.load(sw_path)
@@ -349,9 +351,9 @@ def apply_pose_to_v1(
             skin_bones = sw["bone_names"].tolist()
             weights = sw["weights"]
         else:
-            skin_bones, weights = compute_harmonic_skin_weights(xyz0, bones, np.ones(len(xyz0), dtype=bool))
+            skin_bones, weights = compute_harmonic_skin_weights(xyz0, bones, np.ones(len(xyz0), dtype=bool), rgb=srgb)
     else:
-        skin_bones, weights = compute_harmonic_skin_weights(xyz0, bones, np.ones(len(xyz0), dtype=bool))
+        skin_bones, weights = compute_harmonic_skin_weights(xyz0, bones, np.ones(len(xyz0), dtype=bool), rgb=srgb)
 
     fk = compute_fk_transforms(bones, order, local_rots)
     xyz_p, rot_p = deform_dqs(xyz0, rot0, skin_bones, weights, fk, np.ones(len(xyz0), dtype=bool))
