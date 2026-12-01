@@ -31,8 +31,19 @@
 
 ## 3. アセットのディレクトリ契約（リソース管理向け）
 
+完成版アセットの正本ライブラリは Google Drive ローカルマウントの **`G:\マイドライブ\3DGS_Assets\`** に格納されています。
+まず **`G:\マイドライブ\3DGS_Assets\catalog.json`** を読み込むことで、全キャラ・プロップ・印刷用 STL の一覧と相対パスを自動取得できます。
+
+```text
+G:\マイドライブ\3DGS_Assets\
+├── catalog.json                            # 全完成アセットのマニフェスト
+├── characters\<asset_id>\v1\               # リグ済みキャラ（master.ply, rig_skeleton.json, skin_weights.npz, meta.json）
+├── props\<pack>\<prop_id>\v1_prop\         # 静的プロップ（prop.ply, meta.json / Z=0 接地済み）
+└── print_stl\<asset_id>\                   # 3D プリント用 Z-up STL / GLB / QA 画像
+```
+
 ### A. リグ済みキャラクター（`v1/` パッケージ）
-例: `D:\3dgs-doll-poc\work\hood-01\05_rig\v1\`
+例: `G:\マイドライブ\3DGS_Assets\characters\hood-01\v1\`
 ```text
 v1/
 ├── master.ply              # 基準ポーズの Z-up 3DGS .ply（または master_open.ply）
