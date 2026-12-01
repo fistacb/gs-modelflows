@@ -1,6 +1,7 @@
-"""Physics-inspired 3DGS Relighting Engine (Linear RGB + PCA Normals + Hemispheric/Key/Rim/Point Lights + AO).
+"""Physics-inspired 3DGS Relighting Engine (Linear RGB + PCA Normals + Voxel Self-Shadow + Anime/Realistic Styles).
 
-Supports both stylized anime characters and detailed fantasy characters without retraining.
+Supports both stylized anime characters (`--style anime`) and detailed realistic/fantasy characters
+(`--style realistic`) without retraining.
 Geometry (xyz, scale, rot, opacity) is preserved 100% identically; only SH0 `f_dc_0..2` is updated.
 """
 from __future__ import annotations
@@ -11,6 +12,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+from scipy.ndimage import gaussian_filter
 from scipy.spatial import cKDTree
 
 # Allow importing ply_io / splat_ops from sibling gs-modeling or shared directory
@@ -39,22 +41,77 @@ def linear_to_srgb(c: np.ndarray) -> np.ndarray:
     return np.where(c <= 0.0031308, c * 12.92, 1.055 * (c ** (1.0 / 2.4)) - 0.055)
 
 
-def aces_tonemap(x: np.ndarray) -> np.ndarray:
-    """Luminance-based ACES Filmic tone map that preserves hue & saturation (prevents sooty/gray shadows on anime colors)."""
+def aces_tonemap(x: np.ndarray, chroma_preserve: float = 0.75) -> np.ndarray:
+    """Luminance-based ACES Filmic tone map that preserves hue & saturation."""
     x = np.maximum(x, 0.0)
     lum = np.maximum(x @ np.array([0.2126, 0.7152, 0.0722]), 1e-6)
     a, b, c, d, e = 2.51, 0.03, 2.43, 0.59, 0.14
     lum_out = np.clip((lum * (a * lum + b)) / (lum * (c * lum + d) + e), 0.0, 1.0)
-    # Blend 75% luminance-preserving (vivid, clean shadows) + 25% per-channel ACES (natural bright highlight rolloff)
     per_ch = np.clip((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0)
     lum_pres = np.clip(x * (lum_out / lum)[:, None], 0.0, 1.0)
-    return np.clip(0.75 * lum_pres + 0.25 * per_ch, 0.0, 1.0)
+    return np.clip(chroma_preserve * lum_pres + (1.0 - chroma_preserve) * per_ch, 0.0, 1.0)
 
 
 def normalize(v: np.ndarray) -> np.ndarray:
     v = np.asarray(v, dtype=np.float64)
     n = np.linalg.norm(v, axis=-1, keepdims=True)
     return v / np.maximum(n, 1e-8)
+
+
+def smoothstep(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
+    t = np.clip((x - edge0) / max(edge1 - edge0, 1e-6), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def build_occupancy_grid(xyz: np.ndarray, opacity_prob: np.ndarray, grid_res: int = 88):
+    """Build a smooth 3D voxel occupancy field for soft self-shadowing and cavity/rim visibility."""
+    vis = opacity_prob > 0.22
+    pts = xyz[vis] if vis.sum() > 50 else xyz
+    op = opacity_prob[vis] if vis.sum() > 50 else opacity_prob
+
+    p_min = np.percentile(pts, 0.5, axis=0) - 0.06
+    p_max = np.percentile(pts, 99.5, axis=0) + 0.06
+    extent = np.maximum(p_max - p_min, 1e-4)
+    voxel_size = float(extent.max()) / float(grid_res)
+    dims = np.maximum(np.ceil(extent / voxel_size).astype(int) + 1, 4)
+
+    idx = np.floor((pts - p_min) / voxel_size).astype(int)
+    idx = np.clip(idx, 0, dims - 1)
+    grid = np.zeros(tuple(dims), dtype=np.float32)
+    np.add.at(grid, (idx[:, 0], idx[:, 1], idx[:, 2]), op.astype(np.float32))
+    # Normalize per-voxel density into [0, 1] occupancy and softly blur to avoid splat grain
+    pos = grid[grid > 0]
+    med_occ = float(np.median(pos)) if len(pos) > 0 else 1.0
+    occ = np.clip(grid / max(med_occ * 1.2, 1e-4), 0.0, 1.0)
+    occ = gaussian_filter(occ, sigma=0.95)
+    return occ, p_min, voxel_size, dims
+
+
+def march_voxel_visibility(
+    xyz: np.ndarray,
+    dirs: np.ndarray,
+    occ: np.ndarray,
+    p_min: np.ndarray,
+    voxel_size: float,
+    dims: np.ndarray,
+    steps_vox: tuple[float, ...],
+    density_scale: float = 0.55,
+) -> np.ndarray:
+    """Raymarch through 3D occupancy grid along `dirs` (shape (3,) or (N,3)); returns visibility in [0, 1]."""
+    accum = np.zeros(len(xyz), dtype=np.float64)
+    d = dirs[None, :] if dirs.ndim == 1 else dirs
+    for s in steps_vox:
+        q = xyz + d * (s * voxel_size)
+        qi = np.floor((q - p_min) / voxel_size).astype(int)
+        in_b = (
+            (qi[:, 0] >= 0) & (qi[:, 0] < dims[0]) &
+            (qi[:, 1] >= 0) & (qi[:, 1] < dims[1]) &
+            (qi[:, 2] >= 0) & (qi[:, 2] < dims[2])
+        )
+        if in_b.any():
+            qic = qi[in_b]
+            accum[in_b] += occ[qic[:, 0], qic[:, 1], qic[:, 2]]
+    return np.exp(-density_scale * accum)
 
 
 def estimate_normals_and_ao(xyz: np.ndarray, opacity_prob: np.ndarray, k: int = 18, smooth_iters: int = 4):
@@ -84,8 +141,7 @@ def estimate_normals_and_ao(xyz: np.ndarray, opacity_prob: np.ndarray, k: int = 
     normals = eigvecs[:, :, 0]
 
     # Stable outward reference:
-    # Use a split-limb slice center (separate left/right centers in lower 48% of height so inner thighs orient outward,
-    # single torso/head center above so thin cloths, skirts, and anime faces never flip sign).
+    # Split-limb horizontal centers in lower 48% of height; single cylindrical center above (dz=0).
     z_min, z_max = float(np.percentile(surf_xyz[:, 2], 1)), float(np.percentile(surf_xyz[:, 2], 99))
     h = max(z_max - z_min, 1e-4)
     cx_med = float(np.median(surf_xyz[:, 0]))
@@ -100,7 +156,6 @@ def estimate_normals_and_ao(xyz: np.ndarray, opacity_prob: np.ndarray, k: int = 
         s_bin = (surf_xyz[:, 2] >= lo) & (surf_xyz[:, 2] <= hi)
         z_frac = (0.5 * (lo + hi) - z_min) / h
         if z_frac < 0.48:
-            # Lower half: separate left/right horizontal centers for bifurcated legs (cylindrical outward, dz=0)
             for sign_mask, s_side in (
                 (in_bin & (xyz[:, 0] >= cx_med), s_bin & (surf_xyz[:, 0] >= cx_med)),
                 (in_bin & (xyz[:, 0] < cx_med), s_bin & (surf_xyz[:, 0] < cx_med)),
@@ -113,12 +168,9 @@ def estimate_normals_and_ao(xyz: np.ndarray, opacity_prob: np.ndarray, k: int = 
         else:
             c = np.median(surf_xyz[s_bin], axis=0) if s_bin.sum() > 20 else np.array([cx_med, cy_med, 0.5 * (lo + hi)])
             vec = xyz[in_bin] - c
-            # Cylindrical outward (dz=0) prevents vertical sawtooth normal bands at slice boundaries;
-            # gently add upward +Z only near the crown of the head (z_frac > 0.88).
             vec[:, 2] = np.clip((z_frac - 0.88) / 0.12, 0.0, 1.0) * 0.06 * h
             outward_ref[in_bin] = vec
 
-    # Ensure points outside z_bins also get valid outward vector
     zero_ref = np.linalg.norm(outward_ref, axis=1) < 1e-6
     if zero_ref.any():
         outward_ref[zero_ref] = xyz[zero_ref] - np.array([cx_med, cy_med, 0.5 * (z_min + z_max)])
@@ -128,14 +180,11 @@ def estimate_normals_and_ao(xyz: np.ndarray, opacity_prob: np.ndarray, k: int = 
     normals[flip] *= -1.0
     normals = normalize(normals)
 
-    # Confidence-weighted surface normal fusion:
-    # Where dense interior splats pull PCA normals sideways/inward (dot < 0.35), smoothly fall back
-    # to the clean outward ellipsoid normal so anime faces and thin cloths never develop bruise-like dark patches.
+    # Confidence-weighted surface normal fusion
     align = np.clip(np.einsum("ni,ni->n", normals, outward_unit), 0.0, 1.0)
-    pca_conf = np.clip((align - 0.25) / 0.50, 0.0, 1.0) * (1.0 - 0.45)  # max 55% PCA + 45% smooth outward shell
+    pca_conf = np.clip((align - 0.25) / 0.50, 0.0, 1.0) * 0.55
     normals = normalize(pca_conf[:, None] * normals + (1.0 - pca_conf[:, None]) * outward_unit)
 
-    # Smooth normals over k=32 neighbors so thin cloths and anime faces shade cleanly without blotches
     k_sm = min(32, len(surf_tree_pts))
     _, nn_sm = tree.query(xyz, k=k_sm, workers=-1)
     for _ in range(smooth_iters):
@@ -145,11 +194,9 @@ def estimate_normals_and_ao(xyz: np.ndarray, opacity_prob: np.ndarray, k: int = 
         valid = np.linalg.norm(avg_n, axis=1) > 0.15
         normals[valid] = normalize(avg_n[valid])
 
-    # Clean, blotch-free Ambient Occlusion:
-    # Ground contact shadow near Z_min + heavily smoothed soft concavity AO
+    # Clean ground contact shadow + heavily smoothed soft concavity AO
     z_rel = np.clip((xyz[:, 2] - z_min) / (0.14 * h), 0.0, 1.0)
     ground_ao = 0.68 + 0.32 * (z_rel ** 0.7)
-    # Soft concavity smoothed over k=32 so sparse single-layer splats never create dark speckles
     recess = np.einsum("ni,ni->n", mean_p[:, 0, :] - xyz, normals)
     med_step = max(float(np.median(dists[:, 1])), 1e-4)
     raw_conc = np.clip(1.0 - 0.18 * np.clip(recess / (3.0 * med_step), 0.0, 1.0), 0.80, 1.0)
@@ -158,24 +205,27 @@ def estimate_normals_and_ao(xyz: np.ndarray, opacity_prob: np.ndarray, k: int = 
         c_tree = c_surf[sub_idx] if sub_idx is not None else c_surf
         raw_conc = c_tree[nn_sm].mean(axis=1)
     ao = np.clip(ground_ao * raw_conc, 0.60, 1.0)
-    return normals, ao
+    return normals, ao, (z_min, z_max, cx_med, cy_med)
 
 
 PRESETS = {
     "sunset": {
-        "description": "Warm golden-hour directional sun from front-right-up + clear violet-rose sky fill + warm rim",
-        "sky_color": [0.72, 0.62, 0.86],
-        "ground_color": [0.58, 0.36, 0.32],
+        "description": "Warm golden-hour directional sun from front-right-up + clear rose-violet sky fill + warm rim",
+        "sky_color": [0.72, 0.60, 0.86],
+        "ground_color": [0.58, 0.36, 0.34],
         "ambient_strength": 0.56,
         "key_dir": [-0.62, -0.58, 0.53],
         "key_color": [1.00, 0.78, 0.50],
         "key_strength": 1.15,
         "wrap": 0.52,
         "rim_color": [1.00, 0.82, 0.48],
-        "rim_strength": 0.38,
-        "rim_power": 3.0,
+        "rim_strength": 0.40,
+        "rim_power": 3.4,
         "ao_strength": 0.25,
         "exposure": 1.05,
+        "anime_lit_tint": [1.08, 0.92, 0.76],
+        "anime_shadow_tint": [0.68, 0.50, 0.62],
+        "anime_shadow_sat": 1.18,
         "point_lights": [],
     },
     "moonlight": {
@@ -188,10 +238,13 @@ PRESETS = {
         "key_strength": 1.00,
         "wrap": 0.50,
         "rim_color": [0.80, 0.94, 1.00],
-        "rim_strength": 0.50,
-        "rim_power": 2.8,
+        "rim_strength": 0.52,
+        "rim_power": 3.2,
         "ao_strength": 0.30,
         "exposure": 1.02,
+        "anime_lit_tint": [0.84, 0.92, 1.08],
+        "anime_shadow_tint": [0.44, 0.48, 0.72],
+        "anime_shadow_sat": 1.15,
         "point_lights": [],
     },
     "torch": {
@@ -204,10 +257,13 @@ PRESETS = {
         "key_strength": 0.55,
         "wrap": 0.45,
         "rim_color": [1.00, 0.64, 0.28],
-        "rim_strength": 0.38,
-        "rim_power": 3.0,
-        "ao_strength": 0.50,
+        "rim_strength": 0.40,
+        "rim_power": 3.2,
+        "ao_strength": 0.45,
         "exposure": 1.02,
+        "anime_lit_tint": [1.14, 0.82, 0.54],
+        "anime_shadow_tint": [0.46, 0.36, 0.50],
+        "anime_shadow_sat": 1.20,
         "point_lights": [
             {"pos_rel": [-0.30, -0.45, 0.55], "color": [1.00, 0.66, 0.34], "strength": 1.55, "radius": 0.72}
         ],
@@ -222,13 +278,24 @@ PRESETS = {
         "key_strength": 1.05,
         "wrap": 0.48,
         "rim_color": [0.80, 1.00, 0.76],
-        "rim_strength": 0.32,
-        "rim_power": 3.0,
-        "ao_strength": 0.35,
+        "rim_strength": 0.34,
+        "rim_power": 3.2,
+        "ao_strength": 0.30,
         "exposure": 1.00,
+        "anime_lit_tint": [1.04, 1.02, 0.88],
+        "anime_shadow_tint": [0.54, 0.66, 0.64],
+        "anime_shadow_sat": 1.12,
         "point_lights": [],
     },
 }
+
+
+def boost_saturation_linear(rgb_lin: np.ndarray, sat_mult: np.ndarray | float) -> np.ndarray:
+    """Boost or preserve saturation in linear RGB without clipping hue."""
+    lum = (rgb_lin @ np.array([0.2126, 0.7152, 0.0722]))[:, None]
+    if np.ndim(sat_mult) == 1:
+        sat_mult = sat_mult[:, None]
+    return np.maximum(lum + (rgb_lin - lum) * sat_mult, 0.0)
 
 
 def detect_cyan_gems(xyz: np.ndarray, rgb: np.ndarray, op_prob: np.ndarray):
@@ -237,7 +304,6 @@ def detect_cyan_gems(xyz: np.ndarray, rgb: np.ndarray, op_prob: np.ndarray):
     if cyan.sum() < 15:
         return cyan, []
     pts = xyz[cyan]
-    # Cluster into up to 2 gem centers (simple farthest-point split if spread > 0.18)
     c0 = np.median(pts, axis=0)
     d0 = np.linalg.norm(pts - c0, axis=1)
     lights = []
@@ -256,15 +322,20 @@ def relight(
     src_ply: Path,
     dst_ply: Path,
     preset_name: str,
+    style: str = "realistic",
     auto_emissive_cyan: bool = False,
     emissive_strength: float = 1.6,
     gem_light_strength: float = 0.95,
-    delight_strength: float = 0.25,
+    delight_strength: float | None = None,
     blend_original: float = 0.0,
 ):
     if preset_name not in PRESETS:
         raise ValueError(f"Unknown preset '{preset_name}'. Choose from: {list(PRESETS)}")
+    if style not in ("realistic", "anime"):
+        raise ValueError(f"Unknown style '{style}'. Choose 'realistic' or 'anime'.")
     cfg = PRESETS[preset_name]
+    if delight_strength is None:
+        delight_strength = 0.12 if style == "anime" else 0.25
 
     data, _ = read_ply(src_ply)
     xyz = xyz_of(data)
@@ -272,45 +343,54 @@ def relight(
     srgb = np.clip(np.stack([0.5 + SH_C0 * data[f"f_dc_{i}"] for i in range(3)], axis=1), 0.0, 1.0)
     albedo = srgb_to_linear(srgb)
 
-    normals, ao = estimate_normals_and_ao(xyz, op_prob)
+    normals, ao, (z_min, z_max, cx, cy) = estimate_normals_and_ao(xyz, op_prob)
+    h = max(z_max - z_min, 1e-4)
 
-    # Mildly compress extreme baked highlights/shadows so new lighting reads cleanly without blowing out
+    # Build 3D voxel occupancy grid for soft self-shadowing & exterior-only rim visibility
+    occ, p_min, voxel_size, dims = build_occupancy_grid(xyz, op_prob, grid_res=88)
+    key_dir = normalize(np.array(cfg["key_dir"], dtype=np.float64))
+
+    # Raymarch toward key light: casts real soft shadows from hood brim, cape, arms, etc.
+    shadow_vis = march_voxel_visibility(
+        xyz,
+        key_dir,
+        occ,
+        p_min,
+        voxel_size,
+        dims,
+        steps_vox=(2.5, 4.5, 7.0, 10.0, 14.0, 19.0, 25.0),
+        density_scale=0.52 if style == "anime" else 0.35,
+    )
+    # Raymarch outward along surface normal: interior cavity walls (inside hood / cape lining) hit the outer shell -> 0!
+    exterior_vis = march_voxel_visibility(
+        xyz,
+        normals,
+        occ,
+        p_min,
+        voxel_size,
+        dims,
+        steps_vox=(2.5, 5.0, 8.5, 13.0, 18.0),
+        density_scale=0.85,
+    )
+
+    # Mildly compress extreme baked highlights/shadows
     if delight_strength > 0.0:
         lum = albedo @ np.array([0.2126, 0.7152, 0.0722])
         target_lum = np.power(np.maximum(lum, 1e-4), 1.0 - 0.35 * delight_strength)
         scale = np.clip(target_lum / np.maximum(lum, 1e-4), 0.65, 1.45)
         albedo = np.clip(albedo * scale[:, None], 0.0, 1.0)
 
-    # 1. Hemisphere ambient (sky + ground bounce) modulated by AO
-    sky = np.array(cfg["sky_color"], dtype=np.float64)
-    ground = np.array(cfg["ground_color"], dtype=np.float64)
-    hemi_t = 0.5 + 0.5 * normals[:, 2]
-    ambient = (hemi_t[:, None] * sky + (1.0 - hemi_t[:, None]) * ground) * cfg["ambient_strength"]
+    view_dir = normalize(np.array([0.0, -1.0, 0.12], dtype=np.float64))
     ao_factor = 1.0 - cfg["ao_strength"] * (1.0 - ao)
-    irr = ambient * ao_factor[:, None]
 
-    # 2. Directional key light (wrap Lambert for flattering character shading)
-    key_dir = normalize(np.array(cfg["key_dir"], dtype=np.float64))
-    ndotl = np.einsum("ni,i->n", normals, key_dir)
-    wrap = float(cfg["wrap"])
-    diff = np.clip((ndotl + wrap) / (1.0 + wrap), 0.0, 1.0)
-    # Soften back-facing shadows smoothly
-    diff = diff ** 1.15
-    irr += diff[:, None] * (np.array(cfg["key_color"], dtype=np.float64) * cfg["key_strength"]) * (0.35 + 0.65 * ao_factor)[:, None]
-
-    # 3. Rim light (view-space approximation from front camera -Y)
-    view_dir = np.array([0.0, -1.0, 0.12], dtype=np.float64)
-    view_dir = normalize(view_dir)
+    # Rim light strictly restricted to exterior silhouette (never inside hood/cape cavities!)
     ndotv = np.clip(np.einsum("ni,i->n", normals, view_dir), 0.0, 1.0)
-    rim_mask = (1.0 - ndotv) ** float(cfg["rim_power"])
-    # Weight rim slightly toward key light hemisphere
-    rim_hemi = 0.45 + 0.55 * np.clip(ndotl * 0.5 + 0.5, 0.0, 1.0)
-    rim_add = (rim_mask * rim_hemi)[:, None] * (np.array(cfg["rim_color"], dtype=np.float64) * cfg["rim_strength"])
+    ndotl_raw = np.einsum("ni,i->n", normals, key_dir)
+    rim_mask = ((1.0 - ndotv) ** float(cfg["rim_power"])) * (exterior_vis ** 1.6) * (0.20 + 0.80 * shadow_vis)
+    rim_hemi = 0.35 + 0.65 * np.clip(ndotl_raw * 0.5 + 0.5, 0.0, 1.0)
 
-    # 4. Preset point lights (relative to character bounding box center/height)
-    z_min, z_max = float(np.percentile(xyz[:, 2], 0.5)), float(np.percentile(xyz[:, 2], 99.5))
-    h = max(z_max - z_min, 1e-4)
-    cx, cy = float(np.median(xyz[:, 0])), float(np.median(xyz[:, 1]))
+    # Optional point lights & cyan gem glow (computed for both styles)
+    extra_irr = np.zeros_like(albedo)
     for pl in cfg.get("point_lights", []):
         pr = pl["pos_rel"]
         lpos = np.array([cx + pr[0] * h, cy + pr[1] * h, z_min + pr[2] * h], dtype=np.float64)
@@ -319,9 +399,8 @@ def relight(
         ldir = vec / np.maximum(dist[:, None], 1e-6)
         atten = 1.0 / (1.0 + (dist / (pl["radius"] * h)) ** 2)
         pdiff = np.clip((np.einsum("ni,ni->n", normals, ldir) + 0.35) / 1.35, 0.0, 1.0)
-        irr += (atten * pdiff)[:, None] * (np.array(pl["color"], dtype=np.float64) * pl["strength"])
+        extra_irr += (atten * pdiff)[:, None] * (np.array(pl["color"], dtype=np.float64) * pl["strength"])
 
-    # 5. Optional automatic cyan/blue gem emissive & local point glow
     emissive_mask = np.zeros(len(xyz), dtype=bool)
     gem_centers = []
     if auto_emissive_cyan:
@@ -332,15 +411,70 @@ def relight(
             ldir = vec / np.maximum(dist[:, None], 1e-6)
             atten = 1.0 / (1.0 + (dist / (0.14 * h)) ** 2)
             pdiff = np.clip((np.einsum("ni,ni->n", normals, ldir) + 0.5) / 1.5, 0.0, 1.0)
-            irr += (atten * pdiff)[:, None] * (np.array([0.15, 0.78, 1.00]) * gem_light_strength)
+            extra_irr += (atten * pdiff)[:, None] * (np.array([0.15, 0.78, 1.00]) * gem_light_strength)
 
-    # Combine linear radiance + rim + emissive -> ACES Filmic tone mapping -> sRGB
-    lit_lin = albedo * irr + rim_add * (0.25 + 0.75 * albedo)
-    if emissive_mask.any():
-        lit_lin[emissive_mask] = np.maximum(lit_lin[emissive_mask], albedo[emissive_mask] * emissive_strength + np.array([0.05, 0.35, 0.55]))
+    if style == "anime":
+        # Anime-style shading:
+        # 1. Soften cylindrical X-curvature on the upper front face so anime faces don't get muddy vertical nose-split shadows
+        z_frac = (xyz[:, 2] - z_min) / h
+        face_zone = smoothstep(0.62, 0.74, z_frac) * smoothstep(0.30, 0.75, ndotv) * (exterior_vis > 0.15)
+        n_anime = normals.copy()
+        n_anime[:, 0] *= (1.0 - 0.55 * face_zone)
+        n_anime = normalize(n_anime)
 
-    lit_lin *= float(cfg["exposure"])
-    out_srgb = linear_to_srgb(aces_tonemap(lit_lin))
+        ndotl_a = np.einsum("ni,i->n", n_anime, key_dir)
+        # Clean stylized cel-soft ramp driven by BOTH softened normal AND real 3D voxel self-shadow (e.g. hood brim!)
+        n_term = smoothstep(-0.32, 0.42, ndotl_a)
+        s_term = smoothstep(0.18, 0.85, shadow_vis)
+        lit_factor = np.clip(n_term * (0.28 + 0.72 * s_term), 0.0, 1.0)
+        # Slight upward hemisphere boost so top of hood/shoulders catch sky light cleanly
+        lit_factor = np.clip(lit_factor + 0.12 * np.clip(n_anime[:, 2], 0.0, 1.0) * exterior_vis, 0.0, 1.0)
+
+        # Clean shadow color with gentle saturation lift (prevents gray/muddy anime skin & reds)
+        lit_tint = np.array(cfg["anime_lit_tint"], dtype=np.float64)
+        shd_tint = np.array(cfg["anime_shadow_tint"], dtype=np.float64)
+        sat_boost = 1.0 + (float(cfg["anime_shadow_sat"]) - 1.0) * (1.0 - lit_factor)
+        albedo_styled = boost_saturation_linear(albedo, sat_boost)
+
+        # Subtle depth darkening inside true cavities (exterior_vis low -> hood/cape interior stays rich & deep, never hazy)
+        cavity_depth = 0.78 + 0.22 * exterior_vis
+        tint = shd_tint[None, :] * (1.0 - lit_factor[:, None]) + lit_tint[None, :] * lit_factor[:, None]
+        irr = tint * (0.85 + 0.15 * ao_factor)[:, None] * cavity_depth[:, None] + 0.45 * extra_irr
+
+        rim_add = (rim_mask * rim_hemi)[:, None] * (np.array(cfg["rim_color"], dtype=np.float64) * (cfg["rim_strength"] * 0.85))
+        lit_lin = albedo_styled * irr + rim_add * (0.18 + 0.82 * albedo_styled)
+        if emissive_mask.any():
+            lit_lin[emissive_mask] = np.maximum(
+                lit_lin[emissive_mask],
+                albedo[emissive_mask] * emissive_strength + np.array([0.05, 0.35, 0.55]),
+            )
+        # Preserve anime vividness with gentle highlight compression (avoid dark ACES shoulder muddiness)
+        lit_lin *= float(cfg["exposure"]) * 0.96
+        out_srgb = linear_to_srgb(aces_tonemap(lit_lin, chroma_preserve=0.88))
+    else:
+        # Realistic / fantasy PBR-inspired shading
+        sky = np.array(cfg["sky_color"], dtype=np.float64)
+        ground = np.array(cfg["ground_color"], dtype=np.float64)
+        hemi_t = 0.5 + 0.5 * normals[:, 2]
+        ambient = (hemi_t[:, None] * sky + (1.0 - hemi_t[:, None]) * ground) * cfg["ambient_strength"]
+        irr = ambient * ao_factor[:, None]
+
+        wrap = float(cfg["wrap"])
+        diff = np.clip((ndotl_raw + wrap) / (1.0 + wrap), 0.0, 1.0) ** 1.15
+        # Soft voxel self-shadow modulates directional key light
+        key_vis = 0.35 + 0.65 * shadow_vis
+        irr += (diff * key_vis)[:, None] * (np.array(cfg["key_color"], dtype=np.float64) * cfg["key_strength"]) * (0.35 + 0.65 * ao_factor)[:, None]
+        irr += extra_irr
+
+        rim_add = (rim_mask * rim_hemi)[:, None] * (np.array(cfg["rim_color"], dtype=np.float64) * cfg["rim_strength"])
+        lit_lin = albedo * irr + rim_add * (0.25 + 0.75 * albedo)
+        if emissive_mask.any():
+            lit_lin[emissive_mask] = np.maximum(
+                lit_lin[emissive_mask],
+                albedo[emissive_mask] * emissive_strength + np.array([0.05, 0.35, 0.55]),
+            )
+        lit_lin *= float(cfg["exposure"])
+        out_srgb = linear_to_srgb(aces_tonemap(lit_lin, chroma_preserve=0.65))
 
     if blend_original > 0.0:
         out_srgb = (1.0 - blend_original) * out_srgb + blend_original * srgb
@@ -356,11 +490,14 @@ def relight(
         "source_ply": str(src_ply),
         "output_ply": str(dst_ply),
         "preset": preset_name,
+        "style": style,
         "splats": int(len(out_data)),
         "geometry_unchanged": True,
         "auto_emissive_cyan": auto_emissive_cyan,
         "emissive_splats": int(emissive_mask.sum()),
         "gem_light_centers": [c.tolist() for c in gem_centers],
+        "mean_shadow_vis": round(float(shadow_vis[op_prob > 0.25].mean()), 4),
+        "mean_exterior_vis": round(float(exterior_vis[op_prob > 0.25].mean()), 4),
         "mean_srgb_before": np.round(srgb[op_prob > 0.25].mean(axis=0), 4).tolist(),
         "mean_srgb_after": np.round(out_srgb[op_prob > 0.25].mean(axis=0), 4).tolist(),
     }
@@ -369,12 +506,13 @@ def relight(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Relight a 3DGS .ply with physical lighting presets & point lights.")
+    parser = argparse.ArgumentParser(description="Relight a 3DGS .ply with physical/anime lighting presets & self-shadow.")
     parser.add_argument("--ply", type=Path, required=True, help="Input 3DGS .ply file.")
     parser.add_argument("--out", type=Path, required=True, help="Output relit .ply file.")
     parser.add_argument("--preset", choices=list(PRESETS.keys()), default="sunset", help="Lighting preset.")
+    parser.add_argument("--style", choices=["realistic", "anime"], default="realistic", help="Shading style: 'realistic' (fantasy/PBR) or 'anime' (cel-soft clean shadow).")
     parser.add_argument("--auto-emissive-cyan", action="store_true", help="Auto-detect cyan/blue gems for emissive + local point light glow.")
-    parser.add_argument("--delight", type=float, default=0.25, help="Soft delighting strength (0.0-0.6, default 0.25).")
+    parser.add_argument("--delight", type=float, default=None, help="Soft delighting strength (default 0.25 realistic / 0.12 anime).")
     parser.add_argument("--blend-original", type=float, default=0.0, help="Blend fraction with original sRGB (0.0-1.0).")
     args = parser.parse_args()
 
@@ -382,6 +520,7 @@ def main():
         args.ply,
         args.out,
         args.preset,
+        style=args.style,
         auto_emissive_cyan=args.auto_emissive_cyan,
         delight_strength=args.delight,
         blend_original=args.blend_original,

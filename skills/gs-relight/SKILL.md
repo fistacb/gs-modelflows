@@ -2,9 +2,10 @@
 name: gs-relight
 description: >-
   Physics-inspired relighting for 3D Gaussian Splatting (3DGS) .ply assets without retraining.
-  Estimates outward PCA surface normals and ambient occlusion, applies linear-space hemispheric,
-  directional key, rim, and point lights (plus optional automatic emissive gem glow) with ACES
-  Filmic tone mapping while keeping geometry (xyz, scale, rot, opacity) 100% unchanged.
+  Estimates smooth outward surface normals, 3D voxel self-shadowing, and exterior-only rim
+  visibility, supporting both `--style anime` (cel-soft clean shadows, hue-preserved tinting)
+  and `--style realistic` (PBR-inspired fantasy shading + optional auto-emissive gem glow),
+  while keeping geometry (xyz, scale, rot, opacity) 100% unchanged.
 ---
 
 # `gs-relight` — 3DGS リライティング＆環境調和スキル
@@ -16,12 +17,16 @@ description: >-
 
 ## コア仕組み（[relight_ply.py](./scripts/relight_ply.py)）
 
-1. **曲面法線推定（分岐四肢対応）**:
-   - 不透明スプラットから kNN PCA で局所法線を算出し、中距離近傍（`k=64`）重心方向で外向き符号を統一（左右の脚・腕・指・フード内側でも反転しない）＋近傍多数決スムージング。
-2. **接地影 ＆ 局所 AO**:
-   - 底面（`Z_min`）付近の接地影と局所凹部の遮蔽影を算出。
-3. **Linear RGB 照明計算 ＋ ACES Filmic トーンマッピング**:
-   - sRGB → Linear 変換＋ソフト・デライティング後に、半球環境光（空＋地面照り返し）・ラップランバート主光源・リムライト・点光源を物理加算し、ACES Filmic で白飛びを抑えて sRGB へ戻す。
+1. **曲面法線推定（分岐四肢＋信頼度ベース外向き融合）**:
+   - 不透明スプラットから kNN PCA で局所法線を算出し、下半身は左右分岐スライス中心・上半身は水平円筒中心（`dz=0`）で外向き符号を統一＋信頼度ブレンド＋近傍スムージングにより、薄い布やアニメ顔でのあざ・斑点を防止。
+2. **3D ボクセル簡易セルフシャドウ ＆ 内壁リム除外**:
+   - スプラットを 3D ボクセル占有グリッドへ投影し、光源方向へのレイマーチで**フードのひさしやマントが落とす本物のソフトセルフシャドウ**を算出。
+   - 同時に法線外向きへのレイマーチで「外周シルエット」と「フード内側・マント裏地などの凹空間」を判別し、**凹空間へのリムライト誤加算（煤け・霞み）を完全除外**。
+3. **スタイル別シェーディング（`--style anime` / `--style realistic`）**:
+   - **`--style anime`（アニメ調・イラスト由来キャラ向け）**:
+     - 顔面の過度な円柱シェーディングを緩和し、滑らかなトゥーンランプ＋彩度保持の澄んだ影色ティント（ローズ紫・藍紫・青緑など）＋輝度ベース ACES で、肌や明るい衣装が灰黒く濁らない。
+   - **`--style realistic`（リアル調・ファンタジー鎧キャラ向け・デフォルト）**:
+     - Linear RGB 空間の半球環境光（空＋地面照り返し）・ラップランバート主光源・外周リムライト・点光源を物理加算＋ ACES Filmic トーンマップで重厚な立体感を表現。
 4. **自動自己発光＆点光源（`--auto-emissive-cyan`）**:
    - 胸や武器の青い宝石などのシアン発光体を自動クラスタ検出し、暗所でも輝かせつつ周囲の鎧・顔・手へ距離減衰付きの青い点光源を当てる。
 
@@ -30,15 +35,21 @@ description: >-
 ## 実行コマンド例
 
 ```powershell
-# プリセット: sunset | moonlight | torch | forest
+# アニメ調キャラ（フード・マント・明るい肌・イラスト調）
 python scripts/relight_ply.py \
-  --ply work/my-char/master.ply \
-  --out work/my-char/relit_moonlight.ply \
+  --ply work/hood-01/05_rig/v1/master.ply \
+  --out work/hood-01/relit_sunset.ply \
+  --preset sunset \
+  --style anime
+
+# 写実・ファンタジーキャラ（鎧・毛皮・発光宝石）
+python scripts/relight_ply.py \
+  --ply work/olson/master.ply \
+  --out work/olson/relit_moonlight.ply \
   --preset moonlight \
-  --auto-emissive-cyan \
-  --blend-original 0.12
+  --style realistic \
+  --auto-emissive-cyan
 ```
 
-- **アニメ調キャラ（薄いマント・白肌）**: `--blend-original 0.15` 程度で元の鮮やかな肌色・瞳の色を保ちつつ環境光を馴染ませる。
-- **写実・ファンタジーキャラ（鎧・毛皮・発光装飾）**: `--auto-emissive-cyan --blend-original 0.10` で重厚な陰影と発光演出を強調。
-- **`gs-stage` との連携**: ステージのテーマ（夕焼け・洞窟・森林・夜景）に合わせたプリセットをキャラへ当ててから配置すると、シーンとの一体感が大きく向上する。
+- **プリセット**: `sunset` / `moonlight` / `torch` / `forest`
+- **`gs-stage` との連携**: ステージのテーマ（夕焼け・洞窟・森林・夜景）に合わせたプリセット＆スタイルをキャラへ当ててから配置すると、シーンとの一体感が大きく向上する。
