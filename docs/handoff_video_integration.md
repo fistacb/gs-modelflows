@@ -91,6 +91,8 @@ v1_prop/
 - `--auto-emissive-cyan`: 青〜シアン系の宝石・魔石を自動検出し発光＋局所点光源を付与
 - `--delight <float>`: 事前デライト強度（省略時: `realistic=0.25`, `anime=0.12`）
 - `--blend-original <0.0-1.0>`: 元色とのブレンド率
+- `--face-protect <0.0-1.0>`（Python API: `face_protect=1.0`）: `style="anime"` の顔保護強度。夜のランタンなど点光源シーンで顔がのっぺり浮くのを防ぎたい場合は **`0.5`** 付近を推奨（目の黒ずみ防止は自動維持）
+- `--ambient-scale <float>`（Python API: `ambient_scale=1.0`）: プリセット環境光の倍率（例: `night_ambient` に `0.08`）
 
 **Python API（シーン固有の点光源を渡したい場合）**:
 台本上の松明・焚き火・街灯など、ワールド座標の点光源を動的に当てたい場合は `relight()` を直接インポートして `world_point_lights` を渡せます。

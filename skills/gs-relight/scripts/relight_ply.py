@@ -367,12 +367,16 @@ def relight(
     delight_strength: float | None = None,
     blend_original: float = 0.0,
     world_point_lights: list[dict] | None = None,
+    face_protect: float = 1.0,
+    ambient_scale: float = 1.0,
 ):
     if preset_name not in PRESETS:
         raise ValueError(f"Unknown preset '{preset_name}'. Choose from: {list(PRESETS)}")
     if style not in ("realistic", "anime"):
         raise ValueError(f"Unknown style '{style}'. Choose 'realistic' or 'anime'.")
     cfg = PRESETS[preset_name]
+    fp = float(np.clip(face_protect, 0.0, 1.0))
+    amb_sc = max(float(ambient_scale), 0.0)
     if delight_strength is None:
         delight_strength = 0.12 if style == "anime" else 0.25
 
@@ -435,17 +439,36 @@ def relight(
     rim_mask = ((1.0 - ndotv) ** float(cfg["rim_power"])) * (exterior_vis ** 1.6) * (0.20 + 0.80 * shadow_vis)
     rim_hemi = 0.35 + 0.65 * np.clip(ndotl_raw * 0.5 + 0.5, 0.0, 1.0)
 
-    # Precompute anime softened face normals if needed so point lights also shade anime faces cleanly
+    # Precompute anime clean ellipsoidal face normals so point lights shade anime faces smoothly (no noisy PCA cheek flips!)
     z_frac = (xyz[:, 2] - z_min) / h
-    face_zone = smoothstep(0.62, 0.74, z_frac) * smoothstep(0.25, 0.72, ndotv) * (exterior_vis > 0.12)
+    front_head = (
+        smoothstep(0.64, 0.74, z_frac)
+        * (1.0 - smoothstep(cy - 0.03 * h, cy + 0.02 * h, xyz[:, 1]))
+        * (1.0 - smoothstep(0.09 * h, 0.18 * h, np.abs(xyz[:, 0] - cx)))
+    )
+    face_zone = np.maximum(
+        smoothstep(0.62, 0.74, z_frac) * smoothstep(0.15, 0.65, ndotv) * (exterior_vis > 0.10),
+        front_head * smoothstep(-0.35, 0.15, ndotv),
+    )
+    eye_zone = (
+        smoothstep(0.74, 0.78, z_frac)
+        * (1.0 - smoothstep(0.85, 0.90, z_frac))
+        * front_head
+    )
     n_shade = normals.copy()
     if style == "anime":
-        n_shade[:, 0] *= (1.0 - 0.65 * face_zone)
-        n_shade = normalize(n_shade)
+        cz_head = z_min + 0.80 * h
+        # Smooth analytical anime head normal: fp=1.0 -> flatter even anime face, fp=0.5 -> gentle 3D lantern falloff, fp=0.0 -> full spherical shading
+        n_sphere = normalize(np.column_stack([
+            (xyz[:, 0] - cx) * (1.35 - 1.15 * fp),
+            np.minimum(xyz[:, 1] - cy, -0.025 * h),
+            (xyz[:, 2] - cz_head) * (0.55 - 0.35 * fp),
+        ]))
+        n_shade = normalize((1.0 - face_zone[:, None]) * normals + face_zone[:, None] * n_sphere)
 
     # Optional point lights & cyan gem glow (computed for both styles)
     extra_irr = np.zeros_like(albedo)
-    pl_wrap = 0.60 if style == "anime" else 0.35
+    pl_wrap = (0.35 + 0.35 * fp) if style == "anime" else 0.35
     for pl in cfg.get("point_lights", []):
         pr = pl["pos_rel"]
         lpos = np.array([cx + pr[0] * h, cy + pr[1] * h, z_min + pr[2] * h], dtype=np.float64)
@@ -480,7 +503,9 @@ def relight(
         )
         w_vis = smooth_scalar_field(w_vis, vis_mask, sub_idx, nn_sm, iters=2)
         if style == "anime":
-            w_vis = np.maximum(w_vis, 0.55 * face_zone)
+            # Prevent blocky voxel cast-shadow smudges across anime cheeks/eyes; let smooth normal `pdiff` drive face shading!
+            w_vis = np.maximum(w_vis, np.maximum((0.62 + 0.28 * fp) * face_zone, 0.82 * eye_zone))
+            pdiff = np.maximum(pdiff, 0.42 * eye_zone)
         extra_irr += (atten * pdiff * (0.25 + 0.75 * w_vis))[:, None] * (
             np.array(wpl["color"], dtype=np.float64) * float(wpl.get("strength", 2.0))
         )
@@ -505,15 +530,15 @@ def relight(
         # Clean stylized cel-soft ramp driven by BOTH softened normal AND smooth 3D voxel self-shadow
         n_term = smoothstep(-0.34, 0.42, ndotl_a)
         s_term = smoothstep(0.20, 0.85, shadow_vis)
-        # Protect anime face from harsh patchy cast-shadow spots (keep face clean & appealing)
-        s_term = np.maximum(s_term, 0.62 * face_zone)
+        # Protect anime face from harsh patchy cast-shadow spots (scaled by face_protect; keep eyes clean)
+        s_term = np.maximum(s_term, np.maximum((0.62 * fp) * face_zone, 0.72 * eye_zone))
         lit_factor = np.clip(n_term * (0.32 + 0.68 * s_term), 0.0, 1.0)
         # Slight upward hemisphere boost so top of hood/shoulders catch sky light cleanly
         lit_factor = np.clip(lit_factor + 0.12 * np.clip(n_anime[:, 2], 0.0, 1.0) * exterior_vis, 0.0, 1.0)
 
         # Clean shadow color with gentle saturation lift + anime skin SSS warmth protection
-        lit_tint = np.array(cfg["anime_lit_tint"], dtype=np.float64)
-        shd_tint = np.array(cfg["anime_shadow_tint"], dtype=np.float64)
+        lit_tint = np.array(cfg["anime_lit_tint"], dtype=np.float64) * amb_sc
+        shd_tint = np.array(cfg["anime_shadow_tint"], dtype=np.float64) * amb_sc
         sat_boost = 1.0 + (float(cfg["anime_shadow_sat"]) - 1.0) * (1.0 - lit_factor)
         albedo_styled = boost_saturation_linear(albedo, sat_boost)
 
@@ -527,13 +552,17 @@ def relight(
         skin_warm_ref = np.array([1.00, 0.86, 0.80], dtype=np.float64)
         # Blend shadow & lit tint slightly toward warm healthy complexion on skin
         base_tint = shd_tint[None, :] * (1.0 - lit_factor[:, None]) + lit_tint[None, :] * lit_factor[:, None]
-        tint_lum = np.clip(base_tint @ np.array([0.2126, 0.7152, 0.0722]), 0.35, 1.15)[:, None]
+        raw_lum = base_tint @ np.array([0.2126, 0.7152, 0.0722])
+        # Scale skin luminance floor with both face_protect and scene ambient level so dark night faces don't float flat!
+        amb_cap = min(1.0, float(np.max(lit_tint)) / 0.35) if fp < 0.999 else 1.0
+        skin_lum_floor = 0.35 * (fp ** 2) * amb_cap
+        tint_lum = np.clip(raw_lum, skin_lum_floor, 1.15)[:, None]
         healthy_tint = tint_lum * skin_warm_ref[None, :]
-        skin_protect = (0.34 * skin_mask * (0.45 + 0.55 * face_zone))[:, None]
+        skin_protect = (0.34 * fp * skin_mask * (0.45 + 0.55 * face_zone))[:, None]
         tint = (1.0 - skin_protect) * base_tint + skin_protect * healthy_tint
 
         # Subtle depth darkening inside true cavities (exterior_vis low -> hood/cape interior stays rich & deep, never hazy)
-        cavity_depth = 0.80 + 0.20 * np.maximum(exterior_vis, 0.65 * face_zone)
+        cavity_depth = 0.80 + 0.20 * np.maximum(exterior_vis, np.maximum((0.65 * fp) * face_zone, 0.78 * eye_zone))
         irr = tint * (0.88 + 0.12 * ao_factor)[:, None] * cavity_depth[:, None] + 0.45 * extra_irr
 
         rim_add = (rim_mask * rim_hemi)[:, None] * (np.array(cfg["rim_color"], dtype=np.float64) * (cfg["rim_strength"] * 0.85))
@@ -609,6 +638,8 @@ def main():
     parser.add_argument("--auto-emissive-cyan", action="store_true", help="Auto-detect cyan/blue gems for emissive + local point light glow.")
     parser.add_argument("--delight", type=float, default=None, help="Soft delighting strength (default 0.25 realistic / 0.12 anime).")
     parser.add_argument("--blend-original", type=float, default=0.0, help="Blend fraction with original sRGB (0.0-1.0).")
+    parser.add_argument("--face-protect", type=float, default=1.0, help="Anime face protection strength 0.0-1.0 (default 1.0; try 0.4-0.6 for night lantern shading).")
+    parser.add_argument("--ambient-scale", type=float, default=1.0, help="Multiplier on preset ambient tint (e.g. 0.08 for dark night lantern scenes).")
     args = parser.parse_args()
 
     relight(
@@ -619,6 +650,8 @@ def main():
         auto_emissive_cyan=args.auto_emissive_cyan,
         delight_strength=args.delight,
         blend_original=args.blend_original,
+        face_protect=args.face_protect,
+        ambient_scale=args.ambient_scale,
     )
 
 
