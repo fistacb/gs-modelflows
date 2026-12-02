@@ -201,13 +201,13 @@ def render_poster(
     cz = float(0.5 * (bmin[2] + bmax[2]))
 
     if layout == "thumbnail":
-        target = [cx - height_m * 0.22, float(bmin[1] + height_m * 0.62), cz]
-        dist = height_m * 1.18
-        char_glow_xy = (0.65, 0.46)
+        target = [cx - height_m * 0.24, float(bmin[1] + height_m * 0.70), cz]
+        dist = height_m * 1.38
+        char_glow_xy = (0.65, 0.48)
     else:
-        target = [cx, float(bmin[1] + height_m * 0.46), cz]
-        dist = height_m * 2.15
-        char_glow_xy = (0.50, 0.44)
+        target = [cx, float(bmin[1] + height_m * 0.50), cz]
+        dist = height_m * 2.32
+        char_glow_xy = (0.50, 0.45)
 
     wd = work_dir if work_dir else out_png.parent / f"_poster_{out_png.stem}"
     plys = [char_ply] + (extra_plys or [])
@@ -239,9 +239,9 @@ def render_poster(
     bg_img = Image.fromarray(np.clip(bg_arr * vig, 0, 255).astype(np.uint8), mode="RGB").convert("RGBA")
     comp = Image.alpha_composite(bg_img, fg_dof)
 
-    # Smooth optical HDR bloom on highlights (glowing fireflies, embers, cyan gems!)
+    # Smooth optical HDR bloom on true bright highlights only (preserves crisp anime skin/white clothing!)
     if bloom > 0.0:
-        comp = apply_optical_bloom(comp.convert("RGB"), threshold=0.68, intensity=bloom).convert("RGBA")
+        comp = apply_optical_bloom(comp.convert("RGB"), threshold=0.84, intensity=bloom).convert("RGBA")
 
     # Subtle cinematic scrim
     ov_np = np.zeros((h, w, 4), dtype=np.uint8)
