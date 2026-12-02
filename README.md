@@ -17,6 +17,30 @@ Start from a single 2D reference image, build a clean rigged 3DGS character, and
 
 ---
 
+## Table of Contents
+
+- [Showcase: Single 2D Image → Rigged 3DGS → 8-Direction HD-2D Sprites](#showcase-single-2d-image--rigged-3dgs--8-direction-hd-2d-sprites)
+  - [Facial Expressions, Rigging & Motion QA (`gs-modeling`)](#facial-expressions-rigging--motion-qa-gs-modeling)
+  - [8-Direction HD-2D Game Sprites & Animated GIFs (`gs-to-sprite`)](#8-direction-hd-2d-game-sprites--animated-gifs-gs-to-sprite)
+  - [Real-Time 2D Lighting with Depth & Normal Maps (`--export-maps`)](#real-time-2d-lighting-with-depth--normal-maps---export-maps)
+  - [Hero Posing & 3D-Printable Watertight Mesh (`gs-to-mesh`)](#hero-posing--3d-printable-watertight-mesh-gs-to-mesh)
+  - [Batch Prop-Sheet → 32 Static 3DGS Assets (`gs-modeling`, `mode: static_prop`)](#batch-prop-sheet--32-static-3dgs-assets-gs-modeling-mode-static_prop)
+  - [3D Volumetric Map Frame × Theme Swap × Real-Time 3D Lighting (`gs-stage`)](#3d-volumetric-map-frame--theme-swap--real-time-3d-lighting-gs-stage)
+  - [Asset Showcase: 5-Cut Cinematic Short Movie (`gs-modeling` + `gs-stage`)](#asset-showcase-5-cut-cinematic-short-movie-gs-modeling--gs-stage)
+  - [Video Motion Transfer → Rigged 3DGS & HD-2D Sprites (`gs-pose-from-ref`)](#video-motion-transfer--rigged-3dgs--hd-2d-sprites-gs-pose-from-ref)
+  - [Anime Relighting, 3DGS Spatial VFX & Depth-Bokeh Posters (`gs-relight` + `gs-vfx` + `gs-poster`)](#anime-relighting-3dgs-spatial-vfx--depth-bokeh-posters-gs-relight--gs-vfx--gs-poster)
+  - [8-Action Combat Sprites & 3-Hero HD-2D Party Battle](#8-action-combat-sprites--3-hero-hd-2d-party-battle-gs-modeling--gs-to-sprite--gs-stage)
+  - [Artistic Sprite Styles, Paper Theater & 3D Shadow Boxes (`gs-to-sprite --style`)](#artistic-sprite-styles-paper-theater--3d-shadow-boxes-gs-to-sprite---style)
+    - [How to Add Your Own Custom Game Theme (`sprite_styles.py`)](#how-to-add-your-own-custom-game-theme-sprite_stylespy)
+  - [Spatial Ambient & Footstep Audio (`gs-audio`)](#spatial-ambient--footstep-audio-gs-audio)
+  - [Example Agent Prompts (How to Use)](#example-agent-prompts-how-to-use)
+- [Architecture](#architecture)
+- [Quick Start](#quick-start)
+- [The Three Flows at a Glance](#the-three-flows-at-a-glance)
+- [License](#license)
+
+---
+
 ## Showcase: Single 2D Image → Rigged 3DGS → 8-Direction HD-2D Sprites
 
 Starting from **one front-facing 2D character image**, the agent runs `gs-modeling` end-to-end to build a rigged 3DGS character with dynamic blink/gaze/lip-sync and cape-safe Harmonic DQS skinning, then hands off directly to `gs-to-sprite` to export consistent 8-direction HD-2D game sprites and animated GIFs.
