@@ -395,8 +395,9 @@ def build_relight_demo_gif(
     normal_frames: list[Image.Image],
     out_path: Path,
     duration_ms: int = 100,
+    theme: str = "daylight",
 ) -> None:
-    """Render a 2D real-time dynamic lantern relighting demo GIF using ONLY albedo + depth + normal maps!"""
+    """Render a 2D real-time dynamic relighting demo GIF using ONLY albedo + depth + normal maps!"""
     sz = albedo_frames[0].size[0]
     scale = 3 if sz <= 96 else (2 if sz <= 160 else 1)
     n_walk = len(albedo_frames)
@@ -414,40 +415,46 @@ def build_relight_demo_gif(
         nrm /= np.maximum(np.linalg.norm(nrm, axis=-1, keepdims=True), 1e-6)
         fg = alb[:, :, 3] > 0.5
 
-        # Orbiting warm golden lantern in 3D view-space around the sprite
+        # Orbiting warm golden sunbeam/lantern in 3D view-space around the sprite
         ang = (fi / n_total) * 2.0 * math.pi
         lx = 0.85 * math.cos(ang)
-        ly = 0.25 + 0.28 * math.sin(ang * 2.0)
-        lz = 0.55 + 0.45 * math.sin(ang)  # moves from in front (+1.0) to behind (+0.1)
+        ly = 0.30 + 0.25 * math.sin(ang * 2.0)
+        lz = 0.60 + 0.40 * math.sin(ang)
 
-        # Surface 3D position in normalized view space
         pz = (dep - 0.5) * 0.9
         dx, dy, dz = lx - u, ly - v, lz - pz
         dist2 = dx * dx + dy * dy + dz * dz + 0.18
         inv_d = 1.0 / np.sqrt(dist2)
         L_dir = np.stack([dx * inv_d, dy * inv_d, dz * inv_d], axis=-1)
 
-        ndotl = np.clip(np.sum(nrm * L_dir, axis=-1), 0.0, 1.0)
-        atten = 1.15 / (0.45 + dist2 * 1.1)
-        # Subtle rim glow when lantern moves behind the character
-        rim = (1.0 - np.clip(nrm[:, :, 2], 0.0, 1.0)) ** 2.2 * np.clip(0.8 - lz, 0.0, 1.0) * 1.4
-
-        # Cool moonlight ambient + warm golden lantern point light
-        amb = np.array([0.28, 0.34, 0.52], dtype=np.float32)
-        light_col = np.array([1.35, 0.92, 0.48], dtype=np.float32)
-        lit = alb[:, :, :3] * (amb[None, None, :] + light_col[None, None, :] * (ndotl * atten + rim)[:, :, None])
-
-        # Dark twilight backdrop + glowing lantern orb
-        bg = np.full((sz, sz, 3), [0.10, 0.12, 0.18], dtype=np.float32)
-        orb_d = np.hypot(u - lx, v - ly)
-        orb_glow = np.exp(-(orb_d / 0.16) ** 2)[:, :, None] * np.array([1.0, 0.72, 0.32], dtype=np.float32)[None, None, :]
-        orb_core = (orb_d < 0.045)[:, :, None] * np.array([1.0, 0.96, 0.80], dtype=np.float32)[None, None, :]
-
-        # Depth-sort lantern orb: if lantern is behind sprite center (lz < 0.42), draw behind sprite; else in front!
-        if lz < 0.42:
-            comp = np.where(fg[:, :, None], lit, bg + orb_glow + orb_core)
+        if theme == "twilight":
+            ndotl = np.clip(np.sum(nrm * L_dir, axis=-1), 0.0, 1.0)
+            atten = 1.15 / (0.45 + dist2 * 1.1)
+            rim = (1.0 - np.clip(nrm[:, :, 2], 0.0, 1.0)) ** 2.2 * np.clip(0.8 - lz, 0.0, 1.0) * 1.4
+            amb = np.array([0.28, 0.34, 0.52], dtype=np.float32)
+            light_col = np.array([1.35, 0.92, 0.48], dtype=np.float32)
+            lit = alb[:, :, :3] * (amb[None, None, :] + light_col[None, None, :] * (ndotl * atten + rim)[:, :, None])
+            bg = np.full((sz, sz, 3), [0.10, 0.12, 0.18], dtype=np.float32)
         else:
-            comp = np.where(fg[:, :, None], lit, bg) + orb_glow * 0.45 + orb_core
+            # Default: bright anime daylight ambient + warm sunlit key light (preserves crisp lashes & white details)
+            ndotl = np.clip((np.sum(nrm * L_dir, axis=-1) + 0.42) / 1.42, 0.0, 1.0)
+            atten = 1.0 / (0.90 + dist2 * 0.45)
+            rim = (1.0 - np.clip(nrm[:, :, 2], 0.0, 1.0)) ** 2.2 * 0.16
+            amb = np.array([0.80, 0.82, 0.88], dtype=np.float32)
+            light_col = np.array([1.0, 0.95, 0.84], dtype=np.float32)
+            lit = alb[:, :, :3] * (amb[None, None, :] + light_col[None, None, :] * (ndotl * atten * 0.38)[:, :, None]) + rim[:, :, None] * np.array([1.0, 0.98, 0.92], dtype=np.float32)[None, None, :]
+            lit = np.where(lit > 0.88, 0.88 + (lit - 0.88) / (1.0 + 1.8 * (lit - 0.88)), lit)
+            bg = np.full((sz, sz, 3), [0.92, 0.94, 0.96], dtype=np.float32)
+
+        orb_d = np.hypot(u - lx, v - ly)
+        orb_glow = np.exp(-(orb_d / 0.14) ** 2)[:, :, None] * np.array([1.0, 0.86, 0.42], dtype=np.float32)[None, None, :]
+        orb_core = (orb_d < 0.045)[:, :, None] * np.array([1.0, 0.96, 0.78], dtype=np.float32)[None, None, :]
+
+        if lz < 0.42:
+            comp = np.where(fg[:, :, None], lit, np.clip(bg + orb_glow * 0.45 + orb_core * 0.5, 0.0, 1.0))
+        else:
+            comp = np.where(fg[:, :, None], lit, bg) + orb_glow * (0.25 if theme != "twilight" else 0.45)
+            comp = np.where((orb_d < 0.045)[:, :, None], np.array([1.0, 0.92, 0.55], dtype=np.float32)[None, None, :], comp)
 
         im = Image.fromarray((np.clip(comp, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8), mode="RGB")
         im_up = im.resize((sz * scale, sz * scale), Image.Resampling.NEAREST)
@@ -543,8 +550,14 @@ def stylize_hd2d_sprite(
     """Convert high-res RGBA render into a crisp 2D / HD-2D pixel sprite."""
     rgb = rgba_crop.convert("RGB")
     alpha = rgba_crop.getchannel("A")
-    rgb = ImageEnhance.Color(rgb).enhance(1.18)
-    rgb = ImageEnhance.Contrast(rgb).enhance(1.10)
+    # Lift muted 3DGS midtones (gamma 0.82) while keeping dark eyes/lashes/outlines crisp
+    rgb_np = np.asarray(rgb, dtype=np.float32) / 255.0
+    lum = 0.299 * rgb_np[:, :, 0] + 0.587 * rgb_np[:, :, 1] + 0.114 * rgb_np[:, :, 2]
+    lifted = np.power(np.clip(rgb_np, 1e-4, 1.0), 0.82)
+    rgb_np = np.where((lum < 0.24)[:, :, None], rgb_np, lifted)
+    rgb = Image.fromarray((np.clip(rgb_np, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8), mode="RGB")
+    rgb = ImageEnhance.Color(rgb).enhance(1.20)
+    rgb = ImageEnhance.Contrast(rgb).enhance(1.06)
     rgb = rgb.filter(ImageFilter.UnsharpMask(radius=1.8, percent=120, threshold=3))
     enhanced = Image.merge("RGBA", (*rgb.split(), alpha))
 
