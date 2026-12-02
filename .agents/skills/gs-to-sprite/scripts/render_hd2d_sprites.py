@@ -22,11 +22,23 @@ import math
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
+
+# Allow importing shared vork_render / harmonic_dqs / ply_io from sibling gs-modeling
+_GS_MOD_SCRIPTS = Path(__file__).resolve().parent.parent.parent / "gs-modeling" / "scripts"
+if _GS_MOD_SCRIPTS.exists() and str(_GS_MOD_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_GS_MOD_SCRIPTS))
+
+try:
+    from vork_render import render_batch_vork, resolve_vork_exe
+except Exception:
+    render_batch_vork = None
+    resolve_vork_exe = lambda *a, **k: None
 
 SH_C0 = 0.28209479177387814
 
@@ -208,14 +220,184 @@ def extract_depth_and_normal_maps(
     return depth_im, normal_im
 
 
+def extract_depth_and_normal_from_vork_depth(
+    depth_path: Path,
+    rgba_full: Image.Image,
+    bbox: tuple[int, int, int, int],
+    sprite_alpha_mask: np.ndarray,
+    canvas_size: int,
+    char_height_ratio: float = 0.92,
+) -> tuple[Image.Image, Image.Image]:
+    """Recover pixel-aligned depth & smooth view-space normal map directly from a single-pass vork depth PNG."""
+    bx0, by0, bx1, by1 = bbox
+    d_im_in = Image.open(depth_path)
+    d_arr = np.asarray(d_im_in, dtype=np.float32)
+    if d_arr.ndim == 3:
+        d_arr = d_arr[:, :, 0]
+    d_raw = d_arr[by0:by1, bx0:bx1]
+    a_crop = np.asarray(rgba_full.crop((bx0, by0, bx1, by1)), dtype=np.float32)[:, :, 3] / 255.0
+    valid = (a_crop > 0.12) & (d_raw > 0.0)
+
+    if valid.any():
+        dv = d_raw[valid]
+        p_lo, p_hi = float(np.percentile(dv, 1.5)), float(np.percentile(dv, 98.5))
+        span = max(p_hi - p_lo, 1e-4)
+        # vork depth PNG stores camera-space distance (0 = background, smaller positive = closer to camera)
+        depth_norm = np.clip(0.96 - 0.88 * ((d_raw - p_lo) / span), 0.05, 0.98)
+    else:
+        depth_norm = np.zeros_like(d_raw)
+    depth_norm = np.where(valid, depth_norm, 0.0)
+
+    d_im_f = Image.fromarray((depth_norm * 255.0).astype(np.uint8), mode="L")
+    w_im_f = Image.fromarray((valid.astype(np.float32) * 255.0).astype(np.uint8), mode="L")
+    d_blur = np.asarray(d_im_f.filter(ImageFilter.GaussianBlur(radius=2.2)), dtype=np.float32) / 255.0
+    w_blur = np.asarray(w_im_f.filter(ImageFilter.GaussianBlur(radius=2.2)), dtype=np.float32) / 255.0
+    d_smooth = np.where(valid, d_blur / np.maximum(w_blur, 0.15), 0.0)
+
+    gy, gx = np.gradient(d_smooth)
+    strength = max(float(max(bx1 - bx0, by1 - by0)) * 0.085, 14.0)
+    nx = -gx * strength
+    ny = gy * strength
+    nz = np.ones_like(nx, dtype=np.float32)
+    nlen = np.maximum(np.sqrt(nx * nx + ny * ny + nz * nz), 1e-6)
+    nrm_rgb = np.stack([0.5 + 0.5 * (nx / nlen), 0.5 + 0.5 * (ny / nlen), 0.5 + 0.5 * (nz / nlen)], axis=-1)
+    nrm_rgb = np.where(valid[:, :, None], nrm_rgb, np.array([0.5, 0.5, 1.0], dtype=np.float32))
+
+    cw, ch = bx1 - bx0, by1 - by0
+    target_h = max(16, int(round(canvas_size * char_height_ratio)))
+    scale = target_h / max(ch, 1)
+    target_w = max(8, int(round(cw * scale)))
+    if target_w > canvas_size - 4:
+        target_w = canvas_size - 4
+        target_h = max(8, int(round(ch * (target_w / max(cw, 1)))))
+    ox = (canvas_size - target_w) // 2
+    oy = canvas_size - target_h - 3
+
+    d_small = np.asarray(
+        Image.fromarray((np.clip(d_smooth * valid.astype(np.float32), 0, 1) * 255).astype(np.uint8), mode="L").resize((target_w, target_h), Image.Resampling.BILINEAR),
+        dtype=np.float32,
+    ) / 255.0
+    a_small = np.asarray(
+        Image.fromarray((valid.astype(np.uint8) * 255), mode="L").resize((target_w, target_h), Image.Resampling.BILINEAR),
+        dtype=np.float32,
+    ) / 255.0
+    d_unp = np.where(a_small > 0.05, np.clip(d_small / np.maximum(a_small, 0.05), 0.04, 0.99), 0.0)
+    n_small = np.asarray(
+        Image.fromarray((np.clip(nrm_rgb, 0, 1) * 255).astype(np.uint8), mode="RGB").resize((target_w, target_h), Image.Resampling.BILINEAR),
+        dtype=np.float32,
+    ) / 255.0
+
+    c_depth = np.zeros((canvas_size, canvas_size), dtype=np.float32)
+    c_nrm = np.full((canvas_size, canvas_size, 3), [0.5, 0.5, 1.0], dtype=np.float32)
+    c_has = np.zeros((canvas_size, canvas_size), dtype=bool)
+    c_depth[oy : oy + target_h, ox : ox + target_w] = d_unp
+    c_nrm[oy : oy + target_h, ox : ox + target_w] = n_small
+    c_has[oy : oy + target_h, ox : ox + target_w] = (a_small > 0.15)
+
+    need_fill = (sprite_alpha_mask > 0) & (~c_has)
+    if need_fill.any():
+        pd = np.pad(c_depth, 1, mode="edge")
+        pn = np.pad(c_nrm, ((1, 1), (1, 1), (0, 0)), mode="edge")
+        ph = np.pad(c_has, 1, mode="constant", constant_values=False)
+        acc_d = np.zeros_like(c_depth)
+        acc_n = np.zeros_like(c_nrm)
+        cnt = np.zeros_like(c_depth)
+        for sl_y, sl_x in ((slice(0, -2), slice(1, -1)), (slice(2, None), slice(1, -1)), (slice(1, -1), slice(0, -2)), (slice(1, -1), slice(2, None))):
+            m = ph[sl_y, sl_x]
+            acc_d += np.where(m, pd[sl_y, sl_x], 0.0)
+            acc_n += np.where(m[:, :, None], pn[sl_y, sl_x], 0.0)
+            cnt += m.astype(np.float32)
+        ok = need_fill & (cnt > 0)
+        c_depth[ok] = acc_d[ok] / cnt[ok]
+        c_nrm[ok] = acc_n[ok] / cnt[ok, None]
+
+    nv = c_nrm * 2.0 - 1.0
+    nlen2 = np.maximum(np.linalg.norm(nv, axis=-1, keepdims=True), 1e-6)
+    c_nrm = np.clip(0.5 + 0.5 * (nv / nlen2), 0.0, 1.0)
+    fg = sprite_alpha_mask > 0
+    d_u8 = np.where(fg, (np.clip(c_depth, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8), 0)
+    n_u8 = np.where(fg[:, :, None], (c_nrm * 255.0 + 0.5).astype(np.uint8), np.array([128, 128, 255], dtype=np.uint8))
+    a_u8 = sprite_alpha_mask.astype(np.uint8)
+    return (
+        Image.fromarray(np.dstack([d_u8, d_u8, d_u8, a_u8]), mode="RGBA"),
+        Image.fromarray(np.dstack([n_u8, a_u8]), mode="RGBA"),
+    )
+
+
+def generate_walk_ply_frames_from_v1(char_v1: Path, num_frames: int, out_dir: Path) -> list[Path]:
+    """Generate Z-up walking cycle PLY frames directly from a gs-modeling v1/ package using harmonic_dqs."""
+    from ply_io import read_ply, write_ply
+    from splat_ops import xyz_of
+    from harmonic_dqs import build_fk_hierarchy, compute_fk_transforms, compute_harmonic_skin_weights, deform_dqs, euler_xyz
+
+    src_ply = char_v1 / "master.ply"
+    if not src_ply.exists():
+        src_ply = char_v1 / "master_open.ply"
+    data, _ = read_ply(src_ply)
+    rig = json.loads((char_v1 / "rig_skeleton.json").read_text(encoding="utf-8"))
+    bones = rig["bones"]
+    order = build_fk_hierarchy(bones)
+
+    xyz0 = xyz_of(data).astype(np.float64)
+    rot0 = np.stack([data["rot_0"], data["rot_1"], data["rot_2"], data["rot_3"]], axis=1).astype(np.float64)
+    skin_bones, weights = compute_harmonic_skin_weights(xyz0, bones, np.ones(len(xyz0), dtype=bool))
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    paths: list[Path] = []
+    for fi in range(num_frames):
+        ph = 2.0 * math.pi * fi / float(max(num_frames, 1))
+        s = math.sin(ph)
+        c = math.cos(ph)
+        l_thigh = 24.0 * s
+        r_thigh = -24.0 * s
+        l_knee = max(0.0, 32.0 * c) + 6.0
+        r_knee = max(0.0, -32.0 * c) + 6.0
+        l_arm_swing = -18.0 * s
+        r_arm_swing = 18.0 * s
+        bounce = 0.012 * abs(math.sin(ph))
+
+        rots = {
+            "root": euler_xyz(3.0, 0.0, 3.5 * s),
+            "spine_lower": euler_xyz(2.0, 1.5 * s, -2.0 * s),
+            "chest": euler_xyz(2.0, -1.5 * s, -4.0 * s),
+            "neck": euler_xyz(-2.0, 0.0, 2.0 * s),
+            "head": euler_xyz(-2.0, 1.5 * s, 2.5 * s),
+            "clavicle_L": euler_xyz(0.0, 6.0, 0.0),
+            "upper_arm_L": euler_xyz(0.0, 62.0, l_arm_swing),
+            "forearm_L": euler_xyz(0.0, -6.0, -18.0 - max(0.0, -l_arm_swing * 0.5)),
+            "clavicle_R": euler_xyz(0.0, -6.0, 0.0),
+            "upper_arm_R": euler_xyz(0.0, -62.0, r_arm_swing),
+            "forearm_R": euler_xyz(0.0, 6.0, 18.0 + max(0.0, r_arm_swing * 0.5)),
+            "thigh_L": euler_xyz(-l_thigh, 0.0, 0.0),
+            "shin_L": euler_xyz(l_knee, 0.0, 0.0),
+            "foot_L": euler_xyz(-0.3 * l_knee, 0.0, 0.0),
+            "thigh_R": euler_xyz(-r_thigh, 0.0, 0.0),
+            "shin_R": euler_xyz(r_knee, 0.0, 0.0),
+            "foot_R": euler_xyz(-0.3 * r_knee, 0.0, 0.0),
+        }
+        fk = compute_fk_transforms(bones, order, rots, root_shift=np.array([0.0, 0.0, bounce], dtype=np.float32))
+        xyz_p, rot_p = deform_dqs(xyz0, rot0, skin_bones, weights, fk, np.ones(len(xyz0), dtype=bool))
+        fd = data.copy()
+        fd["x"], fd["y"], fd["z"] = xyz_p[:, 0].astype(np.float32), xyz_p[:, 1].astype(np.float32), xyz_p[:, 2].astype(np.float32)
+        fd["rot_0"], fd["rot_1"], fd["rot_2"], fd["rot_3"] = (
+            rot_p[:, 0].astype(np.float32), rot_p[:, 1].astype(np.float32),
+            rot_p[:, 2].astype(np.float32), rot_p[:, 3].astype(np.float32),
+        )
+        p = out_dir / f"walk_{fi:02d}.ply"
+        write_ply(p, fd)
+        paths.append(p)
+    return paths
+
+
 def build_relight_demo_gif(
     albedo_frames: list[Image.Image],
     depth_frames: list[Image.Image],
     normal_frames: list[Image.Image],
     out_path: Path,
     duration_ms: int = 100,
+    theme: str = "daylight",
 ) -> None:
-    """Render a 2D real-time dynamic lantern relighting demo GIF using ONLY albedo + depth + normal maps!"""
+    """Render a 2D real-time dynamic relighting demo GIF using ONLY albedo + depth + normal maps!"""
     sz = albedo_frames[0].size[0]
     scale = 3 if sz <= 96 else (2 if sz <= 160 else 1)
     n_walk = len(albedo_frames)
@@ -233,40 +415,46 @@ def build_relight_demo_gif(
         nrm /= np.maximum(np.linalg.norm(nrm, axis=-1, keepdims=True), 1e-6)
         fg = alb[:, :, 3] > 0.5
 
-        # Orbiting warm golden lantern in 3D view-space around the sprite
+        # Orbiting warm golden sunbeam/lantern in 3D view-space around the sprite
         ang = (fi / n_total) * 2.0 * math.pi
         lx = 0.85 * math.cos(ang)
-        ly = 0.25 + 0.28 * math.sin(ang * 2.0)
-        lz = 0.55 + 0.45 * math.sin(ang)  # moves from in front (+1.0) to behind (+0.1)
+        ly = 0.30 + 0.25 * math.sin(ang * 2.0)
+        lz = 0.60 + 0.40 * math.sin(ang)
 
-        # Surface 3D position in normalized view space
         pz = (dep - 0.5) * 0.9
         dx, dy, dz = lx - u, ly - v, lz - pz
         dist2 = dx * dx + dy * dy + dz * dz + 0.18
         inv_d = 1.0 / np.sqrt(dist2)
         L_dir = np.stack([dx * inv_d, dy * inv_d, dz * inv_d], axis=-1)
 
-        ndotl = np.clip(np.sum(nrm * L_dir, axis=-1), 0.0, 1.0)
-        atten = 1.15 / (0.45 + dist2 * 1.1)
-        # Subtle rim glow when lantern moves behind the character
-        rim = (1.0 - np.clip(nrm[:, :, 2], 0.0, 1.0)) ** 2.2 * np.clip(0.8 - lz, 0.0, 1.0) * 1.4
-
-        # Cool moonlight ambient + warm golden lantern point light
-        amb = np.array([0.28, 0.34, 0.52], dtype=np.float32)
-        light_col = np.array([1.35, 0.92, 0.48], dtype=np.float32)
-        lit = alb[:, :, :3] * (amb[None, None, :] + light_col[None, None, :] * (ndotl * atten + rim)[:, :, None])
-
-        # Dark twilight backdrop + glowing lantern orb
-        bg = np.full((sz, sz, 3), [0.10, 0.12, 0.18], dtype=np.float32)
-        orb_d = np.hypot(u - lx, v - ly)
-        orb_glow = np.exp(-(orb_d / 0.16) ** 2)[:, :, None] * np.array([1.0, 0.72, 0.32], dtype=np.float32)[None, None, :]
-        orb_core = (orb_d < 0.045)[:, :, None] * np.array([1.0, 0.96, 0.80], dtype=np.float32)[None, None, :]
-
-        # Depth-sort lantern orb: if lantern is behind sprite center (lz < 0.42), draw behind sprite; else in front!
-        if lz < 0.42:
-            comp = np.where(fg[:, :, None], lit, bg + orb_glow + orb_core)
+        if theme == "twilight":
+            ndotl = np.clip(np.sum(nrm * L_dir, axis=-1), 0.0, 1.0)
+            atten = 1.15 / (0.45 + dist2 * 1.1)
+            rim = (1.0 - np.clip(nrm[:, :, 2], 0.0, 1.0)) ** 2.2 * np.clip(0.8 - lz, 0.0, 1.0) * 1.4
+            amb = np.array([0.28, 0.34, 0.52], dtype=np.float32)
+            light_col = np.array([1.35, 0.92, 0.48], dtype=np.float32)
+            lit = alb[:, :, :3] * (amb[None, None, :] + light_col[None, None, :] * (ndotl * atten + rim)[:, :, None])
+            bg = np.full((sz, sz, 3), [0.10, 0.12, 0.18], dtype=np.float32)
         else:
-            comp = np.where(fg[:, :, None], lit, bg) + orb_glow * 0.45 + orb_core
+            # Default: bright anime daylight ambient + warm sunlit key light (preserves crisp lashes & white details)
+            ndotl = np.clip((np.sum(nrm * L_dir, axis=-1) + 0.42) / 1.42, 0.0, 1.0)
+            atten = 1.0 / (0.90 + dist2 * 0.45)
+            rim = (1.0 - np.clip(nrm[:, :, 2], 0.0, 1.0)) ** 2.2 * 0.16
+            amb = np.array([0.80, 0.82, 0.88], dtype=np.float32)
+            light_col = np.array([1.0, 0.95, 0.84], dtype=np.float32)
+            lit = alb[:, :, :3] * (amb[None, None, :] + light_col[None, None, :] * (ndotl * atten * 0.38)[:, :, None]) + rim[:, :, None] * np.array([1.0, 0.98, 0.92], dtype=np.float32)[None, None, :]
+            lit = np.where(lit > 0.88, 0.88 + (lit - 0.88) / (1.0 + 1.8 * (lit - 0.88)), lit)
+            bg = np.full((sz, sz, 3), [0.92, 0.94, 0.96], dtype=np.float32)
+
+        orb_d = np.hypot(u - lx, v - ly)
+        orb_glow = np.exp(-(orb_d / 0.14) ** 2)[:, :, None] * np.array([1.0, 0.86, 0.42], dtype=np.float32)[None, None, :]
+        orb_core = (orb_d < 0.045)[:, :, None] * np.array([1.0, 0.96, 0.78], dtype=np.float32)[None, None, :]
+
+        if lz < 0.42:
+            comp = np.where(fg[:, :, None], lit, np.clip(bg + orb_glow * 0.45 + orb_core * 0.5, 0.0, 1.0))
+        else:
+            comp = np.where(fg[:, :, None], lit, bg) + orb_glow * (0.25 if theme != "twilight" else 0.45)
+            comp = np.where((orb_d < 0.045)[:, :, None], np.array([1.0, 0.92, 0.55], dtype=np.float32)[None, None, :], comp)
 
         im = Image.fromarray((np.clip(comp, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8), mode="RGB")
         im_up = im.resize((sz * scale, sz * scale), Image.Resampling.NEAREST)
@@ -362,8 +550,14 @@ def stylize_hd2d_sprite(
     """Convert high-res RGBA render into a crisp 2D / HD-2D pixel sprite."""
     rgb = rgba_crop.convert("RGB")
     alpha = rgba_crop.getchannel("A")
-    rgb = ImageEnhance.Color(rgb).enhance(1.18)
-    rgb = ImageEnhance.Contrast(rgb).enhance(1.10)
+    # Lift muted 3DGS midtones (gamma 0.82) while keeping dark eyes/lashes/outlines crisp
+    rgb_np = np.asarray(rgb, dtype=np.float32) / 255.0
+    lum = 0.299 * rgb_np[:, :, 0] + 0.587 * rgb_np[:, :, 1] + 0.114 * rgb_np[:, :, 2]
+    lifted = np.power(np.clip(rgb_np, 1e-4, 1.0), 0.82)
+    rgb_np = np.where((lum < 0.24)[:, :, None], rgb_np, lifted)
+    rgb = Image.fromarray((np.clip(rgb_np, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8), mode="RGB")
+    rgb = ImageEnhance.Color(rgb).enhance(1.20)
+    rgb = ImageEnhance.Contrast(rgb).enhance(1.06)
     rgb = rgb.filter(ImageFilter.UnsharpMask(radius=1.8, percent=120, threshold=3))
     enhanced = Image.merge("RGBA", (*rgb.split(), alpha))
 
@@ -552,7 +746,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Render 2D / HD-2D game sprites and transparent GIFs from 3DGS.")
     src_group = parser.add_mutually_exclusive_group(required=True)
     src_group.add_argument("--anim-json", type=Path, help="Spark GPU anim.json manifest from gs-modeling.")
-    src_group.add_argument("--ply", type=Path, help="Static 3DGS .ply file (Spark coordinate convention).")
+    src_group.add_argument("--ply", type=Path, help="Static 3DGS .ply file (Z-up for vork, Spark Y-up for spark).")
+    src_group.add_argument("--char-v1", type=Path, help="Rigged gs-modeling v1/ directory (master.ply + rig_skeleton.json); generates walk cycle directly via harmonic_dqs + vork.")
+    parser.add_argument("--backend", choices=["auto", "vork", "spark"], default="auto", help="Rendering backend (auto = vork for --char-v1/--ply if installed, else spark).")
+    parser.add_argument("--vork-profile", type=str, default="std/draft", help="vork render profile (std/draft or std/final).")
     parser.add_argument("--spark-dir", type=Path, default=default_spark_dir(), help="Path to renderer/spark_demo.")
     parser.add_argument("--out-dir", type=Path, required=True, help="Output directory for spritesheet and GIFs.")
     parser.add_argument("--size", type=int, default=160, help="Square sprite canvas size in px (e.g. 64, 80, 128, 160, 224).")
@@ -598,10 +795,60 @@ def main() -> None:
     job_frames_dir = spark_dir / "frames" / args.job_name
     job_frames_dir.mkdir(parents=True, exist_ok=True)
 
+    use_vork = (
+        (args.backend == "vork")
+        or (args.backend == "auto" and not args.anim_json and resolve_vork_exe() is not None and render_batch_vork is not None)
+    )
+    if args.char_v1 and not use_vork:
+        raise SystemExit("--char-v1 requires the vork backend (vork.exe not found).")
+
     pos_lo = pos_span = pos_center = None
     pos_half_extent = 0.5
+    vork_depth_paths: dict[tuple[str, int], Path] = {}
+    vork_color_paths: dict[tuple[str, int], Path] = {}
 
-    if args.anim_json:
+    if use_vork and not args.anim_json:
+        vork_work = out_dir / f"_vork_{args.job_name}"
+        if args.char_v1:
+            ply_frames = generate_walk_ply_frames_from_v1(args.char_v1.resolve(), args.num_frames, vork_work / "walk_plys")
+            n_frames = len(ply_frames)
+        else:
+            ply_frames = [args.ply.resolve()]
+            n_frames = 1
+
+        # Convert Spark-style target [tx, -z, y] to vork Y-up target [tx, z, -y]
+        vork_target = [target[0], -target[1], -target[2]]
+        vork_shots = []
+        shot_keys: list[tuple[str, int]] = []
+        for dname, yaw in directions:
+            for fi, ply_p in enumerate(ply_frames):
+                vork_shots.append({
+                    "plys": [ply_p],
+                    "is_z_up": True,
+                    "target": vork_target,
+                    "distance": args.distance,
+                    "yaw": yaw,
+                    "pitch": args.pitch,
+                    "fov": args.fov,
+                })
+                shot_keys.append((dname, fi))
+
+        channels = ("color", "depth") if args.export_maps else ("color",)
+        vork_res = render_batch_vork(
+            vork_work,
+            vork_shots,
+            width=args.render_res,
+            height=args.render_res,
+            background="transparent",
+            profile=args.vork_profile,
+            channels=channels,
+            png_depth=16 if args.export_maps else 8,
+        )
+        for (dname, fi), rdict in zip(shot_keys, vork_res):
+            vork_color_paths[(dname, fi)] = rdict["color"]
+            if args.export_maps and "depth" in rdict:
+                vork_depth_paths[(dname, fi)] = rdict["depth"]
+    elif args.anim_json:
         src_anim = json.loads(args.anim_json.read_text(encoding="utf-8"))
         matched = [f for f in src_anim["frames"] if f["png"].startswith(args.frame_prefix)]
         src_frames = matched[: args.num_frames] if matched else src_anim["frames"][: args.num_frames]
@@ -709,7 +956,10 @@ def main() -> None:
     for dname, _ in directions:
         lst = []
         for fi in frame_order:
-            im = extract_rgba_from_bw(render_dir / f"{dname}-{fi:02d}-blk.png", render_dir / f"{dname}-{fi:02d}-wht.png")
+            if (dname, fi) in vork_color_paths:
+                im = Image.open(vork_color_paths[(dname, fi)]).convert("RGBA")
+            else:
+                im = extract_rgba_from_bw(render_dir / f"{dname}-{fi:02d}-blk.png", render_dir / f"{dname}-{fi:02d}-wht.png")
             lst.append(im)
             all_raw.append(im)
         raw_by_dir[dname] = lst
@@ -740,7 +990,7 @@ def main() -> None:
     sheet.save(sheet_path)
 
     # 1b. Optional pixel-aligned Depth & View-Space Normal maps + 2D dynamic relighting demo GIF
-    if args.export_maps and pos_lo is not None:
+    if args.export_maps and (pos_lo is not None or len(vork_depth_paths) > 0):
         depth_sheet = Image.new("RGBA", (args.size * n_frames, args.size * len(directions)), (0, 0, 0, 0))
         normal_sheet = Image.new("RGBA", (args.size * n_frames, args.size * len(directions)), (0, 0, 0, 0))
         depth_by_dir: dict[str, list[Image.Image]] = {}
@@ -749,14 +999,23 @@ def main() -> None:
             d_list, n_list = [], []
             for c, fi in enumerate(frame_order):
                 sp_alpha = np.asarray(sprites[dname][c])[:, :, 3]
-                d_im, n_im = extract_depth_and_normal_maps(
-                    render_dir / f"{dname}-{fi:02d}-pos.png",
-                    raw_by_dir[dname][c],
-                    (bx0, by0, bx1, by1),
-                    sp_alpha,
-                    pos_lo, pos_span, pos_center, pos_half_extent,
-                    yaw, args.pitch, args.size,
-                )
+                if (dname, fi) in vork_depth_paths:
+                    d_im, n_im = extract_depth_and_normal_from_vork_depth(
+                        vork_depth_paths[(dname, fi)],
+                        raw_by_dir[dname][c],
+                        (bx0, by0, bx1, by1),
+                        sp_alpha,
+                        args.size,
+                    )
+                else:
+                    d_im, n_im = extract_depth_and_normal_maps(
+                        render_dir / f"{dname}-{fi:02d}-pos.png",
+                        raw_by_dir[dname][c],
+                        (bx0, by0, bx1, by1),
+                        sp_alpha,
+                        pos_lo, pos_span, pos_center, pos_half_extent,
+                        yaw, args.pitch, args.size,
+                    )
                 depth_sheet.paste(d_im, (c * args.size, r * args.size))
                 normal_sheet.paste(n_im, (c * args.size, r * args.size))
                 d_list.append(d_im)

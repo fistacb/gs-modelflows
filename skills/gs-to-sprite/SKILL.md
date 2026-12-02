@@ -84,6 +84,24 @@ python skills/gs-to-sprite/scripts/render_hd2d_sprites.py \
   --directions d000:0,d045:45,d090:90,d135:135,d180:180,d225:225,d270:270,d315:315
 ```
 
+### リギング済み 3DGS（`v1/`）から武器アタッチ＋複数アクションアニメーション・スプライトを一括生成（`render_action_sprites.py`）
+
+待機・歩行・走行・攻撃・射撃・連射・回避・ジャンプ射撃・スキル・勝利などのゲーム用アクションを、**武器プロップ剛体アタッチ（`--prop`）**＋**3DGS パーティクル VFX（`--vfx`）** 付きで一括出力する：
+
+```bash
+python skills/gs-to-sprite/scripts/render_action_sprites.py \
+  --char-v1 work/sakura-archer-01/05_rig/v1 \
+  --out-dir work/sakura-archer-01/sprites/action_animations \
+  --actions idle,walk,run,shoot,rapid_fire,dodge,jump_shoot,skill_flower_storm,victory \
+  --prop hand_L:work/sakura-archer-01/sprites/bow_prop/bow_norm.ply:height=0.68:yaw=90 \
+  --facing right \
+  --num-frames 8 \
+  --size 128 \
+  --vfx
+```
+- 利用可能プリセット: `idle`, `walk`, `run`, `attack`, `shoot`, `rapid_fire`, `dodge`, `jump_shoot`, `skill_flower_storm`, `victory`
+- 出力: マスター透過スプライトシート（`actions_spritesheet_<size>px.png`）、アクション別透過 GIF（`gif/*.gif`）、同時再生グリッドショーケース GIF（`all_actions_showcase_<size>px.gif`）、一覧確認シート（`actions_overview_sheet.png`）。
+
 ### 歩行モーション確認のチェックポイント
 - **ムーンウォーク防止**: 接地脚が後ろへ蹴り出し、遊脚が膝を曲げて前へ振り出されているか確認する（位相が逆の場合は `--reverse-frames` を指定）。
 - **背景スクロール整合**: キャラが画面左向きなら背景は右へ、右向きなら左へスクロールさせる。

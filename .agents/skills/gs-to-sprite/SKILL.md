@@ -44,7 +44,22 @@ description: >-
 
 ## 実行コマンド例
 
-### リギング済み 3DGS（`anim.json`）から 4 方向歩きスプライトを生成
+### リギング済み 3DGS（`v1/` パッケージ）から `vork` で爆速 4 方向歩き＋法線・深度マップ生成（推奨）
+
+```bash
+python skills/gs-to-sprite/scripts/render_hd2d_sprites.py \
+  --char-v1 work/hood-01/05_rig/v1 \
+  --out-dir work/hood-01/sprites_vork \
+  --backend vork \
+  --num-frames 12 \
+  --size 128 \
+  --directions front:0,diag:40,side:90,back:180 \
+  --export-maps \
+  --scene-preview
+```
+- `vork` バックエンド時は **1 パス透過 RGBA ＋ 16-bit 深度マップ同時出力**（白・黒・位置の 3 パス不要、48 フレーム＋全マップ＋3 種 GIF が約 9 秒で完了）。
+
+### リギング済み 3DGS（`anim.json`）から Spark で 4 方向歩きスプライトを生成
 
 ```bash
 python skills/gs-to-sprite/scripts/render_hd2d_sprites.py \
@@ -68,6 +83,24 @@ python skills/gs-to-sprite/scripts/render_hd2d_sprites.py \
   --size 128 \
   --directions d000:0,d045:45,d090:90,d135:135,d180:180,d225:225,d270:270,d315:315
 ```
+
+### リギング済み 3DGS（`v1/`）から武器アタッチ＋複数アクションアニメーション・スプライトを一括生成（`render_action_sprites.py`）
+
+待機・歩行・走行・攻撃・射撃・連射・回避・ジャンプ射撃・スキル・勝利などのゲーム用アクションを、**武器プロップ剛体アタッチ（`--prop`）**＋**3DGS パーティクル VFX（`--vfx`）** 付きで一括出力する：
+
+```bash
+python skills/gs-to-sprite/scripts/render_action_sprites.py \
+  --char-v1 work/sakura-archer-01/05_rig/v1 \
+  --out-dir work/sakura-archer-01/sprites/action_animations \
+  --actions idle,walk,run,shoot,rapid_fire,dodge,jump_shoot,skill_flower_storm,victory \
+  --prop hand_L:work/sakura-archer-01/sprites/bow_prop/bow_norm.ply:height=0.68:yaw=90 \
+  --facing right \
+  --num-frames 8 \
+  --size 128 \
+  --vfx
+```
+- 利用可能プリセット: `idle`, `walk`, `run`, `attack`, `shoot`, `rapid_fire`, `dodge`, `jump_shoot`, `skill_flower_storm`, `victory`
+- 出力: マスター透過スプライトシート（`actions_spritesheet_<size>px.png`）、アクション別透過 GIF（`gif/*.gif`）、同時再生グリッドショーケース GIF（`all_actions_showcase_<size>px.gif`）、一覧確認シート（`actions_overview_sheet.png`）。
 
 ### 歩行モーション確認のチェックポイント
 - **ムーンウォーク防止**: 接地脚が後ろへ蹴り出し、遊脚が膝を曲げて前へ振り出されているか確認する（位相が逆の場合は `--reverse-frames` を指定）。

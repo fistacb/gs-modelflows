@@ -525,12 +525,19 @@ def main():
     ap.add_argument("--src", default=None)
     ap.add_argument("--dst", default=None)
     ap.add_argument("--landmarks", default=None, help="Optional 01_input/landmarks.json for 1:1 eye height & D_eye anchoring")
+    ap.add_argument("--no-landmark-anchor", action="store_true", help="Disable 2D landmarks.json anchoring (trust pure 3D eye detection)")
+    ap.add_argument("--max-z-anchor-drift", type=float, default=0.030, help="Skip 2D eye-Z anchor if |3D - 2D| exceeds this (protects tall ahoge/hats/horns)")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
     work_dir = Path(cfg["work_dir"])
     prop = cfg["proportions"]
-    src = Path(args.src) if args.src else (work_dir / "outputs" / "step1_normalized.ply")
+    if args.src:
+        src = Path(args.src)
+    elif (work_dir / "03_body" / "body.ply").exists():
+        src = work_dir / "03_body" / "body.ply"
+    else:
+        src = work_dir / "outputs" / "step1_normalized.ply"
     dst = Path(args.dst) if args.dst else (work_dir / "outputs" / "step2_skeleton.json")
     lm_path = Path(args.landmarks) if args.landmarks else (work_dir / "01_input" / "landmarks.json")
 
@@ -546,7 +553,7 @@ def main():
 
     # Cross-check & anchor eye Z (via chin-to-top head ratio) and horizontal D_eye against 01_input/landmarks.json
     lm_data = None
-    if lm_path.exists():
+    if (not args.no_landmark_anchor) and lm_path.exists():
         try:
             lm = json.loads(lm_path.read_text(encoding="utf-8"))
             lm_data = lm
@@ -565,7 +572,8 @@ def main():
                     eye_L["surface_center"][0] = fcx_cur + target_half
                     eye_R["surface_center"][0] = fcx_cur - target_half
 
-                # Anchor Z using head-internal ratio (chin -> top) so bangs/upper-lash NEVER pull eyes upward!
+                # Anchor Z using head-internal ratio (chin -> top) with sanity cap against tall ahoge/hats/horns
+                z_sym = 0.5 * (eye_L["surface_center"][2] + eye_R["surface_center"][2])
                 if "chin" in marks:
                     fz0_c = float(prop["face_z_range"][0])
                     fz1_c = float(prop["face_z_range"][1])
@@ -576,17 +584,27 @@ def main():
                         t_eye_2d = 0.5 * (float(marks["eye_l"]["t"]) + float(marks["eye_r"]["t"]))
                         frac_in_head = (t_eye_2d - t_chin_2d) / max(1.0 - t_chin_2d, 0.05)
                         z_eye_head = z_chin_3d + frac_in_head * (z_top_3d - z_chin_3d)
-                        z_eye_3d = 0.5 * (eye_L["surface_center"][2] + eye_R["surface_center"][2])
-                        if abs(z_eye_3d - z_eye_head) > 0.002:
-                            print(f"[LandmarkAnchor] Eye Z drift {(z_eye_3d-z_eye_head)*1000:+.1f}mm (3D={z_eye_3d:.4f} vs head-ratio={z_eye_head:.4f}); anchoring Z")
+                        z_drift = abs(z_sym - z_eye_head)
+                        if z_drift > args.max_z_anchor_drift:
+                            print(f"[LandmarkAnchor] SKIPPED Eye Z anchor: drift {(z_sym-z_eye_head)*1000:+.1f}mm exceeds {args.max_z_anchor_drift*1000:.0f}mm cap (likely tall ahoge/hat/horns); keeping 3D Z={z_sym:.4f}")
+                            eye_L["surface_center"][2] = z_sym
+                            eye_R["surface_center"][2] = z_sym
+                        elif z_drift > 0.002:
+                            print(f"[LandmarkAnchor] Eye Z drift {(z_sym-z_eye_head)*1000:+.1f}mm (3D={z_sym:.4f} vs head-ratio={z_eye_head:.4f}); anchoring Z")
                             eye_L["surface_center"][2] = z_eye_head
                             eye_R["surface_center"][2] = z_eye_head
+                    else:
+                        eye_L["surface_center"][2] = z_sym
+                        eye_R["surface_center"][2] = z_sym
                 else:
-                    z_sym = 0.5 * (eye_L["surface_center"][2] + eye_R["surface_center"][2])
                     eye_L["surface_center"][2] = z_sym
                     eye_R["surface_center"][2] = z_sym
         except Exception as exc:
             print(f"[LandmarkAnchor] Skipped landmarks.json ({exc})")
+    else:
+        z_sym = 0.5 * (eye_L["surface_center"][2] + eye_R["surface_center"][2])
+        eye_L["surface_center"][2] = z_sym
+        eye_R["surface_center"][2] = z_sym
 
     # Fit each eye to its own robust local quadratic face surface so eyeball/eyelid/lashes sit flush
     face_cx = 0.5 * (eye_L["surface_center"][0] + eye_R["surface_center"][0])

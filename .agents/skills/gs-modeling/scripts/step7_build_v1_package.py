@@ -49,10 +49,15 @@ def local_slab_median(tree: cKDTree, xyz_op: np.ndarray, p: np.ndarray, axis: np
     return np.where((p95 - p05) > 0.11, mid, med).astype(np.float32)
 
 
-def slice_mid(pts: np.ndarray, z: float, half_dz: float = 0.016) -> np.ndarray:
-    """Geometric midpoint (0.5*(p10+p90)) + median blend for hollow 3DGS shell stability."""
+def slice_mid(pts: np.ndarray, z: float, half_dz: float = 0.016, front_core_depth: float = 0.115) -> np.ndarray:
+    """Front-core hollow-shell midpoint so trailing skirts, capes, and long rear hair never pull bones backward."""
     m = np.abs(pts[:, 2] - z) <= half_dz
     spts = pts[m] if m.sum() >= 12 else pts[np.argsort(np.abs(pts[:, 2] - z))[:max(12, min(40, len(pts)))]]
+    if front_core_depth is not None and len(spts) >= 20:
+        y_front = float(np.percentile(spts[:, 1], 5))
+        core = spts[spts[:, 1] <= y_front + front_core_depth]
+        if len(core) >= 12:
+            spts = core
     mid_y = 0.5 * (float(np.percentile(spts[:, 1], 10)) + float(np.percentile(spts[:, 1], 90)))
     med_x = float(np.median(spts[:, 0]))
     return np.array([med_x, mid_y, float(z)], dtype=np.float32)
@@ -342,10 +347,23 @@ def main():
     ver_dir.mkdir(parents=True, exist_ok=True)
     exports_dir.mkdir(parents=True, exist_ok=True)
 
-    head_pol, _ = read_ply(root / "outputs" / "step3_carved_head_polished.ply")
-    eye_L_loc, _ = read_ply(root / "outputs" / "step4_eye_L_local.ply")
-    eye_R_loc, _ = read_ply(root / "outputs" / "step4_eye_R_local.ply")
-    skel_v2 = json.loads((root / "outputs" / "step2_skeleton.json").read_text(encoding="utf-8"))
+    # Auto-resolve canonical Stage 4 layout (04_face/) or legacy outputs/ layout
+    if (root / "04_face" / "head_base.ply").exists():
+        head_parts = [read_ply(root / "04_face" / "head_base.ply")[0]]
+        for extra in (root / "04_face" / "eyes" / "eyelid_open.ply", root / "04_face" / "mouth" / "mouth_closed.ply"):
+            if extra.exists():
+                head_parts.append(read_ply(extra)[0])
+        head_pol = np.concatenate(head_parts, axis=0)
+    else:
+        head_pol, _ = read_ply(root / "outputs" / "step3_carved_head_polished.ply")
+
+    eye_L_path = (root / "04_face" / "eyes" / "step4_eye_L_local.ply") if (root / "04_face" / "eyes" / "step4_eye_L_local.ply").exists() else (root / "outputs" / "step4_eye_L_local.ply")
+    eye_R_path = (root / "04_face" / "eyes" / "step4_eye_R_local.ply") if (root / "04_face" / "eyes" / "step4_eye_R_local.ply").exists() else (root / "outputs" / "step4_eye_R_local.ply")
+    skel_path = (root / "04_face" / "skeleton.json") if (root / "04_face" / "skeleton.json").exists() else (root / "outputs" / "step2_skeleton.json")
+
+    eye_L_loc, _ = read_ply(eye_L_path)
+    eye_R_loc, _ = read_ply(eye_R_path)
+    skel_v2 = json.loads(skel_path.read_text(encoding="utf-8"))
 
     eL = eye_L_loc.copy(); pL = skel_v2["bones"]["eye_L"]["head"]
     eL["x"] += pL[0]; eL["y"] += pL[1]; eL["z"] += pL[2]
@@ -556,6 +574,25 @@ def main():
         },
     }
     (ver_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+    # Pre-compute harmonic DQS skin_weights.npz so downstream tools (gs-to-sprite / gs-pose-from-ref) load instantly
+    try:
+        import harmonic_dqs as hdqs
+        bnames, W_mat = hdqs.compute_harmonic_skin_weights(xyz, bones, np.ones(len(xyz), dtype=bool))
+        np.savez_compressed(ver_dir / "skin_weights.npz", bone_names=np.array(bnames), weights=W_mat.astype(np.float32))
+        print(f"Saved precomputed skin_weights.npz ({W_mat.shape})")
+    except Exception as exc:
+        print(f"[Warn] Skipped precomputing skin_weights.npz ({exc})")
+
+    # Mirror into canonical 05_rig/v1/ when using the 5-stage workspace layout
+    if (root / "04_face").exists() or (root / "05_rig").exists():
+        rig_v1 = root / "05_rig" / version
+        if rig_v1.resolve() != ver_dir.resolve():
+            if rig_v1.exists():
+                shutil.rmtree(rig_v1)
+            shutil.copytree(ver_dir, rig_v1)
+            print(f"Mirrored v1 package -> {rig_v1}")
+
     print(f"Built v1 package ({len(bones)} bones, z_crotch={z_crotch:.3f}, z_neck={z_neck:.3f}, sh_z={bones['upper_arm_L']['head'][2]:.3f})")
 
 

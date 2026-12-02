@@ -40,6 +40,7 @@ sys.path.insert(0, str(SCRIPTS))
 from ply_io import read_ply, write_ply  # noqa: E402
 from splat_ops import opaque_xyz  # noqa: E402
 from config_loader import resolve_spark_dir  # noqa: E402
+from vork_render import render_batch_vork, resolve_vork_exe  # noqa: E402
 
 RENDERER = resolve_spark_dir()  # GS_SPARK_DIR, then renderer/spark_demo above this script
 DEFAULT_VENDOR = "C:/Users/chiro/Documents/Codex/2026-11-19/blender-three-js-spark-mp4-ply/vendor"
@@ -138,41 +139,75 @@ def build_renderer(dst: Path, vendor: Path) -> None:
 
 def render(ply: str, out: str, only: dict[str, list[int]], *, size: int = 720, ref: str | None = None,
            vendor: str | None = None, node: str = "node", background: str = "#252028",
-           bust_center: float = 0.805, bust_span: float = 0.63) -> dict:
+           bust_center: float = 0.805, bust_span: float = 0.63, backend: str = "auto") -> dict:
     data, _ = read_ply(ply)
     frame = framing(read_ply(ref)[0] if ref else data, bust_center, bust_span)
-    vendor_dir = Path(vendor or os.environ.get("SPARK_VENDOR") or DEFAULT_VENDOR)
-    if not (vendor_dir / "spark.module.min.js").exists():
-        raise SystemExit(f"Spark vendor files not found in {vendor_dir} (use --vendor or SPARK_VENDOR)")
+    use_vork = (backend == "vork") or (backend == "auto" and resolve_vork_exe() is not None)
+
     shots = []
     for name, angles in only.items():
         cam = frame[name]
         for a in angles:
             shots.append({"name": f"{name}_{angle_tag(a)}", "angle": a,
                           "target": cam["target"], "distance": cam["distance"]})
-    camera = {"width": size, "height": size, "background": background, "pitch": 0, "fov": FOV,
-              "front": 0, "side": 90, "target": frame["full"]["target"],
-              "distance": frame["full"]["distance"], "shots": shots}
     out_p = Path(out)
     out_p.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="spark_views_") as tmp:
-        root = Path(tmp)
-        build_renderer(root, vendor_dir)
-        (root / "assets").mkdir()
-        write_ply(root / "assets" / "view.ply", to_y_up(data))
-        (root / "camera.json").write_text(json.dumps(camera), encoding="utf-8")  # no BOM
-        r = subprocess.run([node, "capture.mjs", "review", "view", "camera.json"], cwd=root,
-                           capture_output=True, text=True)
-        if r.returncode != 0:
-            raise SystemExit(f"capture.mjs failed:\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
-        files = []
+    files = []
+
+    if use_vork:
+        vork_shots = []
+        ply_abs = Path(ply).resolve()
         for s in shots:
-            src = root / "evidence" / "view" / f"{s['name']}.png"
-            dst = Path(f"{out}_{s['name']}.png")
-            shutil.copy2(src, dst)
-            files.append(str(dst))
+            tx, ty_spark, tz_spark = s["target"]
+            vork_shots.append({
+                "plys": [ply_abs],
+                "is_z_up": True,
+                "target": [tx, -ty_spark, -tz_spark],
+                "distance": s["distance"],
+                "yaw": s["angle"],
+                "pitch": 0.0,
+                "fov": FOV,
+            })
+        with tempfile.TemporaryDirectory(prefix="vork_views_", dir=str(out_p.parent)) as tmp:
+            res = render_batch_vork(
+                Path(tmp),
+                vork_shots,
+                width=size,
+                height=size,
+                background=background,
+                profile="std/draft",
+                channels=("color",),
+            )
+            for s, r in zip(shots, res):
+                dst = Path(f"{out}_{s['name']}.png")
+                shutil.copy2(r["color"], dst)
+                files.append(str(dst))
+    else:
+        vendor_dir = Path(vendor or os.environ.get("SPARK_VENDOR") or DEFAULT_VENDOR)
+        if not (vendor_dir / "spark.module.min.js").exists():
+            raise SystemExit(f"Spark vendor files not found in {vendor_dir} (use --vendor or SPARK_VENDOR)")
+        camera = {"width": size, "height": size, "background": background, "pitch": 0, "fov": FOV,
+                  "front": 0, "side": 90, "target": frame["full"]["target"],
+                  "distance": frame["full"]["distance"], "shots": shots}
+        with tempfile.TemporaryDirectory(prefix="spark_views_") as tmp:
+            root = Path(tmp)
+            build_renderer(root, vendor_dir)
+            (root / "assets").mkdir()
+            write_ply(root / "assets" / "view.ply", to_y_up(data))
+            (root / "camera.json").write_text(json.dumps(camera), encoding="utf-8")  # no BOM
+            r = subprocess.run([node, "capture.mjs", "review", "view", "camera.json"], cwd=root,
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                raise SystemExit(f"capture.mjs failed:\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
+            for s in shots:
+                src = root / "evidence" / "view" / f"{s['name']}.png"
+                dst = Path(f"{out}_{s['name']}.png")
+                shutil.copy2(src, dst)
+                files.append(str(dst))
+
     tan = math.tan(math.radians(FOV / 2))
-    report = {"ply": ply, "ref_framing": ref, "size": size, "files": files, "framing": frame,
+    report = {"ply": ply, "ref_framing": ref, "size": size, "backend": "vork" if use_vork else "spark",
+              "files": files, "framing": frame,
               "units_per_px": {k: 2 * frame[k]["distance"] * tan / size for k in ("full", "bust")}}
     Path(f"{out}_views.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
@@ -190,10 +225,12 @@ def main() -> int:
     ap.add_argument("--node", default="node")
     ap.add_argument("--bust-center", type=float, default=0.805, help="bust centre as a fraction of height")
     ap.add_argument("--bust-span", type=float, default=0.63, help="bust frame height as a fraction of height")
+    ap.add_argument("--backend", choices=["auto", "vork", "spark"], default="auto",
+                    help="Rendering backend (default: auto = vork if available, else spark)")
     args = ap.parse_args()
     rep = render(args.ply, args.out, parse_only(args.only), size=args.size, ref=args.ref, vendor=args.vendor,
-                 node=args.node, bust_center=args.bust_center, bust_span=args.bust_span)
-    print(f"rendered {len(rep['files'])} views -> {args.out}_*.png "
+                 node=args.node, bust_center=args.bust_center, bust_span=args.bust_span, backend=args.backend)
+    print(f"rendered {len(rep['files'])} views ({rep['backend']}) -> {args.out}_*.png "
           f"(full {rep['units_per_px']['full']:.5f} u/px)")
     return 0
 
