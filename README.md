@@ -4,10 +4,16 @@ English | [日本語](README.ja.md)
 
 Modular local **3D Gaussian Splatting (3DGS)** asset pipelines and **multi-agent skills** (compatible with **Antigravity**, **Claude Code**, and **OpenAI Codex**).
 
-Start from a single 2D reference image, build a clean rigged 3DGS character, and branch into:
-1. **3DGS Modeling & Rigging (`gs-modeling`)** — Single-image 3DGS generation (ComfyUI / TripoSplat), normalization, multi-seed comparison, body cleanup, mandatory dynamic doll eyes/eyelids and procedural lip-sync mouth, 22-bone Harmonic DQS rigging, and Spark GPU QA videos.
-2. **2D / HD-2D Game Sprites (`gs-to-sprite`)** — Multi-angle transparent sprite sheets (`.png`) and animated `.gif` exports with dual-background exact alpha matting, telephoto/top-down framing, tinted 1px pixel outlines, and unified flicker-free palettes.
-3. **Watertight Mesh & Unified STL (`gs-to-mesh`)** — Anisotropic 3D Gaussian density extraction, concave-safe solid filling, marching cubes, Blender voxel union (with optional circular miniature base), edge-preserving bilateral normal denoising, manifold/`Z=0` + FDM wall-thickness audit, and multi-view clay QA.
+Start from a single 2D reference image, build a clean rigged 3DGS character, and branch into **9 modular skills**:
+1. **3DGS Modeling & Rigging (`gs-modeling`)** — Single-image 3DGS generation (ComfyUI / TripoSplat), normalization, multi-seed comparison, body cleanup, mandatory dynamic doll eyes/eyelids and procedural lip-sync mouth, Bilateral color-aware 22-bone Harmonic DQS rigging, static prop packs (`v1_prop/`), and fast headless `vork` / Spark GPU rendering.
+2. **2D / HD-2D Game Sprites (`gs-to-sprite`)** — Multi-angle transparent sprite sheets (`.png`), animated `.gif`, and pixel-aligned Depth/Normal maps via 1-pass `vork` Vulkan rendering (or dual-background matting), telephoto/top-down framing, tinted 1px outlines, and unified flicker-free palettes.
+3. **Watertight Mesh & 3D-Printable STL (`gs-to-mesh`)** — High-resolution multi-view `vork` 16-bit depth TSDF Fusion (with ray-punchthrough protection & sub-nozzle closing) or Gaussian density extraction, Exact Boolean rocky miniature plinth attachment (`attach_miniature_base.py`), and 3-gate FDM printability QA (`check_print_mesh_qa.py`: holes, thin walls, detail preservation).
+4. **3D Volumetric Stage & Real-Time Lighting (`gs-stage`)** — Decoupled multi-layer 3D Frame, swappable Themes, standalone Splat props, and true 3D A\* multi-story walkthroughs.
+5. **Pose & Video Motion Transfer (`gs-pose-from-ref`)** — Transfer poses from a single reference image or full video (`pose_from_video.py`) onto any rigged `v1/` 3DGS character with optional `--to-sprite` HD-2D export.
+6. **3DGS Relighting (`gs-relight`)** — Zero-retraining physics-inspired (`realistic`) and cel-soft (`anime`) 3DGS relighting with 3D voxel self-shadowing, exterior-only rim masking, and dynamic `world_point_lights`.
+7. **3DGS Spatial VFX (`gs-vfx`)** — Loopable pure-Python 3DGS particle `.ply` sequences (`fireflies`, `embers`, `leaves`, `snow`, `rain`, `mist`) that composite in `vork` with true 3D depth occlusion + optical bloom.
+8. **Depth-Bokeh Thumbnails & Character Cards (`gs-poster`)** — Automatic 16:9 video thumbnails and 3:4 collector character cards using `vork` 16-bit depth-aware bokeh and genre-matched OFL typography (`Cinzel` + `Shippori Mincho`).
+9. **Spatial Ambient & Footstep Audio (`gs-audio`)** — Pure-Python procedural + CC0 sample-hybrid 48 kHz stereo WAV generator (`wind`, `campfire`, `rain`, `river`, `cave_drone`, multi-surface walk trajectories with stereo panning & reverb).
 
 ---
 
@@ -105,6 +111,27 @@ Combining assets built across the pipeline — rigged `hood-01` (with eye blink,
 </p>
 </details>
 
+### Video Motion Transfer → Rigged 3DGS & HD-2D Sprites (`gs-pose-from-ref`)
+Extract 17 COCO keypoints from any reference photo or video, lift 2D limbs to twist-free 3D FK rotations with Bilateral color-aware Harmonic DQS skinning (`cape_core` & skirt-safe weights), and render both 3DGS motion sequences and game-ready transparent HD-2D sprites (`--to-sprite`) in a single `vork` batch:
+
+| Reference Video → Rigged `hood-01` 3DGS (`pose_from_video.py`) | Auto-Exported 128px HD-2D Motion Sprite (`--to-sprite`) |
+| :---: | :---: |
+| <img src="docs/assets/showcase/16_pose_from_video_hood01.gif" height="240" alt="Reference video motion transferred to rigged hood-01 3DGS" /> | <img src="docs/assets/showcase/17_pose_to_sprite_hood01_128px.gif" height="240" alt="128px transparent HD-2D animated sprite exported directly from video motion" /> |
+
+### Anime Relighting, 3DGS Spatial VFX & Depth-Bokeh Posters (`gs-relight` + `gs-vfx` + `gs-poster`)
+Relight any 3DGS `.ply` without retraining (`sunset` anime cel-soft shading), composite loopable 3DGS falling leaves & fireflies (`gs-vfx`) with true 3D depth occlusion + optical bloom, and auto-generate 16:9 video thumbnails and 3:4 character reveal cards using `vork` 16-bit depth-aware bokeh and bundled OFL fantasy typography (`Cinzel` + `Shippori Mincho`):
+
+| Sunset Anime Relight + 3DGS Leaves/Fireflies (`gs-relight` + `gs-vfx`) | 3:4 Character Reveal Card (`gs-poster --layout card`) |
+| :---: | :---: |
+| <img src="docs/assets/showcase/20_hood01_relight_vfx.gif" height="320" alt="hood-01 sunset anime relight with 3DGS falling leaves and fireflies VFX" /> | <img src="docs/assets/showcase/19_hood01_poster_card.jpg" height="320" alt="hood-01 3:4 fantasy character reveal card with depth bokeh" /> |
+
+<p align="center">
+  <img src="docs/assets/showcase/18_hood01_poster_thumbnail.jpg" width="760" alt="hood-01 16:9 depth-bokeh video thumbnail with Shippori Mincho and Cinzel typography" />
+</p>
+
+### Spatial Ambient & Footstep Audio (`gs-audio`)
+Generate broadcast-clean 48 kHz stereo WAV tracks directly from a scene JSON spec (`wind`, `campfire`, `rain`, `river`, `cave_drone`, `room_tone` + multi-surface `stone`/`wood`/`gravel`/`grass`/`water` walk trajectories with equal-power stereo panning, distance attenuation, and outdoor/cave reverb — plus optional CC0 one-shot sample overrides).
+
 ### Example Agent Prompts (How to Use)
 Once installed in **Antigravity**, **Claude Code**, or **Codex**, just attach a 2D character image and ask naturally:
 
@@ -132,10 +159,15 @@ gs-modelflows/
 ├── shared/                     # Core Python modules (PLY I/O, Harmonic DQS, procedural mouth, config)
 ├── renderer/spark_demo/        # Headless three.js + Spark GPU SplatSkinning renderer
 ├── skills/                     # Canonical skill sources (Single Source of Truth)
-│   ├── gs-modeling/
-│   ├── gs-stage/
-│   ├── gs-to-sprite/
-│   └── gs-to-mesh/
+│   ├── gs-modeling/            # Image -> Rigged 3DGS (v1/) & Static Props (v1_prop/) + vork_render.py
+│   ├── gs-stage/               # Multi-layer 3D Stage Frame x Theme x 3D Walkthrough
+│   ├── gs-to-sprite/           # 3DGS -> 2D / HD-2D Sprites, GIFs & Depth/Normal Maps
+│   ├── gs-to-mesh/             # 3DGS -> High-Res vork TSDF / Density Mesh -> STL + Print QA + Base
+│   ├── gs-relight/             # Zero-retraining Physics & Anime 3DGS Relighting
+│   ├── gs-pose-from-ref/       # Single-Image & Video Motion Transfer onto Rigged v1/
+│   ├── gs-vfx/                 # Procedural 3DGS Spatial Particle & Weather VFX (.ply sequences)
+│   ├── gs-poster/              # 16-bit Depth-Bokeh 16:9 Thumbnails & 3:4 Character Cards
+│   └── gs-audio/               # Procedural + Sample-Hybrid Spatial Ambient & Footstep WAVs
 ├── .agents/skills/             # Auto-discovered by Codex / Agent Skills hosts
 ├── .claude/skills/             # Auto-discovered by Claude Code
 └── .agent/skills/              # Auto-discovered by Antigravity

@@ -212,7 +212,7 @@ outputs = render_batch_vork(
 & "C:\Users\chiro\anaconda3\envs\PyTorch\python.exe" `
   "D:\gs-modelflows\skills\gs-poster\scripts\render_poster.py" `
   --ply "<char.ply>" --extra-plys "<vfx_0006.ply>" `
-  --layout thumbnail --title "森の守護者 オルソン" --subtitle "3DGS × 空間エフェクト" --tag "EPISODE 01" `
+  --layout thumbnail --genre fantasy --title "旅のフード少女" --subtitle "夕暮れの森を抜けて" --tag "EPISODE 01" `
   --out "<thumbnail.png>"
 ```
 

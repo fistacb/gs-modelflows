@@ -43,11 +43,11 @@ python skills/gs-pose-from-ref/scripts/pose_from_ref.py \
   --char-v1 work/hood-01/05_rig/v1 \
   --out-dir work/hood-01/pose_cheerful_wave
 
-# 鏡像（左右反転）や強度調整・奥行きヒント付きでオルソンへ転写
+# 鏡像（左右反転）や強度調整・奥行きヒント付きで別キャラへ転写
 python skills/gs-pose-from-ref/scripts/pose_from_ref.py \
   --ref-image work/pose_refs/hero_stance.png \
-  --char-v1 work/オルソンv2/05_rig_v2/v2 \
-  --out-dir work/オルソンv2/pose_hero_stance \
+  --char-v1 work/my-char/05_rig/v1 \
+  --out-dir work/my-char/pose_hero_stance \
   --strength 0.90 \
   --mirror
 ```

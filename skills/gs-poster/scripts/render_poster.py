@@ -176,8 +176,8 @@ def render_poster(
     *,
     layout: str = "thumbnail",
     genre: str = "fantasy",
-    title: str = "OLSON",
-    subtitle: str = "森の守護者",
+    title: str = "HERO",
+    subtitle: str = "Character Title",
     tag: str = "CHRONICLES OF THE FOREST",
     accent_hex: str = "#d8b467",
     bg_hex: str = "#0e1520",
@@ -316,8 +316,8 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--layout", choices=["thumbnail", "card"], default="thumbnail")
     ap.add_argument("--genre", choices=["fantasy", "anime", "modern"], default="fantasy")
-    ap.add_argument("--title", type=str, default="OLSON")
-    ap.add_argument("--subtitle", type=str, default="森の守護者")
+    ap.add_argument("--title", type=str, default="HERO")
+    ap.add_argument("--subtitle", type=str, default="Character Title")
     ap.add_argument("--tag", type=str, default="CHRONICLES OF THE FOREST")
     ap.add_argument("--accent-hex", type=str, default="#d8b467")
     ap.add_argument("--bg-hex", type=str, default="#0e1520")

@@ -4,11 +4,17 @@
 
 ローカル環境で完結する **3D Gaussian Splatting（3DGS）** アセット制作パイプラインと、**マルチエージェント対応スキル**（**Antigravity** / **Claude Code** / **OpenAI Codex** 互換）をまとめたリポジトリです。
 
-1 枚の 2D リファレンス画像からクリーンなリグ付き 3DGS キャラクターを作成し、用途に応じて以下の 3 つのフローへ展開できます。
+1 枚の 2D リファレンス画像からクリーンなリグ付き 3DGS キャラクターを作成し、用途に応じて以下の **9 つのモジュラースキル** へ展開できます。
 
-1. **3DGS モデリング＆リギング（`gs-modeling`）** — 単一画像からの 3DGS 生成（ComfyUI / TripoSplat）、正規化、シード比較、素体の整理、動的ドールアイ／まぶた（必須）、プロシージャルなリップシンク口（必須）、22 ボーンの Harmonic DQS リギング、Spark GPU による QA 動画生成。
-2. **2D / HD-2D ゲームスプライト化（`gs-to-sprite`）** — 黒・白 2 パス差分マッティングによる完全透過、望遠・やや俯瞰の HD-2D カメラ、色付き 1px ピクセルアウトライン、チラつきのない統一パレット減色による多方向透過スプライトシート（`.png`）およびアニメーション `.gif` 出力。
-3. **水密メッシュ＆一体 STL 出力（`gs-to-mesh`）** — 異方性 3D ガウシアン密度場の抽出、凹部保護ソリッド充填、Marching Cubes、Blender ボクセル結合（任意の円形ミニチュア台座付与）、エッジ保存バイラテラル法線ノイズ除去、非多様体・底面 `Z=0`・FDM 薄肉自動監査、多方向クレイ比較 QA。
+1. **3DGS モデリング＆リギング（`gs-modeling`）** — 単一画像からの 3DGS 生成（ComfyUI / TripoSplat）、正規化、素体整理、動的ドールアイ／まぶた＆プロシージャル口、Bilateral 色対応 22 ボーン Harmonic DQS リギング、静的プロップ量産（`v1_prop/`）、高速ヘッドレス `vork` / Spark GPU レンダリング。
+2. **2D / HD-2D ゲームスプライト化（`gs-to-sprite`）** — `vork` 1 パス透過描画（または黒白 2 パス差分マッティング）、深度・法線マップ同時出力、色付き 1px アウトライン、統一パレット減色による多方向スプライトシート＆ GIF 出力。
+3. **水密メッシュ＆3D プリント STL（`gs-to-mesh`）** — 高解像度 `vork` 16-bit 深度 TSDF 統合（突き抜け耐性＋ノズル未満クロージング）または密度場抽出、Exact Boolean 岩地ミニチュア台座合体（`attach_miniature_base.py`）、FDM 向け 3 項目印刷適性 QA（`check_print_mesh_qa.py`）。
+4. **立体ステージ＆リアルタイム 3D 光源（`gs-stage`）** — 多層 3D フレーム・差し替え可能テーマ・独立プロップ・真の 3D 立体交差ウォークスルー。
+5. **画像・動画からのポーズ＆モーション転写（`gs-pose-from-ref`）** — 参考写真 1 枚や動画から 17 関節を抽出し、リグ済み `v1/` キャラへ転写（`--to-sprite` でそのまま HD-2D スプライト化）。
+6. **3DGS リライト（`gs-relight`）** — 再学習なしで `realistic`（物理調）/`anime`（セル調）リライト、3D ボクセルセルフシャドウ、外周リム限定、動的 `world_point_lights` に対応。
+7. **3DGS 空間エフェクト生成（`gs-vfx`）** — 蛍・火の粉・落ち葉・雪・雨・霧をループ可能な 3DGS `.ply` 連番で生成し、`vork` 上で真の 3D 奥行き遮蔽＋光学ブルーム合成。
+8. **深度ボケ付きサムネ＆キャラ紹介カード（`gs-poster`）** — `vork` 16-bit 深度マップによる被写界深度ボケ＋ジャンル別 OFL フォント（`Cinzel` / `しっぽり明朝`）で 16:9 サムネ＆ 3:4 キャラカードを自動生成。
+9. **空間環境音＆足音自動生成（`gs-audio`）** — 純 Python＋任意 CC0 サンプルのハイブリッド 48 kHz ステレオ WAV 生成（風・焚き火・雨・川・洞窟＋材質別歩行軌跡・左右パン・距離減衰・リバーブ）。
 
 ---
 
@@ -106,6 +112,27 @@
 </p>
 </details>
 
+### 動画モーション転写 → リグ付き 3DGS ＆ HD-2D スプライト（`gs-pose-from-ref`）
+参考写真 1 枚や動画から COCO 17 関節を自動抽出し、無ねじれ 3D FK＋Bilateral 色対応 Harmonic DQS スキニング（マント・スカート保護対応）で `hood-01` へモーション転写。`--to-sprite` を付ければそのまま透過 HD-2D スプライト＆ GIF まで 1 コマンドで出力できます：
+
+| 参考動画 → リグ済み `hood-01` 3DGS 転写（`pose_from_video.py`） | モーションから直接出力した 128px HD-2D スプライト（`--to-sprite`） |
+| :---: | :---: |
+| <img src="docs/assets/showcase/16_pose_from_video_hood01.gif" height="240" alt="参考動画の動きをリグ済み hood-01 3DGS へ転写した比較 GIF" /> | <img src="docs/assets/showcase/17_pose_to_sprite_hood01_128px.gif" height="240" alt="動画モーションから自動出力した 128px 透過 HD-2D スプライト GIF" /> |
+
+### アニメリライト × 3DGS 空間 VFX × 深度ボケ付きポスター（`gs-relight` + `gs-vfx` + `gs-poster`）
+再学習なしで夕暮れセル調リライト（`gs-relight --style anime`）を行い、純 Python 生成の落ち葉＆蛍 3DGS パーティクル（`gs-vfx`）を真の 3D 奥行き遮蔽で合成。さらに `vork` の 16-bit 深度マップによる被写界深度ボケと OFL フォント（`Cinzel` ＋ `しっぽり明朝`）で、16:9 動画サムネイル＆ 3:4 キャラ紹介カードを自動生成できます：
+
+| 夕暮れアニメリライト ＋ 落ち葉・蛍 3DGS VFX（`gs-relight` + `gs-vfx`） | 3:4 キャラ紹介カード（`gs-poster --layout card`） |
+| :---: | :---: |
+| <img src="docs/assets/showcase/20_hood01_relight_vfx.gif" height="320" alt="hood-01 夕暮れアニメリライト＋落ち葉・蛍 3DGS VFX GIF" /> | <img src="docs/assets/showcase/19_hood01_poster_card.jpg" height="320" alt="hood-01 3:4 ファンタジー キャラ紹介カード" /> |
+
+<p align="center">
+  <img src="docs/assets/showcase/18_hood01_poster_thumbnail.jpg" width="760" alt="hood-01 16:9 深度ボケ動画サムネイル（しっぽり明朝＋Cinzel）" />
+</p>
+
+### 空間環境音＆足音の自動合成（`gs-audio`）
+シーン JSON（`wind`, `campfire`, `rain`, `river`, `cave_drone`, `room_tone` ＋ 石畳・木橋・砂利・草むら・水たまりの歩行軌跡）から、ステレオ定位・距離減衰・空間リバーブ付きの 48 kHz ステレオ WAV を自動合成します（任意で CC0 ワンショット素材フォルダとのハイブリッド差し替えにも対応）。
+
 ### エージェントへの指示例（使い方イメージ）
 **Antigravity** / **Claude Code** / **Codex** にスキルを導入した状態で、2D 画像を添付して自然言語で依頼するだけで実行できます：
 
@@ -133,10 +160,15 @@ gs-modelflows/
 ├── shared/                     # 共通 Python コア（PLY I/O, Harmonic DQS, プロシージャル口, 設定ローダー）
 ├── renderer/spark_demo/        # ヘッドレス three.js + Spark GPU SplatSkinning レンダラー
 ├── skills/                     # スキル本体（Single Source of Truth）
-│   ├── gs-modeling/
-│   ├── gs-stage/
-│   ├── gs-to-sprite/
-│   └── gs-to-mesh/
+│   ├── gs-modeling/            # 画像 → リグ付き 3DGS (v1/)・静的プロップ (v1_prop/)・vork_render.py
+│   ├── gs-stage/               # 多層 3D ステージフレーム × テーマ × 3D ウォークスルー
+│   ├── gs-to-sprite/           # 3DGS → 2D / HD-2D スプライト・GIF・深度/法線マップ
+│   ├── gs-to-mesh/             # 3DGS → 高解像度 vork TSDF / 密度場メッシュ → STL・印刷 QA・台座
+│   ├── gs-relight/             # 再学習なし 物理調・アニメ調 3DGS リライト
+│   ├── gs-pose-from-ref/       # 単画像・動画からの 3DGS ポーズ＆モーション転写
+│   ├── gs-vfx/                 # 3DGS 空間パーティクル＆天候エフェクト（.ply 連番）
+│   ├── gs-poster/              # 16-bit 深度ボケ 16:9 サムネ＆ 3:4 キャラ紹介カード
+│   └── gs-audio/               # プロシージャル＋ハイブリッド空間環境音＆足音 WAV 生成
 ├── .agents/skills/             # Codex / Agent Skills 対応ホストによる自動検出用
 ├── .claude/skills/             # Claude Code による自動検出用
 └── .agent/skills/              # Antigravity による自動検出用

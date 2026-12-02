@@ -44,8 +44,8 @@ python scripts/relight_ply.py \
 
 # 写実・ファンタジーキャラ（鎧・毛皮・発光宝石）
 python scripts/relight_ply.py \
-  --ply work/olson/master.ply \
-  --out work/olson/relit_moonlight.ply \
+  --ply work/hood-01/master.ply \
+  --out work/hood-01/relit_moonlight.ply \
   --preset moonlight \
   --style realistic \
   --auto-emissive-cyan

@@ -12,11 +12,12 @@ Generates polished 16:9 YouTube/video thumbnails (`--layout thumbnail`, `1280×7
 ```powershell
 & "C:\Users\chiro\anaconda3\envs\PyTorch\python.exe" `
   "D:\gs-modelflows\skills\gs-poster\scripts\render_poster.py" `
-  --ply "D:\3dgs-doll-poc\work\vfx_poc\olson_moonlight.ply" `
-  --extra-plys "D:\3dgs-doll-poc\work\vfx_poc\vfx_seq_clean\vfx_0006.ply" `
+  --ply "work/hood-01/hood_sunset_anime.ply" `
+  --extra-plys "work/hood-01/vfx/vfx_0008.ply" `
   --layout thumbnail `
-  --title "森の守護者 オルソン" `
-  --subtitle "3DGS × 空間エフェクト 自動レンダリング" `
-  --tag "EPISODE 01" `
-  --out "olson_thumbnail.png"
+  --genre fantasy `
+  --title "旅のフード少女" `
+  --subtitle "夕暮れの森を抜けて、約束の丘へ" `
+  --tag "STORYBOOK · CHARACTER" `
+  --out "hood_thumbnail.png"
 ```
