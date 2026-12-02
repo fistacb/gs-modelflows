@@ -171,6 +171,23 @@ outputs = render_batch_vork(
 
 ---
 
+### ④ 環境音・空間足音の自動生成（`gs-audio`）
+ファイル: `D:\gs-modelflows\skills\gs-audio\scripts\render_scene_audio.py`
+
+台本・カット JSON から 48 kHz ステレオ WAV（環境音＋歩行軌跡に応じたステレオ定位・距離減衰・リバーブ付き足音）を自動合成します。`--sample-dir` に CC0 の短い WAV 素材を置けばハイブリッド差し替えも可能です。
+
+```powershell
+& "C:\Users\chiro\anaconda3\envs\PyTorch\python.exe" `
+  "D:\gs-modelflows\skills\gs-audio\scripts\render_scene_audio.py" `
+  --spec "<scene_audio.json>" `
+  --out "<ambience_sfx.wav>"
+```
+- **環境音 (`ambience`)**: `wind`（突風ピーク・葉のざわめき）, `campfire`, `rain`, `river`, `cave_drone`, `room_tone`
+- **足音材質 (`walks` / `events`)**: `stone`, `wood`, `gravel`, `grass`, `water`（左右パン・距離減衰を自動計算）
+- **空間リバーブ (`reverb`)**: `none`, `outdoor`, `forest`, `room`, `stone`, `cave`
+
+---
+
 ## 5. 推奨パイプライン（動画スクリプトからの呼び出し順）
 
 ```text
