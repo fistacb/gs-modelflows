@@ -6,7 +6,7 @@ Modular local **3D Gaussian Splatting (3DGS)** asset pipelines and **multi-agent
 
 Start from a single 2D reference image, build a clean rigged 3DGS character, and branch into **9 modular skills**:
 1. **3DGS Modeling & Rigging (`gs-modeling`)** — Single-image 3DGS generation (ComfyUI / TripoSplat), normalization, multi-seed comparison, body cleanup, mandatory dynamic doll eyes/eyelids and procedural lip-sync mouth, Bilateral color-aware 22-bone Harmonic DQS rigging, static prop packs (`v1_prop/`), and fast headless `vork` / Spark GPU rendering.
-2. **2D / HD-2D Game Sprites (`gs-to-sprite`)** — Multi-angle transparent sprite sheets (`.png`), animated `.gif`, and pixel-aligned Depth/Normal maps via 1-pass `vork` Vulkan rendering (or dual-background matting), telephoto/top-down framing, tinted 1px outlines, and unified flicker-free palettes.
+2. **2D / HD-2D Game Sprites & Artistic Themes (`gs-to-sprite`)** — Multi-angle transparent sprite sheets (`.png`), animated `.gif`, and pixel-aligned Depth/Normal maps via 1-pass `vork` Vulkan rendering (or dual-background matting), plus **8 built-in depth-aware artistic styles** (`--style paper_theater`, `papercut`, `sumie`, `shadow_puppet`, `stained_glass`, `watercolor`, `cyber_neon`, `paper_relief`) for instant Paper Theater / Shadow Box / Sumi-e game art direction.
 3. **Watertight Mesh & 3D-Printable STL (`gs-to-mesh`)** — High-resolution multi-view `vork` 16-bit depth TSDF Fusion (with ray-punchthrough protection & sub-nozzle closing) or Gaussian density extraction, Exact Boolean rocky miniature plinth attachment (`attach_miniature_base.py`), and 3-gate FDM printability QA (`check_print_mesh_qa.py`: holes, thin walls, detail preservation).
 4. **3D Volumetric Stage & Real-Time Lighting (`gs-stage`)** — Decoupled multi-layer 3D Frame, swappable Themes, standalone Splat props, and true 3D A\* multi-story walkthroughs.
 5. **Pose & Video Motion Transfer (`gs-pose-from-ref`)** — Transfer poses from a single reference image or full video (`pose_from_video.py`) onto any rigged `v1/` 3DGS character with optional `--to-sprite` HD-2D export.
@@ -128,6 +128,52 @@ Relight any 3DGS `.ply` without retraining (`sunset` anime cel-soft shading), co
 <p align="center">
   <img src="docs/assets/showcase/18_hood01_poster_thumbnail.jpg" width="760" alt="hood-01 16:9 depth-bokeh video thumbnail with Shippori Mincho and Cinzel typography" />
 </p>
+
+### 8-Action Combat Sprites & 3-Hero HD-2D Party Battle (`gs-modeling` + `gs-to-sprite` + `gs-stage`)
+Driving multiple rigged `v1/` characters (`rose-knight-01`, `sakura-archer-01`, `snowdrop-02`) with custom 3DGS weapon/VFX props (thorn sword, rose petals, magic blasts) against a 3DGS boss (`fox-wing-01`) over a 3DGS ruins stage produces consistent 8-action combat sprite sheets and full HD-2D RPG battle scenes purely from local 3DGS assets:
+
+| 8-Action Combat Set (3DGS Sword & Rose VFX) | 100% 3DGS 3-Hero HD-2D Party Battle |
+| :---: | :---: |
+| <img src="docs/assets/showcase/22_action_showcase_8actions.gif" height="250" alt="8-action HD-2D combat sprite showcase GIF with 3DGS sword and rose VFX" /> | <img src="docs/assets/showcase/21_party_battle_hd2d.gif" height="250" alt="3-hero HD-2D party battle scene built entirely from 3DGS assets" /> |
+
+### Artistic Sprite Styles, Paper Theater & 3D Shadow Boxes (`gs-to-sprite --style`)
+Because `vork` renders a pixel-aligned **16-bit depth map** alongside every RGBA sprite frame, `gs-to-sprite` can restyle the exact same 3DGS characters, motions, and props into completely different game genres via `--style` — with **zero retraining**:
+
+<p align="center">
+  <img src="docs/assets/showcase/23_sprite_styles_6themes.png" width="760" alt="6 artistic sprite styles generated from the same 3DGS render: papercut, shadow puppet, sumi-e, stained glass, watercolor, cyber neon" />
+</p>
+
+| Paper Theater Diorama (`paper_theater` + `papercut`) | Sumi-e Emaki Scroll (`sumie`) |
+| :---: | :---: |
+| <img src="docs/assets/showcase/24_diorama_paper_theater_clean.gif" height="225" alt="Paper Theater parallax diorama GIF with depth-controlled cardstock edges" /> | <img src="docs/assets/showcase/25_diorama_sumie_scroll.gif" height="225" alt="Sumi-e ink-wash emaki scroll diorama GIF" /> |
+
+By pairing **`paper_theater`** (part-based 5-layer cardstock with extruded cream cross-sections and foam-spacer drop shadows — small facial features are automatically absorbed into parent parts so eyes never protrude) on the hero & foreground with soft **`papercut`** on recessed midground 3DGS props, you can assemble museum-grade **7-layer 3D Shadow Box** scenes for any character and theme color:
+
+<p align="center">
+  <img src="docs/assets/showcase/26_shadowbox_4chars_gallery.jpg" width="760" alt="4 posed characters in themed 7-layer 3D Shadow Boxes: Rose Knight, Sakura Archer, Snowdrop, and Detective" />
+</p>
+
+| 4-Character Parallax Shadow Box Reel | Rose Knight Sword-Slash Shadow Box |
+| :---: | :---: |
+| <img src="docs/assets/showcase/27_shadowbox_4chars_reel.gif" height="260" alt="4 posed characters animated parallax shadow box reel GIF" /> | <img src="docs/assets/showcase/28_shadowbox_rose_slash.gif" height="260" alt="Rose Knight 7-layer animated sword slash shadow box GIF" /> |
+
+#### How to Add Your Own Custom Game Theme (`sprite_styles.py`)
+Every artistic shader lives in a single self-contained module: `skills/gs-to-sprite/scripts/sprite_styles.py`. You can add a custom style for your game (e.g., woodblock print, claymation, oil paint, Game Boy 4-tone) in 3 steps:
+
+1. **Write a style function** in `skills/gs-to-sprite/scripts/sprite_styles.py` that receives `(rgb: float32[H,W,3], alpha: float32[H,W], depth: float32[H,W] | None, seed: int)` and returns an `RGBA` `PIL.Image`:
+   ```python
+   def style_my_woodblock(rgb, alpha, depth=None, seed=0):
+       # rgb: 0..255 float32, alpha: 0..1 float32, depth: 0..1 (1 = nearest)
+       ...
+       return Image.fromarray(out_rgba, mode="RGBA")
+   ```
+2. **Register the style name** in `AVAILABLE_STYLES` and dispatch it inside `apply_sprite_style()` in the same file.
+3. **Run across any character or prop** immediately — `render_hd2d_sprites.py` automatically enables 16-bit `vork` depth whenever `--style != hd2d`:
+   ```bash
+   python skills/gs-to-sprite/scripts/render_hd2d_sprites.py \
+     --char-v1 path/to/v1 --out-dir work/my-char/woodblock \
+     --backend vork --style my_woodblock --size 256 --render-res 512
+   ```
 
 ### Spatial Ambient & Footstep Audio (`gs-audio`)
 Generate broadcast-clean 48 kHz stereo WAV tracks directly from a scene JSON spec (`wind`, `campfire`, `rain`, `river`, `cave_drone`, `room_tone` + multi-surface `stone`/`wood`/`gravel`/`grass`/`water` walk trajectories with equal-power stereo panning, distance attenuation, and outdoor/cave reverb — plus optional CC0 one-shot sample overrides).

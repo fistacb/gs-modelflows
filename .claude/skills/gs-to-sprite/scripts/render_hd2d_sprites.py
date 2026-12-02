@@ -40,6 +40,8 @@ except Exception:
     render_batch_vork = None
     resolve_vork_exe = lambda *a, **k: None
 
+from sprite_styles import AVAILABLE_STYLES, apply_sprite_style
+
 SH_C0 = 0.28209479177387814
 
 
@@ -752,8 +754,9 @@ def main() -> None:
     parser.add_argument("--vork-profile", type=str, default="std/draft", help="vork render profile (std/draft or std/final).")
     parser.add_argument("--spark-dir", type=Path, default=default_spark_dir(), help="Path to renderer/spark_demo.")
     parser.add_argument("--out-dir", type=Path, required=True, help="Output directory for spritesheet and GIFs.")
-    parser.add_argument("--size", type=int, default=160, help="Square sprite canvas size in px (e.g. 64, 80, 128, 160, 224).")
-    parser.add_argument("--colors", type=int, default=0, help="Unified palette size (0 = auto from --size).")
+    parser.add_argument("--size", type=int, default=160, help="Square sprite canvas size in px (e.g. 64, 80, 128, 160, 224, 512).")
+    parser.add_argument("--style", choices=list(AVAILABLE_STYLES), default="hd2d", help="Artistic theme style (default: hd2d pixel; or papercut, paper_theater, paper_relief, shadow_puppet, sumie, stained_glass, watercolor, cyber_neon).")
+    parser.add_argument("--colors", type=int, default=0, help="Unified palette size (0 = auto from --size for hd2d, full RGBA for artistic themes).")
     parser.add_argument("--directions", type=str, default="front:0,diag:40,side:90,back:180", help="Comma-separated name:yaw_deg list.")
     parser.add_argument("--frame-prefix", type=str, default="loco-", help="Filter anim.json frames by PNG filename prefix.")
     parser.add_argument("--num-frames", type=int, default=12, help="Number of animation frames to sample.")
@@ -833,7 +836,8 @@ def main() -> None:
                 })
                 shot_keys.append((dname, fi))
 
-        channels = ("color", "depth") if args.export_maps else ("color",)
+        need_depth = args.export_maps or (args.style != "hd2d")
+        channels = ("color", "depth") if need_depth else ("color",)
         vork_res = render_batch_vork(
             vork_work,
             vork_shots,
@@ -842,11 +846,11 @@ def main() -> None:
             background="transparent",
             profile=args.vork_profile,
             channels=channels,
-            png_depth=16 if args.export_maps else 8,
+            png_depth=16 if need_depth else 8,
         )
         for (dname, fi), rdict in zip(shot_keys, vork_res):
             vork_color_paths[(dname, fi)] = rdict["color"]
-            if args.export_maps and "depth" in rdict:
+            if need_depth and "depth" in rdict:
                 vork_depth_paths[(dname, fi)] = rdict["depth"]
     elif args.anim_json:
         src_anim = json.loads(args.anim_json.read_text(encoding="utf-8"))
@@ -969,12 +973,25 @@ def main() -> None:
     bx0, by0 = max(0, bx0 - pad), max(0, by0 - pad)
     bx1, by1 = min(args.render_res, bx1 + pad), min(args.render_res, by1 + pad)
 
-    unquant = [
-        stylize_hd2d_sprite(im.crop((bx0, by0, bx1, by1)), canvas_size=args.size, outline=not args.no_outline)
-        for dname, _ in directions
-        for im in raw_by_dir[dname]
-    ]
-    quant = quantize_sprite_sequence(unquant, num_colors=num_colors)
+    if args.style == "hd2d":
+        unquant = [
+            stylize_hd2d_sprite(im.crop((bx0, by0, bx1, by1)), canvas_size=args.size, outline=not args.no_outline)
+            for dname, _ in directions
+            for im in raw_by_dir[dname]
+        ]
+        quant = quantize_sprite_sequence(unquant, num_colors=num_colors)
+    else:
+        import cv2
+        styled = []
+        for dname, _ in directions:
+            for fi, im in zip(frame_order, raw_by_dir[dname]):
+                dep_crop = None
+                if (dname, fi) in vork_depth_paths:
+                    dep_full = cv2.imread(str(vork_depth_paths[(dname, fi)]), cv2.IMREAD_UNCHANGED)
+                    if dep_full is not None:
+                        dep_crop = dep_full[by0:by1, bx0:bx1]
+                styled.append(apply_sprite_style(im.crop((bx0, by0, bx1, by1)), dep_crop, args.style, canvas_size=args.size))
+        quant = quantize_sprite_sequence(styled, num_colors=args.colors) if args.colors > 0 else styled
     sprites: dict[str, list[Image.Image]] = {}
     idx = 0
     for dname, _ in directions:

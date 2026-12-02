@@ -7,7 +7,7 @@
 1 枚の 2D リファレンス画像からクリーンなリグ付き 3DGS キャラクターを作成し、用途に応じて以下の **9 つのモジュラースキル** へ展開できます。
 
 1. **3DGS モデリング＆リギング（`gs-modeling`）** — 単一画像からの 3DGS 生成（ComfyUI / TripoSplat）、正規化、素体整理、動的ドールアイ／まぶた＆プロシージャル口、Bilateral 色対応 22 ボーン Harmonic DQS リギング、静的プロップ量産（`v1_prop/`）、高速ヘッドレス `vork` / Spark GPU レンダリング。
-2. **2D / HD-2D ゲームスプライト化（`gs-to-sprite`）** — `vork` 1 パス透過描画（または黒白 2 パス差分マッティング）、深度・法線マップ同時出力、色付き 1px アウトライン、統一パレット減色による多方向スプライトシート＆ GIF 出力。
+2. **2D / HD-2D ゲームスプライト＆アートスタイル変換（`gs-to-sprite`）** — `vork` 1 パス透過描画（または黒白 2 パス差分マッティング）、深度・法線マップ同時出力、色付き 1px アウトライン、統一パレット減色に加え、**深度連携の 8 種アートテーマ**（`--style paper_theater`, `papercut`, `sumie`, `shadow_puppet`, `stained_glass`, `watercolor`, `cyber_neon`, `paper_relief`）でペーパーシアター／シャドーボックス／水墨画などの画風へ一括変換。
 3. **水密メッシュ＆3D プリント STL（`gs-to-mesh`）** — 高解像度 `vork` 16-bit 深度 TSDF 統合（突き抜け耐性＋ノズル未満クロージング）または密度場抽出、Exact Boolean 岩地ミニチュア台座合体（`attach_miniature_base.py`）、FDM 向け 3 項目印刷適性 QA（`check_print_mesh_qa.py`）。
 4. **立体ステージ＆リアルタイム 3D 光源（`gs-stage`）** — 多層 3D フレーム・差し替え可能テーマ・独立プロップ・真の 3D 立体交差ウォークスルー。
 5. **画像・動画からのポーズ＆モーション転写（`gs-pose-from-ref`）** — 参考写真 1 枚や動画から 17 関節を抽出し、リグ済み `v1/` キャラへ転写（`--to-sprite` でそのまま HD-2D スプライト化）。
@@ -129,6 +129,52 @@
 <p align="center">
   <img src="docs/assets/showcase/18_hood01_poster_thumbnail.jpg" width="760" alt="hood-01 16:9 深度ボケ動画サムネイル（しっぽり明朝＋Cinzel）" />
 </p>
+
+### 8 アクション戦闘スプライト ＆ 3 人パーティ HD-2D バトル（`gs-modeling` ＋ `gs-to-sprite` ＋ `gs-stage`）
+複数のリグ済み `v1/` キャラ（`rose-knight-01`, `sakura-archer-01`, `snowdrop-02`）に 3DGS 武器・エフェクト（薔薇の棘の剣・花びら・魔法弾）を持たせ、3DGS ステージ上でボス（`fox-wing-01`）と戦うシーンを 100% ローカル 3DGS 素材のみで構築できます：
+
+| 8 アクション戦闘セット（3DGS 剣＆薔薇 VFX 付き） | 100% 3DGS 3 人パーティ HD-2D バトル |
+| :---: | :---: |
+| <img src="docs/assets/showcase/22_action_showcase_8actions.gif" height="250" alt="3DGS 剣と薔薇 VFX 付きの 8 アクション HD-2D スプライト一覧 GIF" /> | <img src="docs/assets/showcase/21_party_battle_hd2d.gif" height="250" alt="100% 3DGS 素材で組んだ 3 人パーティ HD-2D バトル GIF" /> |
+
+### アートスタイル着せ替え・ペーパーシアター＆3D シャドーボックス（`gs-to-sprite --style`）
+`vork` が RGBA と同時に **16-bit 深度マップ** を出力するため、同じ 3DGS キャラ・モーション・プロップを使い回したまま、再学習ゼロで `--style` によりゲーム全体の画風を丸ごと着せ替えられます：
+
+<p align="center">
+  <img src="docs/assets/showcase/23_sprite_styles_6themes.png" width="760" alt="同一 3DGS から変換した 6 種アートスタイル比較（貼り絵・影絵・水墨画・ステンドグラス・水彩・サイバーネオン）" />
+</p>
+
+| ペーパーシアター風ジオラマ（`paper_theater` ＋ `papercut`） | 水墨画絵巻スクロール（`sumie`） |
+| :---: | :---: |
+| <img src="docs/assets/showcase/24_diorama_paper_theater_clean.gif" height="225" alt="断面エッジと視認性を制御したペーパーシアター風 3DGS ジオラマ GIF" /> | <img src="docs/assets/showcase/25_diorama_sumie_scroll.gif" height="225" alt="水墨画絵巻スクロール ジオラマ GIF" /> |
+
+主役キャラと手前プロップに **`paper_theater`**（パーツ別 5 層厚紙・クリーム断面・フォームスペーサー影／目や口などの小パーツは親パーツへ自動吸収して飛び出しを防止）を、中景ステージに柔らかい **`papercut`**（貼り絵）を割り当てる視覚ヒエラルキーにより、各キャラ固有のテーマカラー＆ステージで **7 層 3D シャドーボックス** を量産できます：
+
+<p align="center">
+  <img src="docs/assets/showcase/26_shadowbox_4chars_gallery.jpg" width="760" alt="決めポーズ付き 4 キャラのテーマ別 7 層 3D シャドーボックス一覧（ローズナイト・サクラアーチャー・スノードロップ・探偵）" />
+</p>
+
+| 4 キャラ 立体パララックス・シャドーボックス GIF | ローズナイト 剣スラッシュ 7 層シャドーボックス |
+| :---: | :---: |
+| <img src="docs/assets/showcase/27_shadowbox_4chars_reel.gif" height="260" alt="ポーズ付き 4 キャラの立体パララックス シャドーボックス連続再生 GIF" /> | <img src="docs/assets/showcase/28_shadowbox_rose_slash.gif" height="260" alt="ローズナイト 剣スラッシュ 7 層シャドーボックス GIF" /> |
+
+#### オリジナルのゲーム用テーマを追加する方法（`sprite_styles.py`）
+アートシェーダーはすべて `skills/gs-to-sprite/scripts/sprite_styles.py` の 1 ファイルに集約されています。木版画・油絵・クレイアニメ・ゲームボーイ 4 階調など、自分のゲーム専用スタイルも **3 ステップ** で追加して全キャラ・全プロップへ一括適用できます：
+
+1. **`skills/gs-to-sprite/scripts/sprite_styles.py` にスタイル関数を 1 つ追加**（入力：`rgb: float32[H,W,3]`, `alpha: float32[H,W]`, `depth: float32[H,W] | None`, `seed: int` → 出力：`RGBA` の `PIL.Image`）：
+   ```python
+   def style_my_woodblock(rgb, alpha, depth=None, seed=0):
+       # rgb: 0..255 float32, alpha: 0..1 float32, depth: 0..1（1 = カメラ最手前）
+       ...
+       return Image.fromarray(out_rgba, mode="RGBA")
+   ```
+2. **同ファイル内の `AVAILABLE_STYLES` にテーマ名を追加**し、`apply_sprite_style()` の分岐へ 1 行登録。
+3. **CLI から `--style` を指定して即実行**（`--style != hd2d` のときは `vork` の 16-bit 深度マップが自動で有効になります）：
+   ```bash
+   python skills/gs-to-sprite/scripts/render_hd2d_sprites.py \
+     --char-v1 path/to/v1 --out-dir work/my-char/woodblock \
+     --backend vork --style my_woodblock --size 256 --render-res 512
+   ```
 
 ### 空間環境音＆足音の自動合成（`gs-audio`）
 シーン JSON（`wind`, `campfire`, `rain`, `river`, `cave_drone`, `room_tone` ＋ 石畳・木橋・砂利・草むら・水たまりの歩行軌跡）から、ステレオ定位・距離減衰・空間リバーブ付きの 48 kHz ステレオ WAV を自動合成します（任意で CC0 ワンショット素材フォルダとのハイブリッド差し替えにも対応）。
