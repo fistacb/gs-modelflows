@@ -188,6 +188,21 @@ outputs = render_batch_vork(
 
 ---
 
+### ⑤ 3DGS 空間エフェクト生成（`gs-vfx`）
+ファイル: `D:\gs-modelflows\skills\gs-vfx\scripts\generate_vfx_ply.py`
+
+蛍・火の粉・雪・落ち葉・雨・霧をループ可能な 3DGS `.ply` 連番として生成します。`vork_render.py` の `plys: [stage_ply, char_ply, vfx_ply]` にそのまま渡すだけで、キャラの前後で奥行き遮蔽が効いた空間エフェクトを合成できます。
+
+```powershell
+& "C:\Users\chiro\anaconda3\envs\PyTorch\python.exe" `
+  "D:\gs-modelflows\skills\gs-vfx\scripts\generate_vfx_ply.py" `
+  --effects fireflies embers `
+  --out-dir "<out_vfx_dir>" `
+  --frames 24 --fps 12 --count 85
+```
+
+---
+
 ## 5. 推奨パイプライン（動画スクリプトからの呼び出し順）
 
 ```text
