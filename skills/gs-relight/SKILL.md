@@ -24,7 +24,9 @@ description: >-
    - 同時に法線外向きへのレイマーチで「外周シルエット」と「フード内側・マント裏地などの凹空間」を判別し、**凹空間へのリムライト誤加算（煤け・霞み）を完全除外**。
 3. **スタイル別シェーディング（`--style anime` / `--style realistic`）**:
    - **`--style anime`（アニメ調・イラスト由来キャラ向け）**:
-     - 顔面の過度な円柱シェーディングを緩和し、滑らかなトゥーンランプ＋彩度保持の澄んだ影色ティント（ローズ紫・藍紫・青緑など）＋輝度ベース ACES で、肌や明るい衣装が灰黒く濁らない。
+     - フード奥など点群法線が横倒れしやすい顔領域に対し、滑らかな楕円球面アニメ顔法線＋目領域保護（`eye_zone`）を適用し、頬の灰色ブロック影や目の黒ずみを防止。
+     - **`--face-protect <0.0-1.0>`（既定 `1.0`）**: 顔保護強度を制御可能。夜のランタンなど点光源シーン（`--preset night_ambient --ambient-scale 0.08` 等）で顔がのっぺり浮くのを防ぎたい場合は `0.4〜0.6` を指定すると、目の黒ずみを防ぎつつランタン側から反対側へ自然な明暗が乗る。
+     - 滑らかなトゥーンランプ＋彩度保持の澄んだ影色ティント＋輝度ベース ACES で、肌や明るい衣装が灰黒く濁らない。
    - **`--style realistic`（リアル調・ファンタジー鎧キャラ向け・デフォルト）**:
      - Linear RGB 空間の半球環境光（空＋地面照り返し）・ラップランバート主光源・外周リムライト・点光源を物理加算＋ ACES Filmic トーンマップで重厚な立体感を表現。
 4. **自動自己発光＆点光源（`--auto-emissive-cyan`）**:
@@ -49,7 +51,16 @@ python scripts/relight_ply.py \
   --preset moonlight \
   --style realistic \
   --auto-emissive-cyan
+# 夜のランタン等の暗い点光源シーン（顔保護を 0.5 に下げて自然な明暗を乗せる）
+python scripts/relight_ply.py \
+  --ply work/hood-01/05_rig/v1/master_v1b.ply \
+  --out work/hood-01/relit_night_lantern.ply \
+  --preset night_ambient \
+  --style anime \
+  --ambient-scale 0.08 \
+  --face-protect 0.5
 ```
 
-- **プリセット**: `sunset` / `moonlight` / `torch` / `forest`
+- **プリセット**: `sunset` / `moonlight` / `torch` / `forest` / `night_ambient`
+- **主な追加引数**: `--face-protect <0.0-1.0>`（既定 `1.0`）/ `--ambient-scale <float>`（既定 `1.0`）/ Python API の `world_point_lights=[{"pos": [...], "color": [...], "strength": ..., "radius": ...}]`
 - **`gs-stage` との連携**: ステージのテーマ（夕焼け・洞窟・森林・夜景）に合わせたプリセット＆スタイルをキャラへ当ててから配置すると、シーンとの一体感が大きく向上する。
