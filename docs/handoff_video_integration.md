@@ -203,6 +203,21 @@ outputs = render_batch_vork(
 
 ---
 
+### ⑥ 動画サムネ・キャラ紹介カード自動生成（`gs-poster`）
+ファイル: `D:\gs-modelflows\skills\gs-poster\scripts\render_poster.py`
+
+`vork` のカラー＋16-bit 深度マップから、被写界深度ボケ・リムグロー・グラデーション幕・日本語タイポグラフィを自動合成し、16:9 動画サムネイル（`--layout thumbnail`, `1280×720`）または 3:4 キャラ紹介カード（`--layout card`, `1024×1360`）を 1 発生成します。
+
+```powershell
+& "C:\Users\chiro\anaconda3\envs\PyTorch\python.exe" `
+  "D:\gs-modelflows\skills\gs-poster\scripts\render_poster.py" `
+  --ply "<char.ply>" --extra-plys "<vfx_0006.ply>" `
+  --layout thumbnail --title "森の守護者 オルソン" --subtitle "3DGS × 空間エフェクト" --tag "EPISODE 01" `
+  --out "<thumbnail.png>"
+```
+
+---
+
 ## 5. 推奨パイプライン（動画スクリプトからの呼び出し順）
 
 ```text
