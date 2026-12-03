@@ -8,7 +8,7 @@
 
 1. **3DGS モデリング＆リギング（`gs-modeling`）** — 単一画像からの 3DGS 生成（ComfyUI / TripoSplat）、正規化、素体整理、動的ドールアイ／まぶた＆プロシージャル口、Bilateral 色対応 22 ボーン Harmonic DQS リギング、静的プロップ量産（`v1_prop/`）、高速ヘッドレス `vork` / Spark GPU レンダリング。
 2. **2D / HD-2D ゲームスプライト＆アートスタイル変換（`gs-to-sprite`）** — `vork` 1 パス透過描画（または黒白 2 パス差分マッティング）、深度・法線マップ同時出力、色付き 1px アウトライン、統一パレット減色に加え、**深度連携の 8 種アートテーマ**（`--style paper_theater`, `papercut`, `sumie`, `shadow_puppet`, `stained_glass`, `watercolor`, `cyber_neon`, `paper_relief`）でペーパーシアター／シャドーボックス／水墨画などの画風へ一括変換。
-3. **水密メッシュ＆3D プリント STL（`gs-to-mesh`）** — 高解像度 `vork` 16-bit 深度 TSDF 統合（突き抜け耐性＋ノズル未満クロージング）または密度場抽出、Exact Boolean 岩地ミニチュア台座合体（`attach_miniature_base.py`）、FDM 向け 3 項目印刷適性 QA（`check_print_mesh_qa.py`）。
+3. **水密メッシュ・3D プリント STL ＆ ゲーム用 10k リグ付きローポリ GLB（`gs-to-mesh`）** — 同一の 3DGS アセットから用途別に 2 系統へ展開：**（a）3D プリント向け**：高解像度 `vork` 16-bit 深度 TSDF 統合（突き抜け耐性＋ノズル未満クロージング）または密度場抽出、Exact Boolean 岩地ミニチュア台座合体（`attach_miniature_base.py`）、FDM 向け 3 項目印刷適性 QA（`check_print_mesh_qa.py`）；**（b）3D ゲーム向け**：`build_game_lowpoly_glb.py` による **約 10,000 tris リグ付きローポリ `.glb`** 自動変換（2 パス穴なし 1024px Albedo＋Normal ベイク＆**メッシュ表面ジオデシック距離スキニング**で Unity / Godot / Unreal / Three.js へ即投入可能）。
 4. **立体ステージ＆リアルタイム 3D 光源（`gs-stage`）** — 多層 3D フレーム・差し替え可能テーマ・独立プロップ・真の 3D 立体交差ウォークスルー。
 5. **画像・動画からのポーズ＆モーション転写（`gs-pose-from-ref`）** — 参考写真 1 枚や動画から 17 関節を抽出し、リグ済み `v1/` キャラへ転写（`--to-sprite` でそのまま HD-2D スプライト化）。
 6. **3DGS リライト（`gs-relight`）** — 再学習なしで `realistic`（物理調）/`anime`（セル調）リライト、3D ボクセルセルフシャドウ、外周リム限定、動的 `world_point_lights` に対応。
@@ -25,6 +25,7 @@
   - [8 方向 HD-2D ゲームスプライト ＆ アニメーション GIF（`gs-to-sprite`）](#8-方向-hd-2d-ゲームスプライト--アニメーション-gifgs-to-sprite)
   - [深度マップ ＆ 法線マップによる 2D リアルタイム光源（`--export-maps`）](#深度マップ--法線マップによる-2d-リアルタイム光源--export-maps)
   - [フィギュア向けポージング ＆ 3D プリント用水密メッシュ（`gs-to-mesh`）](#フィギュア向けポージング--3d-プリント用水密メッシュgs-to-mesh)
+  - [ゲーム用 10k リグ付きローポリ GLB ＆ 武器バトルモーション（`gs-to-mesh`）](#ゲーム用-10k-リグ付きローポリ-glb--武器バトルモーションgs-to-mesh)
   - [1 枚のプロップシート → 32 点一括 3DGS 量産（`gs-modeling`）](#1-枚のプロップシート--32-点一括-3dgs-量産gs-modeling-mode-static_prop)
   - [立体マップフレーム × テーマ差し替え × リアルタイム 3D ライティング（`gs-stage`）](#立体マップフレーム--テーマ差し替え--リアルタイム-3d-ライティングgs-stage)
   - [アセット活用例：全 5 カット 3DGS ショートムービー](#アセット活用例全-5-カット-3dgs-ショートムービーgs-modeling--gs-stage)
@@ -94,6 +95,39 @@
 </p>
 
 - **出力検証結果（`hood01_lantern_32mm_fdm.stl`）**: `nonmanifold_edges = 0` · `components = 1` · `min_z = 0.0 mm` · 外寸 `32.0 × 31.9 × 44.2 mm` · FDM `0.4 mm` ノズル肉厚監査（`p05 = 0.45 mm` / 中央値 `1.47 mm` / 1 ノズル未満 `2.8%`）
+
+### ゲーム用 10k リグ付きローポリ GLB ＆ 武器バトルモーション（`gs-to-mesh`）
+**3D プリント**では法線マップを使えないため高解像度 TSDF メッシュが最適ですが、**3D ゲーム（Unity / Godot / Unreal / Three.js）** では軽量ポリゴン＋ベイク済み PBR テクスチャ＋リグが必須です。`build_game_lowpoly_glb.py` を使うと、任意のリグ済み `v1/` 3DGS キャラを 1 コマンドで **約 10,000 tris のリグ付き `.glb`（約 2.6〜3.5 MB）** へ変換できます：
+- **2 パス穴なしテクスチャベイク（1024px）**: 低ポリ自身の頂点カラーを先に UV へ焼き込み、その上から高ポリ→低ポリの Albedo ＆ タンジェント空間 Normal を重ねベイク（`use_clear=False`）することで、細い髪束やリボンのレイミス黒抜けを完全に解消。
+- **メッシュ表面ジオデシック距離スキニング（21〜22 ボーン）**: ユークリッド距離ではなく **メッシュ表面に沿った Dijkstra 最短経路距離** でスキニングウェイトを割り当てるため、腕を大きく振り上げてもスカートやマントが引きつれません。
+- **手足ジョイント中心補正（`gs-modeling`）**: `clamp_shoulder_half_width` / `snap_leg_joint_y_center` により肩・股関節・膝・足首をメッシュ断面の中心へ自動配置し、`skeleton_audit_front_side.png` で前後・側面からボーン重なりを監査します。
+
+以下は同一の 3DGS キャラ 3 体（`rose-knight-01`, `sakura-archer-01`, `snowdrop-02`）について、**左：HD-2D バトルスプライト（`gs-to-sprite`）** と **右：10k リグ付きローポリ 3D モデル＋専用武器（`gs-to-mesh`）** のフレーム同期比較です：
+
+<p align="center">
+  <img src="docs/assets/showcase/29_rose_lowpoly_weapon_battle.gif" width="720" alt="ローズナイト：HD-2D スプライト vs 10k ローポリ 3D 剣スラッシュ比較 GIF" />
+</p>
+<p align="center">
+  <img src="docs/assets/showcase/30_sakura_lowpoly_weapon_battle.gif" width="720" alt="サクラアーチャー：HD-2D スプライト vs 10k ローポリ 3D 弓矢射撃比較 GIF" />
+</p>
+<p align="center">
+  <img src="docs/assets/showcase/31_snowdrop_lowpoly_weapon_battle.gif" width="720" alt="スノードロップ：HD-2D スプライト vs 10k ローポリ 3D 氷晶杖ビーム比較 GIF" />
+</p>
+
+<details>
+<summary>3 キャラ 10k ローポリ武器バトル キーフレーム QA シート ＆ CLI 実行例を見る</summary>
+<p align="center">
+  <img src="docs/assets/showcase/32_trio_lowpoly_weapon_qa.jpg" width="760" alt="ローズナイト・サクラアーチャー・スノードロップ 10k ローポリ武器バトル キーフレーム一覧" />
+</p>
+
+```bash
+# リグ済み v1/ 3DGS キャラをゲーム用 10,000 tris リグ付き .glb へ一括変換
+python skills/gs-to-mesh/scripts/build_game_lowpoly_glb.py \
+  --char-v1 path/to/v1 \
+  --out-dir work/my-char/lowpoly_10k \
+  --target-tris 10000 --tex-size 1024 --grid-res 280
+```
+</details>
 
 ### 1 枚のプロップシート → 32 点一括 3DGS 量産（`gs-modeling` `mode: static_prop`）
 黒背景・白背景・透過背景に複数の小道具を並べた 1 枚絵から、`batch_static_props.py` で**隣のプロップ混入なしの自動マスク分割 → ComfyUI / TripoSplat 連続生成（8GB VRAM 向け自動監視＆予防再起動つき）→ 正立 Z-up・実寸スケール・底面 `Z=0` ピボット・`meta.json` 付き `v1_prop/` 一括凍結 → Spark 3DGS 一覧コンタクトシート出力**まで一気に量産できます：
@@ -212,6 +246,8 @@
   > *「`gs-to-sprite` で 8 方向の 80px・48 色の HD-2D 歩行スプライトと、`--scene-preview` 付きの GIF を作って」*
 - **ポーズを付けて 3D プリント用 STL を作る（`gs-to-mesh`）**:
   > *「ランタンを掲げて周囲を見渡すフィギュアポーズを付けて、`gs-to-mesh` で 32mm 台座付きの FDM 向け水密 STL（`--opening 1 --fdm-nozzle-mm 0.4`）と 8 方向クレイ QA を出力して」*
+- **リグ済み 3DGS キャラをゲーム用 10k ローポリ GLB に変換する（`gs-to-mesh`）**:
+  > *「この `v1/` キャラを `build_game_lowpoly_glb.py` で 10,000 tris のゲーム用リグ付き `.glb`（2 パス 1024px Albedo＋Normal ベイク＆ジオデシックスキニング）に変換して、動作確認 GIF を出して」*
 - **画質・テイストの出し分け例**:
   - レトロ RPG 風：`--size 64 --colors 32 --num-frames 4`
   - クラシック HD-2D 風：`--size 80 --colors 48 --pitch 14 --fov 11 --scene-preview`

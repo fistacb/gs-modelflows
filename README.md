@@ -7,7 +7,7 @@ Modular local **3D Gaussian Splatting (3DGS)** asset pipelines and **multi-agent
 Start from a single 2D reference image, build a clean rigged 3DGS character, and branch into **9 modular skills**:
 1. **3DGS Modeling & Rigging (`gs-modeling`)** — Single-image 3DGS generation (ComfyUI / TripoSplat), normalization, multi-seed comparison, body cleanup, mandatory dynamic doll eyes/eyelids and procedural lip-sync mouth, Bilateral color-aware 22-bone Harmonic DQS rigging, static prop packs (`v1_prop/`), and fast headless `vork` / Spark GPU rendering.
 2. **2D / HD-2D Game Sprites & Artistic Themes (`gs-to-sprite`)** — Multi-angle transparent sprite sheets (`.png`), animated `.gif`, and pixel-aligned Depth/Normal maps via 1-pass `vork` Vulkan rendering (or dual-background matting), plus **8 built-in depth-aware artistic styles** (`--style paper_theater`, `papercut`, `sumie`, `shadow_puppet`, `stained_glass`, `watercolor`, `cyber_neon`, `paper_relief`) for instant Paper Theater / Shadow Box / Sumi-e game art direction.
-3. **Watertight Mesh & 3D-Printable STL (`gs-to-mesh`)** — High-resolution multi-view `vork` 16-bit depth TSDF Fusion (with ray-punchthrough protection & sub-nozzle closing) or Gaussian density extraction, Exact Boolean rocky miniature plinth attachment (`attach_miniature_base.py`), and 3-gate FDM printability QA (`check_print_mesh_qa.py`: holes, thin walls, detail preservation).
+3. **Watertight Mesh, 3D-Printable STL & Game-Ready 10k Rigged Low-Poly GLB (`gs-to-mesh`)** — Two specialized branches from the same 3DGS asset: **(a) 3D Printing**: high-resolution multi-view `vork` 16-bit depth TSDF Fusion (with ray-punchthrough protection & sub-nozzle closing) or Gaussian density extraction, Exact Boolean rocky miniature plinth attachment (`attach_miniature_base.py`), and 3-gate FDM printability QA (`check_print_mesh_qa.py`); **(b) 3D Games**: automated ~10,000-tri rigged low-poly `.glb` conversion (`build_game_lowpoly_glb.py`) with 2-pass hole-free 1024px Albedo + Normal baking and **mesh-surface Dijkstra geodesic skinning** (skirt/cape-safe 21–22 bone Armature for Unity, Godot, Unreal, and Three.js).
 4. **3D Volumetric Stage & Real-Time Lighting (`gs-stage`)** — Decoupled multi-layer 3D Frame, swappable Themes, standalone Splat props, and true 3D A\* multi-story walkthroughs.
 5. **Pose & Video Motion Transfer (`gs-pose-from-ref`)** — Transfer poses from a single reference image or full video (`pose_from_video.py`) onto any rigged `v1/` 3DGS character with optional `--to-sprite` HD-2D export.
 6. **3DGS Relighting (`gs-relight`)** — Zero-retraining physics-inspired (`realistic`) and cel-soft (`anime`) 3DGS relighting with 3D voxel self-shadowing, exterior-only rim masking, and dynamic `world_point_lights`.
@@ -24,6 +24,7 @@ Start from a single 2D reference image, build a clean rigged 3DGS character, and
   - [8-Direction HD-2D Game Sprites & Animated GIFs (`gs-to-sprite`)](#8-direction-hd-2d-game-sprites--animated-gifs-gs-to-sprite)
   - [Real-Time 2D Lighting with Depth & Normal Maps (`--export-maps`)](#real-time-2d-lighting-with-depth--normal-maps---export-maps)
   - [Hero Posing & 3D-Printable Watertight Mesh (`gs-to-mesh`)](#hero-posing--3d-printable-watertight-mesh-gs-to-mesh)
+  - [Game-Ready 10k Rigged Low-Poly GLB & Weapon Battle Animations (`gs-to-mesh`)](#game-ready-10k-rigged-low-poly-glb--weapon-battle-animations-gs-to-mesh)
   - [Batch Prop-Sheet → 32 Static 3DGS Assets (`gs-modeling`, `mode: static_prop`)](#batch-prop-sheet--32-static-3dgs-assets-gs-modeling-mode-static_prop)
   - [3D Volumetric Map Frame × Theme Swap × Real-Time 3D Lighting (`gs-stage`)](#3d-volumetric-map-frame--theme-swap--real-time-3d-lighting-gs-stage)
   - [Asset Showcase: 5-Cut Cinematic Short Movie (`gs-modeling` + `gs-stage`)](#asset-showcase-5-cut-cinematic-short-movie-gs-modeling--gs-stage)
@@ -93,6 +94,39 @@ Using the same Harmonic DQS skeleton, you can pose the character with custom 3DG
 </p>
 
 - **Verified Print Output (`hood01_lantern_32mm_fdm.stl`)**: `nonmanifold_edges = 0` · `components = 1` · `min_z = 0.0 mm` · `32.0 × 31.9 × 44.2 mm` · FDM `0.4 mm` nozzle audit (`p05 = 0.45 mm`, `median = 1.47 mm`, `< 1 nozzle = 2.8%`).
+
+### Game-Ready 10k Rigged Low-Poly GLB & Weapon Battle Animations (`gs-to-mesh`)
+While **3D printing** benefits from high-resolution TSDF meshes (since slicers ignore normal maps), **real-time 3D games** (Unity, Godot, Unreal, Three.js) need lightweight rigged `.glb` meshes with baked PBR textures. `build_game_lowpoly_glb.py` converts any rigged `v1/` 3DGS character into a **~10,000-triangle rigged `.glb` (~2.6–3.5 MB)** in one command:
+- **2-Pass Hole-Free Texture Bake (1024px)**: Self-bakes vertex colors into the UV atlas first, then overlays high-to-low Albedo & tangent-space Normal baking (`use_clear=False`) so thin hair strands and ribbon edges never suffer black ray-miss holes.
+- **Mesh-Surface Geodesic Skinning (21–22 Bones)**: Computes vertex-to-bone weights via **Dijkstra shortest paths along the mesh surface** instead of Euclidean distance — eliminating arm-to-skirt and cape weight bleed even during high overhead weapon swings.
+- **Centered Limb Pivots (`gs-modeling`)**: `clamp_shoulder_half_width` and `snap_leg_joint_y_center` keep shoulder/hip/knee/ankle joints cleanly centered inside the mesh volume, verified with an automatic `skeleton_audit_front_side.png` overlay.
+
+Below, the exact same 3DGS heroines (`rose-knight-01`, `sakura-archer-01`, `snowdrop-02`) are shown side-by-side comparing their **HD-2D battle sprites** (`gs-to-sprite`) against their **10k rigged low-poly 3D `.glb` models** (`gs-to-mesh`) performing synchronized weapon battle motions:
+
+<p align="center">
+  <img src="docs/assets/showcase/29_rose_lowpoly_weapon_battle.gif" width="720" alt="Rose Knight: HD-2D Sprite vs 10k Rigged Low-Poly 3D Sword Slash" />
+</p>
+<p align="center">
+  <img src="docs/assets/showcase/30_sakura_lowpoly_weapon_battle.gif" width="720" alt="Sakura Archer: HD-2D Sprite vs 10k Rigged Low-Poly 3D Recurve Bow Shot" />
+</p>
+<p align="center">
+  <img src="docs/assets/showcase/31_snowdrop_lowpoly_weapon_battle.gif" width="720" alt="Snowdrop: HD-2D Sprite vs 10k Rigged Low-Poly 3D Frost Staff Beam" />
+</p>
+
+<details>
+<summary>View 3-character 10k Low-Poly weapon battle keyframe QA sheet & CLI usage</summary>
+<p align="center">
+  <img src="docs/assets/showcase/32_trio_lowpoly_weapon_qa.jpg" width="760" alt="Rose Knight, Sakura Archer, and Snowdrop 10k Low-Poly weapon battle keyframes" />
+</p>
+
+```bash
+# Convert any rigged v1/ 3DGS character into a ~10,000-tri rigged game-ready .glb
+python skills/gs-to-mesh/scripts/build_game_lowpoly_glb.py \
+  --char-v1 path/to/v1 \
+  --out-dir work/my-char/lowpoly_10k \
+  --target-tris 10000 --tex-size 1024 --grid-res 280
+```
+</details>
 
 ### Batch Prop-Sheet → 32 Static 3DGS Assets (`gs-modeling`, `mode: static_prop`)
 Given a single multi-object prop sheet (black, white, or transparent background), `batch_static_props.py` auto-segments every non-overlapping prop with neighbor-free masks, runs resumable ComfyUI / TripoSplat batch generation (with proactive process recycling for 8 GB GPUs), converts each to upright Blender Z-up with real-world height scaling, `Z = 0` bottom-center pivot, and `meta.json` (`v1_prop/`), and renders an upright 3DGS contact sheet:
@@ -211,6 +245,8 @@ Once installed in **Antigravity**, **Claude Code**, or **Codex**, just attach a 
   > *"Using `gs-to-sprite`, generate an 8-direction 80px HD-2D walking sprite sheet (48 colors, `pitch 14°`) with `--scene-preview` and an animated GIF."*
 - **Pose and export a 3D-printable STL (`gs-to-mesh`)**:
   > *"Pose the character holding a lantern in a natural figure stance, then convert it with `gs-to-mesh` into a watertight 32mm-base STL (`--opening 1 --fdm-nozzle-mm 0.4`) with 8-view clay QA."*
+- **Convert a rigged 3DGS character to a game-ready 10k low-poly GLB (`gs-to-mesh`)**:
+  > *"Convert this rigged `v1/` character into a 10,000-tri game-ready rigged `.glb` using `build_game_lowpoly_glb.py` (2-pass 1024px Albedo + Normal bake and geodesic skinning) and render a motion test GIF."*
 - **Customize sprite style on the fly**:
   - Retro RPG: `--size 64 --colors 32 --num-frames 4`
   - Classic HD-2D: `--size 80 --colors 48 --pitch 14 --fov 11 --scene-preview`
