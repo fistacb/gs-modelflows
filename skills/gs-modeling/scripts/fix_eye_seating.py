@@ -242,12 +242,96 @@ def polish_face_and_mouth_bumps(v1_dir: Path, *, max_bump_mm: float = 2.2) -> di
     return {"lash_tucked": n_lash_tucked, "face_bumps_smoothed": n_face_smoothed}
 
 
+def denoise_eye_rim_and_mouth_skin(v1_dir: Path) -> dict:
+    """Clean muddy leftover socket-carving splats around eyes & speckled skin noise around the mouth."""
+    SH_C0 = 0.28209479177387814
+    ply_path = v1_dir / "master.ply"
+    skel_path = v1_dir / "rig_skeleton.json"
+    d, _ = read_ply(ply_path)
+    skel = json.loads(skel_path.read_text(encoding="utf-8"))
+    bones = skel["bones"]
+    bmap = {b["name"]: b for b in bones} if isinstance(bones, list) else bones
+
+    xyz = np.column_stack([d["x"], d["y"], d["z"]]).astype(np.float32)
+    op = d["opacity"].astype(np.float32)
+    fdc = np.column_stack([d["f_dc_0"], d["f_dc_1"], d["f_dc_2"]]).astype(np.float32)
+    rgb = np.clip(0.5 + SH_C0 * fdc, 0.0, 1.0)
+    lum = 0.299 * rgb[:, 0] + 0.587 * rgb[:, 1] + 0.114 * rgb[:, 2]
+
+    el = np.array(bmap["eye_L"]["meta"]["eyeball_center"], dtype=np.float32)
+    er = np.array(bmap["eye_R"]["meta"]["eyeball_center"], dtype=np.float32)
+    r_eye = float(bmap["eye_L"]["meta"]["eyeball_radius"])
+    fcx, fcy, fcz = 0.5 * (el[0] + er[0]), 0.5 * (el[1] + er[1]) - r_eye * 0.45, 0.5 * (el[2] + er[2])
+    d_eye = max(float(abs(el[0] - er[0])), 0.05)
+
+    m_cheek = (
+        (np.abs(xyz[:, 0] - fcx) < d_eye * 0.65)
+        & (xyz[:, 2] < fcz - r_eye * 0.65)
+        & (xyz[:, 2] > fcz - d_eye * 0.65)
+        & (xyz[:, 1] < fcy + 0.015)
+        & (xyz[:, 1] > fcy - 0.030)
+        & (lum > 0.62)
+        & (lum < 0.96)
+    )
+    skin_ref = np.median(rgb[m_cheek], axis=0) if m_cheek.sum() > 20 else np.array([0.92, 0.84, 0.80], dtype=np.float32)
+    skin_lum = float(0.299 * skin_ref[0] + 0.587 * skin_ref[1] + 0.114 * skin_ref[2])
+
+    rgb_new = rgb.copy()
+    n_eye_clean, n_mouth_clean = 0, 0
+
+    for k in ("eye_L", "eye_R"):
+        meta = bmap[k]["meta"]
+        ctr = np.array(meta["eyeball_center"], dtype=np.float32)
+        rx, _, rz = meta.get("exclusion_radius", [r_eye * 0.95, r_eye * 1.2, r_eye * 0.85])
+        dx = xyz[:, 0] - ctr[0]
+        dz = xyz[:, 2] - ctr[2]
+        m_ball = (np.abs(dx) < rx * 1.05) & (np.abs(dz) < rz * 1.05) & (np.abs(op - 7.5) < 0.5)
+        m_upper_lash = (np.abs(dx) < rx * 1.10) & (dz > rz * 0.18) & (dz < rz * 1.05) & (lum < 0.36)
+        m_rim = (
+            (~m_ball)
+            & (~m_upper_lash)
+            & (np.abs(dx) < rx * 1.45)
+            & (np.abs(dz) < rz * 1.25)
+            & (dz < rz * 0.45)
+            & (xyz[:, 1] < ctr[1] + 0.005)
+            & (xyz[:, 1] > ctr[1] - r_eye * 1.35)
+        )
+        col_dist = np.linalg.norm(rgb - skin_ref[None, :], axis=1)
+        m_dirty = m_rim & ((lum < skin_lum - 0.10) | (col_dist > 0.13))
+        if m_dirty.sum() > 0:
+            rgb_new[m_dirty] = rgb[m_dirty] * 0.18 + skin_ref[None, :] * 0.82
+            n_eye_clean += int(m_dirty.sum())
+
+    m_mouth_zone = (
+        (np.abs(xyz[:, 0] - fcx) < d_eye * 0.62)
+        & (xyz[:, 2] < fcz - r_eye * 0.55)
+        & (xyz[:, 2] > fcz - d_eye * 0.92)
+        & (xyz[:, 1] < fcy + 0.020)
+        & (xyz[:, 1] > fcy - 0.032)
+        & (lum > 0.44)
+    )
+    if m_mouth_zone.sum() > 0:
+        col_dist = np.linalg.norm(rgb_new - skin_ref[None, :], axis=1)
+        m_noisy = m_mouth_zone & (col_dist > 0.055)
+        if m_noisy.sum() > 0:
+            rgb_new[m_noisy] = rgb_new[m_noisy] * 0.45 + skin_ref[None, :] * 0.55
+            n_mouth_clean += int(m_noisy.sum())
+
+    if n_eye_clean > 0 or n_mouth_clean > 0:
+        d_out = d.copy()
+        fdc_new = (np.clip(rgb_new, 0.0, 1.0) - 0.5) / SH_C0
+        d_out["f_dc_0"], d_out["f_dc_1"], d_out["f_dc_2"] = fdc_new[:, 0], fdc_new[:, 1], fdc_new[:, 2]
+        write_ply(ply_path, d_out)
+    return {"eye_rim_denoised": n_eye_clean, "mouth_skin_denoised": n_mouth_clean}
+
+
 def main():
-    ap = argparse.ArgumentParser(description="Check and fix oblique-view eye protrusion, lens flattening, and face/mouth bumps on a rigged v1/ 3DGS package.")
+    ap = argparse.ArgumentParser(description="Check and fix oblique-view eye protrusion, lens flattening, face/mouth bumps, and socket-rim skin noise on a rigged v1/ 3DGS package.")
     ap.add_argument("--v1-dir", required=True, help="Path to rigged v1/ directory (containing master.ply & rig_skeleton.json)")
     ap.add_argument("--target-recess-mm", type=float, default=2.2, help="Target recess behind cheek surface in mm (default 2.2)")
     ap.add_argument("--lens-depth-ratio", type=float, default=0.40, help="Flatten eyeball dome depth ratio (default 0.40)")
     ap.add_argument("--polish-face", action="store_true", help="Also smooth protruding cheek/mouth/chin spikes & floating outer lashes")
+    ap.add_argument("--denoise-face", action="store_true", help="Also clean muddy socket-rim remnants & speckled mouth-zone skin noise")
     ap.add_argument("--dry-run", action="store_true", help="Measure protrusion without modifying files")
     args = ap.parse_args()
 
@@ -259,6 +343,8 @@ def main():
     )
     if args.polish_face and not args.dry_run:
         res["face_polish"] = polish_face_and_mouth_bumps(Path(args.v1_dir))
+    if args.denoise_face and not args.dry_run:
+        res["face_denoise"] = denoise_eye_rim_and_mouth_skin(Path(args.v1_dir))
     print(json.dumps(res, indent=2))
 
 
