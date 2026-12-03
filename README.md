@@ -33,6 +33,7 @@ Start from a single 2D reference image, build a clean rigged 3DGS character, and
   - [8-Action Combat Sprites & 3-Hero HD-2D Party Battle](#8-action-combat-sprites--3-hero-hd-2d-party-battle-gs-modeling--gs-to-sprite--gs-stage)
   - [Artistic Sprite Styles, Paper Theater & 3D Shadow Boxes (`gs-to-sprite --style`)](#artistic-sprite-styles-paper-theater--3d-shadow-boxes-gs-to-sprite---style)
     - [How to Add Your Own Custom Game Theme (`sprite_styles.py`)](#how-to-add-your-own-custom-game-theme-sprite_stylespy)
+  - [3DGS → Sprite Stacking & 2D→3D Portal Crossing (`build_sprite_stack.py`)](#3dgs--sprite-stacking--2d3d-portal-crossing-build_sprite_stackpy)
   - [Spatial Ambient & Footstep Audio (`gs-audio`)](#spatial-ambient--footstep-audio-gs-audio)
   - [Example Agent Prompts (How to Use)](#example-agent-prompts-how-to-use)
 - [Architecture](#architecture)
@@ -232,6 +233,38 @@ Every artistic shader lives in a single self-contained module: `skills/gs-to-spr
      --char-v1 path/to/v1 --out-dir work/my-char/woodblock \
      --backend vork --style my_woodblock --size 256 --render-res 512
    ```
+
+### 3DGS → Sprite Stacking & 2D→3D Portal Crossing (`build_sprite_stack.py`)
+`skills/gs-to-sprite/scripts/build_sprite_stack.py` automatically slices any 3DGS `.ply` horizontally along Z into **Sprite Stacking** slice sheets (`--mode pixel` 48px for ultra-lightweight Vanilla JS / 2D engines, `--mode anime` 144px cel-shaded smooth stacks, or `--mode ultrahd` 256px / ~230 layers) — unlocking topology-free **360° magical morphs**, **clean sword slice-cuts**, **teleport build-ups**, and offline HTML5 Canvas viewers (`--export-html`):
+
+| 144px Anime 360° Stack Morph (`--effect morph`) | Hybrid 10k 3D Sword Slash × Sprite-Stack Slice-Cut |
+| :---: | :---: |
+| <img src="docs/assets/showcase/34_anime_stack_morph.gif" height="240" alt="144px smooth anime Sprite Stacking 360-degree magical transformation: Rose Knight to Sakura Archer to Snowdrop" /> | <img src="docs/assets/showcase/35_rose_slash_mushroom_cut.gif" height="240" alt="10k 3D Rose Knight sword slash cutting a 144px anime Sprite-Stacked Red Mushroom cleanly in half" /> |
+
+Because the same character exists cleanly as both a 2D pixel sprite and a 10k rigged 3D `.glb`, you can even stage **seamless 2D Pixel World → 3D World dimensional portal crossings** with a sweeping wide-angle 3D camera orbit reveal:
+
+<p align="center">
+  <img src="docs/assets/showcase/33_portal_2d_to_3d_orbit.gif" width="680" alt="Rose Knight walking through a dimensional portal from a flat 2D pixel world into a sweeping 27mm 3D valley" />
+</p>
+
+<details>
+<summary>CLI example: 3DGS → Sprite Stacking slice sheet + effect GIF + HTML5 viewer</summary>
+
+```bash
+# 48px retro pixel stack + slice-cut GIF + offline HTML5 viewer (zero WebGL!)
+python skills/gs-to-sprite/scripts/build_sprite_stack.py \
+  --ply path/to/v1_prop/prop.ply \
+  --out-dir work/my-prop/stack_pixel \
+  --mode pixel --effect slice_cut --export-html
+
+# 144px anime cel-shaded stack + 360° morph into a second character
+python skills/gs-to-sprite/scripts/build_sprite_stack.py \
+  --ply path/to/rose/v1/master.ply \
+  --morph-ply path/to/sakura/v1/master.ply \
+  --out-dir work/rose/stack_morph \
+  --mode anime --effect morph --frames 36
+```
+</details>
 
 ### Spatial Ambient & Footstep Audio (`gs-audio`)
 Generate broadcast-clean 48 kHz stereo WAV tracks directly from a scene JSON spec (`wind`, `campfire`, `rain`, `river`, `cave_drone`, `room_tone` + multi-surface `stone`/`wood`/`gravel`/`grass`/`water` walk trajectories with equal-power stereo panning, distance attenuation, and outdoor/cave reverb — plus optional CC0 one-shot sample overrides).

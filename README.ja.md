@@ -34,6 +34,7 @@
   - [8 アクション戦闘スプライト ＆ 3 人パーティ HD-2D バトル](#8-アクション戦闘スプライト--3-人パーティ-hd-2d-バトルgs-modeling--gs-to-sprite--gs-stage)
   - [アートスタイル着せ替え・ペーパーシアター＆3D シャドーボックス（`gs-to-sprite --style`）](#アートスタイル着せ替えペーパーシアター3d-シャドーボックスgs-to-sprite---style)
     - [オリジナルのゲーム用テーマを追加する方法（`sprite_styles.py`）](#オリジナルのゲーム用テーマを追加する方法sprite_stylespy)
+  - [3DGS → スプライトスタッキング ＆ 2D→3D ポータル扉くぐり（`build_sprite_stack.py`）](#3dgs--スプライトスタッキング--2d3d-ポータル扉くぐりbuild_sprite_stackpy)
   - [空間環境音＆足音の自動合成（`gs-audio`）](#空間環境音足音の自動合成gs-audio)
   - [エージェントへの指示例（使い方イメージ）](#エージェントへの指示例使い方イメージ)
 - [Architecture](#architecture)
@@ -233,6 +234,38 @@ python skills/gs-to-mesh/scripts/build_game_lowpoly_glb.py \
      --char-v1 path/to/v1 --out-dir work/my-char/woodblock \
      --backend vork --style my_woodblock --size 256 --render-res 512
    ```
+
+### 3DGS → スプライトスタッキング ＆ 2D→3D ポータル扉くぐり（`build_sprite_stack.py`）
+`skills/gs-to-sprite/scripts/build_sprite_stack.py` を使うと、任意の 3DGS `.ply` を Z 軸で自動水平輪切りにし、**スプライトスタッキング用スライスシート**（純 JS / 2D エンジン向け軽量 `pixel` 48px・滑らかなセル調 `anime` 144px・超高精細 `ultrahd` 256px）と、**トポロジー不問の 360° 魔法変身・真っ二つ斬撃・テレポート召喚・オフライン HTML5 ビューワー（`--export-html`）** を 1 コマンドで生成できます：
+
+| 144px アニメ調 360° 魔法変身（`--effect morph`） | 10k 3D 剣スラッシュ × スタッキングキノコ真っ二つ |
+| :---: | :---: |
+| <img src="docs/assets/showcase/34_anime_stack_morph.gif" height="240" alt="144px アニメ調スプライトスタッキングの 360度魔法変身 GIF（ローズ→サクラ→スノードロップ）" /> | <img src="docs/assets/showcase/35_rose_slash_mushroom_cut.gif" height="240" alt="10k 3D ローズナイトの剣スラッシュで 144px スタッキング赤キノコが真っ二つに斬れる GIF" /> |
+
+さらに同一キャラを 2D ドット絵と 10k リグ付き 3D `.glb` の両方で扱えるため、**扉をくぐった境界で半分 2D／半分 3D に変化し、抜けた瞬間に広角 27mm の 3D カメラへ回り込む演出** もシームレスに組めます：
+
+<p align="center">
+  <img src="docs/assets/showcase/33_portal_2d_to_3d_orbit.gif" width="680" alt="ポータル扉をくぐって 2D ドット絵世界から広角 27mm の 3D 世界へカメラが回り込む演出 GIF" />
+</p>
+
+<details>
+<summary>CLI 実行例：3DGS → スプライトスタッキング変換 ＆ HTML5 ビューワー出力</summary>
+
+```bash
+# 48px 軽量ドット絵スタック ＋ 真っ二つ演出 GIF ＋ 単体 HTML5 ビューワー（WebGL 不要）
+python skills/gs-to-sprite/scripts/build_sprite_stack.py \
+  --ply path/to/v1_prop/prop.ply \
+  --out-dir work/my-prop/stack_pixel \
+  --mode pixel --effect slice_cut --export-html
+
+# 144px アニメ調スタック ＋ 別キャラへの 360° 魔法変身 GIF
+python skills/gs-to-sprite/scripts/build_sprite_stack.py \
+  --ply path/to/rose/v1/master.ply \
+  --morph-ply path/to/sakura/v1/master.ply \
+  --out-dir work/rose/stack_morph \
+  --mode anime --effect morph --frames 36
+```
+</details>
 
 ### 空間環境音＆足音の自動合成（`gs-audio`）
 シーン JSON（`wind`, `campfire`, `rain`, `river`, `cave_drone`, `room_tone` ＋ 石畳・木橋・砂利・草むら・水たまりの歩行軌跡）から、ステレオ定位・距離減衰・空間リバーブ付きの 48 kHz ステレオ WAV を自動合成します（任意で CC0 ワンショット素材フォルダとのハイブリッド差し替えにも対応）。

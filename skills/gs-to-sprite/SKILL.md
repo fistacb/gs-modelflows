@@ -118,3 +118,36 @@ python skills/gs-to-sprite/scripts/render_action_sprites.py \
 - **ムーンウォーク防止**: 接地脚が後ろへ蹴り出し、遊脚が膝を曲げて前へ振り出されているか確認する（位相が逆の場合は `--reverse-frames` を指定）。
 - **背景スクロール整合**: キャラが画面左向きなら背景は右へ、右向きなら左へスクロールさせる。
 - **目元・シルエット確認**: 生成される `comparison_sheet.png` の顔ズーム枠で、目・アクセサリー・足元が潰れていないか確認し、必要なら `--size` を上げる。
+
+---
+
+## スプライトスタッキング自動変換（`scripts/build_sprite_stack.py`）
+
+3DGS の `.ply`（キャラ `v1/master.ply` またはプロップ `v1_prop/prop.ply`）を **Z 軸で水平輪切り（スライスシート `.png` ＋ メタ情報 `.json`）** に自動変換し、360° 回転や輪切り系ギミック演出の GIF・オフライン HTML5 ビューワーまで 1 コマンドで生成できます。
+
+### 使い分けの目安（画質・負荷）
+| プリセット (`--mode`) | 解像度 / 層数 | 向いている用途 |
+| :--- | :--- | :--- |
+| `pixel`（既定） | `48×48` × 約 30〜52 層 | **純 2D / Vanilla JS / GameMaker** 向けの軽量 360° 回転・小物・宝箱・建物・乗り物（VRAM 約 0.3 MB） |
+| `anime` | `144×144` × 約 96〜130 層 | **アニメ絵ライク**（セル調カラー＋2px 滑らか輪郭線）での変身・斬撃真っ二つ・召喚演出 |
+| `ultrahd` | `256×256` × 約 230 層 | **PV / 覚醒変身演出** など、瞳や装飾のディテールまでくっきり見せたい高精細スライス用途 |
+
+> **設計ガイド**: 常時激しく動くキャラを 3D エンジン上で軽量に動かすなら `gs-to-mesh` の 10k ローポリ `.glb` の方が低負荷です。スプライトスタッキングは **「3D エンジンなしの純 2D 環境」** や **「真っ二つ斬撃 (`slice_cut`)・下からのテレポート召喚 (`teleport`)・トポロジー不問の 360° 変身 (`morph`)」** といったスライス固有の決め打ち演出に使うのが最も効果的です。
+
+### 実行例
+
+```bash
+# 1. 小物（宝箱）を 48px 軽量ドット絵スタック化 ＋ 真っ二つ演出 GIF ＋ 単体 HTML5 ビューワー
+python skills/gs-to-sprite/scripts/build_sprite_stack.py \
+  --ply path/to/v1_prop/prop.ply \
+  --out-dir work/my-prop/stack_pixel \
+  --mode pixel --effect slice_cut --export-html
+
+# 2. キャラを 144px アニメ調スタック化し、別キャラへ 360° 魔法変身 GIF を生成
+python skills/gs-to-sprite/scripts/build_sprite_stack.py \
+  --ply path/to/rose/v1/master.ply \
+  --morph-ply path/to/sakura/v1/master.ply \
+  --out-dir work/rose/stack_morph \
+  --mode anime --effect morph --frames 36
+```
+
