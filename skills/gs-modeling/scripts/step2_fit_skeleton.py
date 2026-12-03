@@ -674,7 +674,8 @@ def main():
 
     # Fit each eye to its own robust local quadratic face surface so eyeball/eyelid/lashes sit flush
     face_cx = 0.5 * (eye_L["surface_center"][0] + eye_R["surface_center"][0])
-    recess_frac = float(prop.get("eyeball_recess_frac", 0.06))
+    recess_frac = float(prop.get("eyeball_recess_frac", 0.14))
+    min_cheek_recess_m = float(prop.get("min_eye_cheek_recess_m", 0.0022))
 
     for name, eye in (("eye_L", eye_L), ("eye_R", eye_R)):
         surface = eye["surface_center"]
@@ -694,6 +695,26 @@ def main():
         # Keep eyeball center X & Z strictly locked to surface_center[0, 2] so the front iris pole
         # sits dead-center on the eye opening (never shifted inward/upward by steep cheek normals!).
         ctr = np.array([float(surface[0]), float(fitted_y + r_eye + recess), float(surface[2])], dtype=np.float64)
+
+        # Zero-protrusion cheek-ring clamp: guarantee eyeball front pole sits >= min_cheek_recess_m
+        # behind the surrounding cheek ring (prevents floating/bulging eyes at +/-40..70 deg oblique views!).
+        dx_c = np.abs(xyz[:, 0] - ctr[0])
+        dz_c = np.abs(xyz[:, 2] - ctr[2])
+        m_cheek_ring = (
+            (dx_c > radii[0] * 0.95)
+            & (dx_c < radii[0] * 1.90)
+            & (dz_c < radii[2] * 1.60)
+            & (np.abs(xyz[:, 1] - fitted_y) < 0.030)
+        )
+        if m_cheek_ring.sum() >= 10:
+            cheek_ring_y = float(np.percentile(xyz[m_cheek_ring, 1], 35.0))
+            eye_front_y = float(ctr[1] - r_eye)
+            if eye_front_y < cheek_ring_y + min_cheek_recess_m:
+                push_y = (cheek_ring_y + min_cheek_recess_m) - eye_front_y
+                ctr[1] += push_y
+                surface[1] += push_y
+                print(f"[EyeSeating] {name}: clamped +{push_y * 1000.0:.1f}mm into socket (cheek_ring_y={cheek_ring_y:.4f})")
+
         eye["eyeball_center"] = [float(ctr[0]), float(ctr[1]), float(ctr[2])]
         eye["cheek_yaw_deg"] = fit["cheek_yaw_deg"]
         eye["cheek_pitch_deg"] = fit["cheek_pitch_deg"]
