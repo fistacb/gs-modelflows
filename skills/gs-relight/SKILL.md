@@ -5,7 +5,8 @@ description: >-
   Estimates smooth outward surface normals, 3D voxel self-shadowing, and exterior-only rim
   visibility, supporting both `--style anime` (cel-soft clean shadows, hue-preserved tinting)
   and `--style realistic` (PBR-inspired fantasy shading + optional auto-emissive gem glow),
-  while keeping geometry (xyz, scale, rot, opacity) 100% unchanged.
+  while keeping geometry (xyz, scale, rot, opacity) 100% unchanged. Optional
+  view-dependent visor reflections for rendered Spark footage.
 ---
 
 # `gs-relight` — 3DGS リライティング＆環境調和スキル
@@ -64,3 +65,8 @@ python scripts/relight_ply.py \
 - **プリセット**: `sunset` / `moonlight` / `torch` / `forest` / `night_ambient`
 - **主な追加引数**: `--face-protect <0.0-1.0>`（既定 `1.0`）/ `--ambient-scale <float>`（既定 `1.0`）/ Python API の `world_point_lights=[{"pos": [...], "color": [...], "strength": ..., "radius": ...}]`
 - **`gs-stage` との連携**: ステージのテーマ（夕焼け・洞窟・森林・夜景）に合わせたプリセット＆スタイルをキャラへ当ててから配置すると、シーンとの一体感が大きく向上する。
+
+
+## 動画のバイザー反射（任意）
+
+映り込みの依頼があるときは [バイザー反射の手順](references/visor-reflections.md) を参照する。描画済みの映像と Spark のカメラ・頭部トランスフォームを使う別パス。
