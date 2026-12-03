@@ -149,7 +149,7 @@ def detect_mouth_landmarks(
     )
     if int(m_surf.sum()) >= 20:
         ps = xyz[m_surf]
-        y_cut = float(np.percentile(ps[:, 1], 18))
+        y_cut = float(np.percentile(ps[:, 1], 38))
         pf = ps[ps[:, 1] <= y_cut]
         if len(pf) < 10:
             pf = ps
@@ -157,7 +157,7 @@ def detect_mouth_landmarks(
         dz = pf[:, 2] - mz
         A = np.column_stack([np.ones_like(dx), dx * dx, dz])
         coef, *_ = np.linalg.lstsq(A, pf[:, 1], rcond=None)
-        y0 = float(coef[0]) - 0.0012
+        y0 = float(coef[0]) - 0.0002
         ky = float(np.clip(coef[1], 10.0, 120.0))
         kz = float(np.clip(coef[2], -0.45, 0.45))
     else:
@@ -345,7 +345,7 @@ def build_procedural_mouth(
     taper = 0.12 + 0.88 * (np.maximum(0.0, np.sin(math.pi * t_u)) ** 1.10)
 
     dx_ul = ul * rx
-    y_ul = surf_y(dx_ul, dz_u_l) - 0.00040
+    y_ul = surf_y(dx_ul, dz_u_l) - 0.00012
     ul_xyz = np.column_stack([mx + dx_ul, y_ul, mz + dz_u_l]).astype(np.float32)
     # Clearly readable dainty anime lip line even at 640px video resolution (thinner when open on rounded vowels)
     base_thick = max(0.048 * s_unit, 0.00050)

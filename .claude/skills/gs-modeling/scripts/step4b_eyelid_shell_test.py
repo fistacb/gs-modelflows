@@ -303,7 +303,10 @@ def build_eyelid_shell(
             continue
         # Clip endpoints that would protrude into empty air past the curved cheek silhouette
         dx_k, dz_k, u_k = dx_l[sup_l], dz_l[sup_l], u_l[sup_l]
-        y_l = y_surf_l[sup_l] - lash_proud
+        u_norm = np.abs(u_k) / max(u_max, 1e-5)
+        # Taper lash_proud toward 0 at outer/inner corners so lashes hug the cheek cleanly at +/-85 deg!
+        proud_taper = 1.0 - 0.85 * smoothstep(0.45, 0.95, u_norm)
+        y_l = y_surf_l[sup_l] - lash_proud * proud_taper
 
         dy_dx_l = coef[1] + 2.0 * coef[3] * dx_k + coef[4] * dz_k
         dy_dz_l = coef[2] + coef[4] * dx_k + 2.0 * coef[5] * dz_k
@@ -311,7 +314,6 @@ def build_eyelid_shell(
         nrm_l /= np.maximum(np.linalg.norm(nrm_l, axis=1, keepdims=True), 1e-8)
         rot_l = normal_to_quat_wxyz(nrm_l)
 
-        u_norm = np.abs(u_k) / max(u_max, 1e-5)
         taper_l = 1.0 - smoothstep(0.50, 0.98, u_norm)
         r_lash_thick = (r_thick_base * (0.55 + 0.65 * taper_l) * thick_mul).astype(np.float32)
         r_lash_along = np.full(len(dx_k), max(rx * 0.044, 0.00055), dtype=np.float32)
