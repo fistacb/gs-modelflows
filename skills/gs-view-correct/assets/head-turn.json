@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "keys": [
+    {"yaw_deg": -90, "rot_deg": {}},
+    {"yaw_deg": -45, "rot_deg": {"head": [0, 0, -10]}},
+    {"yaw_deg": 0, "rot_deg": {}},
+    {"yaw_deg": 45, "rot_deg": {"head": [0, 0, 10]}},
+    {"yaw_deg": 90, "rot_deg": {}},
+    {"yaw_deg": 180, "rot_deg": {}}
+  ]
+}

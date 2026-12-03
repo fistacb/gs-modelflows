@@ -4,7 +4,7 @@ English | [日本語](README.ja.md)
 
 Modular local **3D Gaussian Splatting (3DGS)** asset pipelines and **multi-agent skills** (compatible with **Antigravity**, **Claude Code**, and **OpenAI Codex**).
 
-Start from a single 2D reference image, build a clean rigged 3DGS character, and branch into **9 modular skills**:
+Start from a single 2D reference image, build a clean rigged 3DGS character, and branch into **10 modular skills**:
 1. **3DGS Modeling & Rigging (`gs-modeling`)** — Single-image 3DGS generation (ComfyUI / TripoSplat), normalization, multi-seed comparison, body cleanup, mandatory dynamic doll eyes/eyelids and procedural lip-sync mouth, Bilateral color-aware 22-bone Harmonic DQS rigging, static prop packs (`v1_prop/`), and fast headless `vork` / Spark GPU rendering.
 2. **2D / HD-2D Game Sprites & Artistic Themes (`gs-to-sprite`)** — Multi-angle transparent sprite sheets (`.png`), animated `.gif`, and pixel-aligned Depth/Normal maps via 1-pass `vork` Vulkan rendering (or dual-background matting), plus **8 built-in depth-aware artistic styles** (`--style paper_theater`, `papercut`, `sumie`, `shadow_puppet`, `stained_glass`, `watercolor`, `cyber_neon`, `paper_relief`) for instant Paper Theater / Shadow Box / Sumi-e game art direction.
 3. **Watertight Mesh, 3D-Printable STL & Game-Ready 10k Rigged Low-Poly GLB (`gs-to-mesh`)** — Two specialized branches from the same 3DGS asset: **(a) 3D Printing**: high-resolution multi-view `vork` 16-bit depth TSDF Fusion (with ray-punchthrough protection & sub-nozzle closing) or Gaussian density extraction, Exact Boolean rocky miniature plinth attachment (`attach_miniature_base.py`), and 3-gate FDM printability QA (`check_print_mesh_qa.py`); **(b) 3D Games**: automated ~10,000-tri rigged low-poly `.glb` conversion (`build_game_lowpoly_glb.py`) with 2-pass hole-free 1024px Albedo + Normal baking and **mesh-surface Dijkstra geodesic skinning** (skirt/cape-safe 21–22 bone Armature for Unity, Godot, Unreal, and Three.js).
@@ -14,6 +14,7 @@ Start from a single 2D reference image, build a clean rigged 3DGS character, and
 7. **3DGS Spatial VFX (`gs-vfx`)** — Loopable pure-Python 3DGS particle `.ply` sequences (`fireflies`, `embers`, `leaves`, `snow`, `rain`, `mist`) that composite in `vork` with true 3D depth occlusion + optical bloom.
 8. **Depth-Bokeh Thumbnails & Character Cards (`gs-poster`)** — Automatic 16:9 video thumbnails and 3:4 collector character cards using `vork` 16-bit depth-aware bokeh and genre-matched OFL typography (`Cinzel` + `Shippori Mincho`).
 9. **Spatial Ambient & Footstep Audio (`gs-audio`)** — Pure-Python procedural + CC0 sample-hybrid 48 kHz stereo WAV generator (`wind`, `campfire`, `rain`, `river`, `cave_drone`, multi-surface walk trajectories with stereo panning & reverb).
+10. **Camera-angle Pose Corrections (`gs-view-correct`)** — Add small, camera-yaw-dependent local joint offsets to the built-in `v1/` walk sprite export without changing the source rig or motion. See the [setup and example](skills/gs-view-correct/SKILL.md).
 
 ---
 
