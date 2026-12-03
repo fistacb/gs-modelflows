@@ -326,11 +326,10 @@ def extract_depth_and_normal_from_vork_depth(
     )
 
 
-def generate_walk_ply_frames_from_v1(char_v1: Path, num_frames: int, out_dir: Path) -> list[Path]:
-    """Generate Z-up walking cycle PLY frames directly from a gs-modeling v1/ package using harmonic_dqs."""
-    from ply_io import read_ply, write_ply
+def _prepare_walk_rig(char_v1: Path):
+    from ply_io import read_ply
     from splat_ops import xyz_of
-    from harmonic_dqs import build_fk_hierarchy, compute_fk_transforms, compute_harmonic_skin_weights, deform_dqs, euler_xyz
+    from harmonic_dqs import build_fk_hierarchy, compute_harmonic_skin_weights
 
     src_ply = char_v1 / "master.ply"
     if not src_ply.exists():
@@ -342,8 +341,22 @@ def generate_walk_ply_frames_from_v1(char_v1: Path, num_frames: int, out_dir: Pa
 
     xyz0 = xyz_of(data).astype(np.float64)
     rot0 = np.stack([data["rot_0"], data["rot_1"], data["rot_2"], data["rot_3"]], axis=1).astype(np.float64)
-    skin_bones, weights = compute_harmonic_skin_weights(xyz0, bones, np.ones(len(xyz0), dtype=bool))
+    mask = np.ones(len(xyz0), dtype=bool)
+    skin_bones, weights = compute_harmonic_skin_weights(xyz0, bones, mask)
+    return data, bones, order, xyz0, rot0, skin_bones, weights, mask
 
+
+def generate_walk_ply_frames_from_v1(
+    char_v1: Path, num_frames: int, out_dir: Path, *, offsets_deg=None, prepared=None
+) -> list[Path]:
+    """Generate Z-up walk-cycle PLYs, optionally with camera-specific joint offsets."""
+    from ply_io import write_ply
+    from harmonic_dqs import compute_fk_transforms, deform_dqs, euler_xyz
+
+    data, bones, order, xyz0, rot0, skin_bones, weights, mask = (
+        prepared if prepared is not None else _prepare_walk_rig(char_v1)
+    )
+    corrections = {name: euler_xyz(*xyz) for name, xyz in (offsets_deg or {}).items() if any(xyz)}
     out_dir.mkdir(parents=True, exist_ok=True)
     paths: list[Path] = []
     for fi in range(num_frames):
@@ -377,8 +390,10 @@ def generate_walk_ply_frames_from_v1(char_v1: Path, num_frames: int, out_dir: Pa
             "shin_R": euler_xyz(r_knee, 0.0, 0.0),
             "foot_R": euler_xyz(-0.3 * r_knee, 0.0, 0.0),
         }
+        for name, delta in corrections.items():
+            rots[name] = rots[name] @ delta if name in rots else delta
         fk = compute_fk_transforms(bones, order, rots, root_shift=np.array([0.0, 0.0, bounce], dtype=np.float32))
-        xyz_p, rot_p = deform_dqs(xyz0, rot0, skin_bones, weights, fk, np.ones(len(xyz0), dtype=bool))
+        xyz_p, rot_p = deform_dqs(xyz0, rot0, skin_bones, weights, fk, mask)
         fd = data.copy()
         fd["x"], fd["y"], fd["z"] = xyz_p[:, 0].astype(np.float32), xyz_p[:, 1].astype(np.float32), xyz_p[:, 2].astype(np.float32)
         fd["rot_0"], fd["rot_1"], fd["rot_2"], fd["rot_3"] = (
@@ -758,6 +773,8 @@ def main() -> None:
     parser.add_argument("--style", choices=list(AVAILABLE_STYLES), default="hd2d", help="Artistic theme style (default: hd2d pixel; or papercut, paper_theater, paper_relief, shadow_puppet, sumie, stained_glass, watercolor, cyber_neon).")
     parser.add_argument("--colors", type=int, default=0, help="Unified palette size (0 = auto from --size for hd2d, full RGBA for artistic themes).")
     parser.add_argument("--directions", type=str, default="front:0,diag:40,side:90,back:180", help="Comma-separated name:yaw_deg list.")
+    parser.add_argument("--view-correct-profile", type=Path,
+                        help="Yaw-keyed local joint corrections for --char-v1 with vork.")
     parser.add_argument("--frame-prefix", type=str, default="loco-", help="Filter anim.json frames by PNG filename prefix.")
     parser.add_argument("--num-frames", type=int, default=12, help="Number of animation frames to sample.")
     parser.add_argument("--reverse-frames", action="store_true", help="Reverse frame playback order.")
@@ -772,6 +789,23 @@ def main() -> None:
     parser.add_argument("--export-maps", action="store_true", help="Also export pixel-aligned depth & view-space normal sprite sheets + 2D relighting demo GIF.")
     parser.add_argument("--job-name", type=str, default="sprite_job", help="Temporary folder stem inside spark_demo.")
     args = parser.parse_args()
+    view_keys = None
+    if args.view_correct_profile:
+        if not args.char_v1 or args.backend == "spark":
+            parser.error("--view-correct-profile requires --char-v1 with vork")
+        correct_scripts = Path(__file__).resolve().parents[2] / "gs-view-correct" / "scripts"
+        sys.path.insert(0, str(correct_scripts))
+        from view_correct import load_profile as load_view_profile, resolve as resolve_view
+        try:
+            view_keys = load_view_profile(args.view_correct_profile)
+            rig = json.loads((args.char_v1 / "rig_skeleton.json").read_text(encoding="utf-8"))
+            unknown = sorted({bone for _, offsets in view_keys for bone in offsets} - rig["bones"].keys())
+            if unknown:
+                parser.error("Unknown bones in view profile: " + ", ".join(unknown))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            parser.error(f"View profile or rig: {exc}")
+        if resolve_vork_exe() is None or render_batch_vork is None:
+            parser.error("--view-correct-profile requires a working vork executable")
 
     t0 = time.perf_counter()
     spark_dir = args.spark_dir.resolve()
@@ -812,7 +846,11 @@ def main() -> None:
 
     if use_vork and not args.anim_json:
         vork_work = out_dir / f"_vork_{args.job_name}"
-        if args.char_v1:
+        if view_keys is not None:
+            char_v1 = args.char_v1.resolve()
+            prepared = _prepare_walk_rig(char_v1)
+            n_frames = args.num_frames
+        elif args.char_v1:
             ply_frames = generate_walk_ply_frames_from_v1(args.char_v1.resolve(), args.num_frames, vork_work / "walk_plys")
             n_frames = len(ply_frames)
         else:
@@ -823,7 +861,17 @@ def main() -> None:
         vork_target = [target[0], -target[1], -target[2]]
         vork_shots = []
         shot_keys: list[tuple[str, int]] = []
-        for dname, yaw in directions:
+        view_cache = {}
+        for index, (dname, yaw) in enumerate(directions):
+            if view_keys is not None:
+                offsets = {name: xyz for name, xyz in resolve_view(view_keys, yaw).items() if any(xyz)}
+                signature = tuple(sorted(offsets.items()))
+                if signature not in view_cache:
+                    view_cache[signature] = generate_walk_ply_frames_from_v1(
+                        char_v1, n_frames, vork_work / "walk_plys" / f"view_{index:02d}",
+                        offsets_deg=offsets, prepared=prepared,
+                    )
+                ply_frames = view_cache[signature]
             for fi, ply_p in enumerate(ply_frames):
                 vork_shots.append({
                     "plys": [ply_p],

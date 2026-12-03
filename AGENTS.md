@@ -1,6 +1,6 @@
 # gs-modelflows Agent Instructions
 
-This repository provides three modular **3D Gaussian Splatting (3DGS)** production skills and shared CLI tools that work across **Antigravity**, **Claude Code**, and **OpenAI Codex**.
+This repository provides modular **3D Gaussian Splatting (3DGS)** production skills and shared CLI tools that work across **Antigravity**, **Claude Code**, and **OpenAI Codex**.
 
 ## Available Skills (`skills/`)
 
@@ -10,6 +10,9 @@ This repository provides three modular **3D Gaussian Splatting (3DGS)** producti
    - Converts rigged or static 3DGS models into game-ready 2D / HD-2D sprite sheets (`.png`), transparent animated GIFs, and optional diorama previews using Spark GPU dual-background difference matting, telephoto/orthographic-like cameras, tinted 1px pixel outlines, and unified palettes.
 3. **`gs-to-mesh`** (`skills/gs-to-mesh/SKILL.md`)
    - Converts 3DGS `.ply` models into watertight meshes and 3D-printable unified `.stl` / `.glb` files via 3D Gaussian density evaluation, morphological volume filling, marching cubes, Blender voxel remesh union, optional miniature circular base, and 6-view clay QA comparison.
+
+4. **`gs-view-correct`** (`skills/gs-view-correct/SKILL.md`)
+   - Applies camera-yaw keyed local joint corrections to the `v1/` walk sprite exporter with `--view-correct-profile`.
 
 ## Repository Layout
 
