@@ -19,6 +19,7 @@ def measure_and_fix_v1_eyes(
     v1_dir: Path,
     *,
     target_recess_mm: float = 2.2,
+    lens_depth_ratio: float = 0.40,
     dry_run: bool = False,
 ) -> dict:
     ply_path = v1_dir / "master.ply"
@@ -46,7 +47,7 @@ def measure_and_fix_v1_eyes(
         rx, _, rz = meta.get("exclusion_radius", [r * 0.95, r * 1.2, r * 0.85])
 
         dist = np.linalg.norm(xyz - ctr[None, :], axis=1)
-        m_ball = (np.abs(dist - r) < 0.0016) & (np.abs(op - 7.5) < 0.5)
+        m_ball = (np.abs(dist - r) < 0.0018) & (np.abs(op - 7.5) < 0.5)
         if m_ball.sum() < 50:
             continue
 
@@ -90,33 +91,49 @@ def measure_and_fix_v1_eyes(
     if not shifts:
         return {"changed": False, "report": report}
 
-    # Symmetrize L/R shift when both eyes need seating so gaze stays 100% aligned
     max_shift = max(shifts.values())
-    if max_shift < 0.0008:  # < 0.8 mm -> already flush!
-        return {"changed": False, "report": report}
+    sym_shift = 0.0
+    if max_shift >= 0.0008:
+        sym_shift = float(np.mean(list(shifts.values()))) if len(shifts) == 2 else max_shift
+        sym_shift = max(sym_shift, max_shift * 0.92)
 
-    sym_shift = float(np.mean(list(shifts.values()))) if len(shifts) == 2 else max_shift
-    # Ensure neither eye remains protruding after symmetric shift
-    sym_shift = max(sym_shift, max_shift * 0.92)
+    do_flatten = (0.15 <= lens_depth_ratio < 0.95)
+    if sym_shift < 0.0008 and not do_flatten:
+        return {"changed": False, "report": report}
 
     if not dry_run:
         d_new = d.copy()
         for k in shifts:
-            d_new["y"][masks_ball[k]] += sym_shift
-            # Pull proud eyelid/lash splats back 80% of the eyeball shift so lashes hug the eye cleanly
-            if masks_lid[k].sum() > 0:
-                d_new["y"][masks_lid[k]] += sym_shift * 0.82
-            # Update skeleton bone head, tail, and meta eyeball_center
             b = bmap[k]
-            if "head" in b:
-                b["head"][1] = float(b["head"][1]) + sym_shift
-            if "tail" in b:
-                b["tail"][1] = float(b["tail"][1]) + sym_shift
-            b["meta"]["eyeball_center"][1] = float(b["meta"]["eyeball_center"][1]) + sym_shift
-            if "surface_center" in b["meta"]:
-                b["meta"]["surface_center"][1] = float(b["meta"]["surface_center"][1]) + sym_shift
-            report[k]["applied_shift_mm"] = round(sym_shift * 1000.0, 2)
-            report[k]["protrusion_after_mm"] = round(report[k]["protrusion_before_mm"] - sym_shift * 1000.0, 2)
+            meta = b["meta"]
+            ctr = np.array(meta["eyeball_center"], dtype=np.float32)
+
+            if do_flatten:
+                # Flatten spherical marble dome into a sleek anime lens + follow cheek_yaw_deg
+                y_vals = d_new["y"][masks_ball[k]].copy()
+                y_rim = float(np.percentile(y_vals, 85.0))
+                bulge_before = (y_rim - float(y_vals.min())) * 1000.0
+                if bulge_before > 8.5:  # only flatten if still a thick sphere (>8.5mm dome)
+                    y_flat = y_rim + (y_vals - y_rim) * float(lens_depth_ratio)
+                    cyaw = float(meta.get("cheek_yaw_deg", 10.0 if k == "eye_L" else -10.0))
+                    dx_b = d_new["x"][masks_ball[k]] - ctr[0]
+                    y_flat = y_flat + dx_b * float(np.tan(np.radians(cyaw * 0.65)))
+                    d_new["y"][masks_ball[k]] = y_flat
+                    report[k]["dome_bulge_mm"] = f"{bulge_before:.1f} -> {(y_rim - float(y_flat.min())) * 1000.0:.1f}"
+
+            if sym_shift >= 0.0008:
+                d_new["y"][masks_ball[k]] += sym_shift
+                if masks_lid[k].sum() > 0:
+                    d_new["y"][masks_lid[k]] += sym_shift * 0.82
+                if "head" in b:
+                    b["head"][1] = float(b["head"][1]) + sym_shift
+                if "tail" in b:
+                    b["tail"][1] = float(b["tail"][1]) + sym_shift
+                meta["eyeball_center"][1] = float(meta["eyeball_center"][1]) + sym_shift
+                if "surface_center" in meta:
+                    meta["surface_center"][1] = float(meta["surface_center"][1]) + sym_shift
+                report[k]["applied_shift_mm"] = round(sym_shift * 1000.0, 2)
+                report[k]["protrusion_after_mm"] = round(report[k]["protrusion_before_mm"] - sym_shift * 1000.0, 2)
 
         write_ply(ply_path, d_new)
         skel_path.write_text(json.dumps(skel, indent=2), encoding="utf-8")

@@ -99,6 +99,7 @@ def build_eyeball_ply(
     cheek_yaw_deg: float = 0.0,
     cheek_pitch_deg: float = 0.0,
     iris_rx_rz_deg: tuple[float, float] = (40.0, 48.0),
+    depth_ratio: float = 0.42,
 ) -> np.ndarray:
     n_full = fibonacci_sphere(n_back)
     n_b = n_full[n_full[:, 1] > -float(np.cos(np.radians(74.0)))]
@@ -107,6 +108,14 @@ def build_eyeball_ply(
     normals = np.concatenate([n_b, n_f], axis=0)
     n_total = len(normals)
     xyz = normals * float(radius)
+
+    # Flatten front-to-back Y dome into a sleek anime contact-lens profile (depth_ratio ~ 0.42)
+    # and gently follow cheek_yaw_deg so eyes NEVER mound/bulge like a fat marble at +/-45..70 deg!
+    if 0.15 <= depth_ratio < 0.99:
+        y_rim = -float(radius) * 0.18
+        xyz[:, 1] = y_rim + (xyz[:, 1] - y_rim) * float(depth_ratio)
+    if abs(cheek_yaw_deg) > 0.1:
+        xyz[:, 1] += xyz[:, 0] * float(np.tan(np.radians(cheek_yaw_deg * 0.65)))
 
     r_disc_b = float(np.sqrt((4.0 * np.pi * (radius ** 2) / n_back) / np.pi) * 1.20)
     cap_area = 2.0 * np.pi * (radius ** 2) * (1.0 - np.cos(np.radians(76.0)))
