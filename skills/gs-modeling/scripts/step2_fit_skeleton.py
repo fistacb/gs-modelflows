@@ -519,6 +519,72 @@ def extract_eye_style_from_2d(
     return style
 
 
+def save_skeleton_audit_image(
+    xyz: np.ndarray,
+    rgb: np.ndarray,
+    opacity_logit: np.ndarray,
+    bones: dict,
+    out_path: Path,
+) -> None:
+    """Save a Front + Right-Side orthographic bone-overlay diagnostic image (if PIL is available)."""
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return
+
+    op = 1.0 / (1.0 + np.exp(-np.clip(opacity_logit.astype(np.float32), -20.0, 20.0)))
+    m = op > 0.35
+    if int(m.sum()) < 50:
+        m = op > 0.10
+    if int(m.sum()) < 10:
+        return
+
+    x, y, z = xyz[m, 0], xyz[m, 1], xyz[m, 2]
+    rgb_u8 = np.clip(rgb[m] * 255.0, 0.0, 255.0).astype(np.uint8)
+    W, H = 512, 640
+    u_span = 0.95
+
+    def render_ortho(u_arr: np.ndarray, v_arr: np.ndarray, depth_arr: np.ndarray) -> Image.Image:
+        img = np.full((H, W, 3), 26, dtype=np.uint8)
+        px = np.round((u_arr / u_span + 0.5) * W).astype(np.int32)
+        py = np.round((1.0 - (v_arr + 0.04) / 1.12) * H).astype(np.int32)
+        ok = (px >= 0) & (px < W) & (py >= 0) & (py < H)
+        order = np.argsort(depth_arr[ok])[::-1]
+        img[py[ok][order], px[ok][order]] = rgb_u8[ok][order]
+        return Image.fromarray(img, mode="RGB")
+
+    def draw_skel(im: Image.Image, is_side: bool) -> Image.Image:
+        dr = ImageDraw.Draw(im)
+
+        def proj(p):
+            u = float(p[1]) if is_side else float(p[0])
+            v = float(p[2])
+            return (
+                int(round((u / u_span + 0.5) * W)),
+                int(round((1.0 - (v + 0.04) / 1.12) * H)),
+            )
+
+        for bn, b in bones.items():
+            p0, p1 = proj(b["head"]), proj(b["tail"])
+            col = (255, 220, 60) if "eye" in bn else (120, 255, 140)
+            dr.line([p0, p1], fill=col, width=3)
+            r = 4
+            dr.ellipse([p0[0] - r, p0[1] - r, p0[0] + r, p0[1] + r], fill=(255, 60, 80), outline=(255, 255, 255))
+            if not is_side:
+                dr.text((p0[0] + 6, p0[1] - 6), bn, fill=(255, 255, 255))
+        dr.text((10, 10), "Right Side (+X)" if is_side else "Front (-Y)", fill=(235, 235, 245))
+        return im
+
+    front = draw_skel(render_ortho(x, z, y), is_side=False)
+    side = draw_skel(render_ortho(y, z, -x), is_side=True)
+    comp = Image.new("RGB", (W * 2 + 12, H), (16, 14, 20))
+    comp.paste(front, (0, 0))
+    comp.paste(side, (W + 12, 0))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    comp.save(out_path)
+    print(f"Saved skeleton audit -> {out_path}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=None)
@@ -708,6 +774,7 @@ def main():
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(json.dumps(skeleton, indent=2), encoding="utf-8")
     print(f"Saved skeleton -> {dst}")
+    save_skeleton_audit_image(xyz, rgb, d["opacity"], skeleton["bones"], dst.parent / "skeleton_audit_front_side.png")
 
 
 if __name__ == "__main__":

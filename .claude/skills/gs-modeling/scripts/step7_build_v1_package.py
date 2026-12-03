@@ -199,6 +199,123 @@ def extract_arm_component(
     return arm_idx, shoulder, elbow, wrist, hand
 
 
+def snap_leg_joint_y_center(
+    lpts: np.ndarray,
+    joint: np.ndarray,
+    half_dz: float = 0.020,
+    max_dx: float = 0.065,
+) -> np.ndarray:
+    """Snap a leg joint's Y coordinate to the front-back slice center 0.5*(p10_y + p90_y)."""
+    m = (np.abs(lpts[:, 2] - float(joint[2])) <= half_dz) & (np.abs(lpts[:, 0] - float(joint[0])) <= max_dx)
+    if int(m.sum()) < 15:
+        m = np.abs(lpts[:, 2] - float(joint[2])) <= half_dz
+    if int(m.sum()) >= 12:
+        ys = lpts[m, 1]
+        out = joint.astype(np.float32).copy()
+        out[1] = float(0.5 * (np.percentile(ys, 10) + np.percentile(ys, 90)))
+        return out
+    return joint.astype(np.float32)
+
+
+def clamp_shoulder_half_width(
+    xyz_op: np.ndarray,
+    face_cx: float,
+    z_neck: float,
+    sh_abs_x: float,
+) -> float:
+    """Clamp shoulder half-width against upper-torso core width to prevent outward drift from shoulder puffs/pauldrons."""
+    core_m = (
+        (xyz_op[:, 2] >= z_neck - 0.17)
+        & (xyz_op[:, 2] <= z_neck - 0.08)
+        & (np.abs(xyz_op[:, 0] - face_cx) <= 0.14)
+    )
+    if int(core_m.sum()) < 40:
+        return float(sh_abs_x)
+    core = xyz_op[core_m]
+    y_front = float(np.percentile(core[:, 1], 10))
+    front_core = core[core[:, 1] <= y_front + 0.14]
+    if len(front_core) >= 25:
+        core = front_core
+    torso_hw = float(np.percentile(np.abs(core[:, 0] - face_cx), 85))
+    max_sh_dx = max(0.068, min(0.115, torso_hw * 1.08))
+    if sh_abs_x > max_sh_dx:
+        print(f"[ShoulderClamp] Clamped sh_abs_x {sh_abs_x:.4f} -> {max_sh_dx:.4f} (torso_hw={torso_hw:.4f})")
+        return float(max_sh_dx)
+    return float(sh_abs_x)
+
+
+def save_skeleton_audit_image(
+    xyz: np.ndarray,
+    rgb: np.ndarray,
+    opacity_prob: np.ndarray,
+    bones: dict,
+    out_path: Path,
+) -> None:
+    """Save a Front + Right-Side orthographic bone-overlay diagnostic image (if PIL is available)."""
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return
+
+    m = opacity_prob > 0.35
+    if int(m.sum()) < 50:
+        m = opacity_prob > 0.10
+    if int(m.sum()) < 10:
+        return
+
+    x, y, z = xyz[m, 0], xyz[m, 1], xyz[m, 2]
+    rgb_u8 = np.clip(rgb[m] * 255.0, 0.0, 255.0).astype(np.uint8)
+    W, H = 512, 640
+    u_span = 0.95
+
+    def render_ortho(u_arr: np.ndarray, v_arr: np.ndarray, depth_arr: np.ndarray) -> Image.Image:
+        img = np.full((H, W, 3), 26, dtype=np.uint8)
+        px = np.round((u_arr / u_span + 0.5) * W).astype(np.int32)
+        py = np.round((1.0 - (v_arr + 0.04) / 1.12) * H).astype(np.int32)
+        ok = (px >= 0) & (px < W) & (py >= 0) & (py < H)
+        order = np.argsort(depth_arr[ok])[::-1]  # back-to-front
+        img[py[ok][order], px[ok][order]] = rgb_u8[ok][order]
+        return Image.fromarray(img, mode="RGB")
+
+    def draw_skel(im: Image.Image, is_side: bool) -> Image.Image:
+        dr = ImageDraw.Draw(im)
+
+        def proj(p):
+            u = float(p[1]) if is_side else float(p[0])
+            v = float(p[2])
+            return (
+                int(round((u / u_span + 0.5) * W)),
+                int(round((1.0 - (v + 0.04) / 1.12) * H)),
+            )
+
+        for bn, b in bones.items():
+            if "eye" in bn:
+                continue
+            p0, p1 = proj(b["head"]), proj(b["tail"])
+            if "arm" in bn or "hand" in bn or "clavicle" in bn:
+                col = (255, 220, 60)
+            elif "thigh" in bn or "shin" in bn or "foot" in bn:
+                col = (80, 240, 255)
+            else:
+                col = (120, 255, 140)
+            dr.line([p0, p1], fill=col, width=3)
+            r = 4
+            dr.ellipse([p0[0] - r, p0[1] - r, p0[0] + r, p0[1] + r], fill=(255, 60, 80), outline=(255, 255, 255))
+            if (not is_side) and bn in ("upper_arm_L", "forearm_L", "hand_L", "thigh_L", "shin_L", "foot_L"):
+                dr.text((p0[0] + 6, p0[1] - 6), bn.replace("_L", ""), fill=(255, 255, 255))
+        dr.text((10, 10), "Right Side (+X)" if is_side else "Front (-Y)", fill=(235, 235, 245))
+        return im
+
+    front = draw_skel(render_ortho(x, z, y), is_side=False)
+    side = draw_skel(render_ortho(y, z, -x), is_side=True)
+    comp = Image.new("RGB", (W * 2 + 12, H), (16, 14, 20))
+    comp.paste(front, (0, 0))
+    comp.paste(side, (W + 12, 0))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    comp.save(out_path)
+    print(f"Saved skeleton audit -> {out_path}")
+
+
 def extract_leg_joints(xyz_no_arms: np.ndarray, torso_cx: float, z_crotch: float) -> dict:
     """Data-driven symmetric leg joint extraction (hip, knee, ankle, toe) from left/right leg cross-sections."""
     legs = {}
@@ -225,8 +342,8 @@ def extract_leg_joints(xyz_no_arms: np.ndarray, torso_cx: float, z_crotch: float
         z_knee = 0.50 * (z_hip + z_ankle)
 
         hip = slice_mid(lpts, z_hip, half_dz=0.018)
-        knee = slice_mid(lpts, z_knee, half_dz=0.018)
-        ankle = slice_mid(lpts, z_ankle, half_dz=0.014)
+        knee = snap_leg_joint_y_center(lpts, slice_mid(lpts, z_knee, half_dz=0.018), half_dz=0.020)
+        ankle = snap_leg_joint_y_center(lpts, slice_mid(lpts, z_ankle, half_dz=0.014), half_dz=0.018)
 
         # Foot bone: starts at ankle, points forward into mid-shoe volume (aligned with shoe centerline)
         shoe_m = lpts[:, 2] <= max(z_ankle * 0.85, 0.065)
@@ -390,6 +507,7 @@ def main():
     sh_y_sym = 0.5 * (float(sh_R_raw[1]) + float(sh_L_raw[1]))
     sh_z_sym = 0.5 * (float(sh_R_raw[2]) + float(sh_L_raw[2]))
     sh_abs_x = 0.5 * (abs(float(sh_R_raw[0]) - face_cx) + abs(float(sh_L_raw[0]) - face_cx))
+    sh_abs_x = clamp_shoulder_half_width(xyz_op, face_cx, z_neck, sh_abs_x)
     arm_R_idx, sh_R, el_R_raw, wr_R_raw, hd_R_raw = extract_arm_component(xyz, rgb, "R", prop, face_cx, torso_mid_y, z_neck, override_sh=np.array([face_cx - sh_abs_x, sh_y_sym, sh_z_sym], dtype=np.float32))
     arm_L_idx, sh_L, el_L_raw, wr_L_raw, hd_L_raw = extract_arm_component(xyz, rgb, "L", prop, face_cx, torso_mid_y, z_neck, override_sh=np.array([face_cx + sh_abs_x, sh_y_sym, sh_z_sym], dtype=np.float32))
 
@@ -467,6 +585,22 @@ def main():
     # 4. Data-driven local cross-section centering pass (preserves connectivity & L/R symmetry)
     refine_joints_to_cross_sections(bones, xyz_op, face_cx, n_iters=10)
 
+    # 4b. Re-center knee & ankle Y coordinates to 0.5*(p10_y + p90_y) of each leg slice so side-view bone axes stay centered
+    lpts_L = xyz_no_arms[(xyz_no_arms[:, 2] <= z_crotch + 0.025) & ((xyz_no_arms[:, 0] - face_cx) > 0.008)]
+    lpts_R = xyz_no_arms[(xyz_no_arms[:, 2] <= z_crotch + 0.025) & ((xyz_no_arms[:, 0] - face_cx) < -0.008)]
+    if len(lpts_L) >= 30 and len(lpts_R) >= 30:
+        kn_L = snap_leg_joint_y_center(lpts_L, np.asarray(bones["shin_L"]["head"], dtype=np.float32), half_dz=0.020)
+        kn_R = snap_leg_joint_y_center(lpts_R, np.asarray(bones["shin_R"]["head"], dtype=np.float32), half_dz=0.020)
+        kn_y = float(0.5 * (kn_L[1] + kn_R[1]))
+        an_L = snap_leg_joint_y_center(lpts_L, np.asarray(bones["shin_L"]["tail"], dtype=np.float32), half_dz=0.018)
+        an_R = snap_leg_joint_y_center(lpts_R, np.asarray(bones["shin_R"]["tail"], dtype=np.float32), half_dz=0.018)
+        an_y = float(0.5 * (an_L[1] + an_R[1]))
+        for s in ("L", "R"):
+            bones[f"thigh_{s}"]["tail"][1] = kn_y
+            bones[f"shin_{s}"]["head"][1] = kn_y
+            bones[f"shin_{s}"]["tail"][1] = an_y
+            bones[f"foot_{s}"]["head"][1] = an_y
+
     rig_skeleton = {
         "schema_version": "2.0",
         "convention": {
@@ -476,6 +610,7 @@ def main():
         "bones": bones,
     }
     (ver_dir / "rig_skeleton.json").write_text(json.dumps(rig_skeleton, indent=2), encoding="utf-8")
+    save_skeleton_audit_image(xyz, rgb, op, bones, ver_dir / "skeleton_audit_front_side.png")
 
     # 5. Procedural cages (rig_cages.obj) per anatomical group
     is_arm_R = np.zeros(len(xyz), dtype=bool); is_arm_R[arm_R_idx] = True

@@ -86,6 +86,43 @@ blender -b --python skills/gs-to-mesh/scripts/assemble_watertight_stl.py -- \
 
 ---
 
+## ゲーム用軽量ローポリ `.glb` 変換（`build_game_lowpoly_glb.py`）
+
+3DGS `.ply`（キャラクターまたは静的プロップ）から、リアルタイム 3D ゲーム（Unity / Godot / Unreal / Three.js 等）ですぐに使える **約 10k 三角形＋ベイク済み Albedo / Normal マップ＋（任意で）測地線スキニング付きリグ `.glb`** を 1 コマンドで自動生成する。
+
+### 処理パイプライン
+1. **高精細 TSDF 抽出**: `extract_vork_tsdf_mesh.py` で Z-up 高密度メッシュを抽出（既存の `--tsdf-obj` を渡せばスキップして高速化可能）。
+2. **頂点カラー転写**: 3DGS `.ply` から kNN 逆距離×不透明度加重で高密度メッシュへ色を転写（`highpoly_colored.ply`）。
+3. **Blender 自動処理**:
+   - **体積保持スムージング → デシメーション**: `CORRECTIVE_SMOOTH` + 軽量 `SMOOTH` で微小な粒ノイズを除去してから `--target-tris`（既定 `10000`）へ `DECIMATE` + `TRIANGULATE` し、シルエットに三角形を集中配分。
+   - **Smart UV 展開 & 2 パス穴なし Albedo / Normal ベイク**: Pass 1（自己頂点カラーベイクでレイキャスト黒穴をゼロ化）→ Pass 2（高密度→低密度レイキャスト投影）＋接空間 Normal マップを `--tex-res`（既定 `1024`）で書き出し、GLB へパック。
+   - **測地線スキニング（`--skeleton-json` 指定時のみ）**: `rig_skeleton.json` から Armature を構築し、低ポリメッシュのエッジグラフ上の Dijkstra 測地線距離で top-4 スキンウェイトを計算（腕とスカートのウェイト漏れゼロ）。`--skeleton-json` 省略時は静的プロップ用ローポリ `.glb`（`*_lowpoly_static.glb`）として出力。
+
+### 実行コマンド例
+
+```bash
+# リグ付きキャラクター（10k tris / 1024px テクスチャ / 測地線スキニング）
+python skills/gs-to-mesh/scripts/build_game_lowpoly_glb.py \
+  --ply work/my-char/05_rig/v1/master.ply \
+  --skeleton-json work/my-char/05_rig/v1/rig_skeleton.json \
+  --out-dir work/my-char/lowpoly_glb \
+  --target-tris 10000 \
+  --tex-res 1024
+
+# 静的プロップ（--skeleton-json 省略、既存 TSDF OBJ 再利用）
+python skills/gs-to-mesh/scripts/build_game_lowpoly_glb.py \
+  --ply work/my-prop/v1_prop/prop.ply \
+  --tsdf-obj work/my-prop/tsdf_high/prop_vork_tsdf_zup.obj \
+  --out-dir work/my-prop/lowpoly_glb \
+  --target-tris 8000 \
+  --tex-res 1024
+```
+
+- `--blender-bin`: 未指定時は Windows の Blender 5.2 / 5.1 / 既設バージョンおよび `PATH` を自動検出。
+- 出力物: `<name>_lowpoly_rigged.glb`（または `<name>_lowpoly_static.glb`）、`<name>_albedo_<res>.png`、`<name>_normal_<res>.png`、`lowpoly_stats.json`。
+
+---
+
 ## キャラクター固有設定と再利用処理の分離ルール
 
 - **再利用する処理（本スキル）**: 密度場評価、ボリューム充填、Marching Cubes、ボクセル結合、浮遊片除去、水密・底面 `Z=0`・外寸検証、6 方向クレイ撮影。
