@@ -83,6 +83,8 @@ def main():
     ap.add_argument("--from-step", type=int, default=1, help="Start step number (1..9, default 1)")
     ap.add_argument("--to-step", type=int, default=9, help="End step number (1..9, default 9)")
     ap.add_argument("--no-pitch", action="store_true", help="Pass --no-pitch to step1_normalize.py")
+    ap.add_argument("--source", choices=["triposplat", "idol"], default=None,
+                    help="Generator of the raw PLY for step1_normalize (default: config 'generator').")
     ap.add_argument("--skip-eye-polish", action="store_true", help="Skip step 9 (fix_eye_seating --polish-face --denoise-face)")
     ap.add_argument("--render-qa", action="store_true", help="Render single compact 5-angle body+face QA sheet at end")
     args = ap.parse_args()
@@ -101,6 +103,7 @@ def main():
     py = sys.executable
     raw_ply = Path(args.raw_ply).resolve() if args.raw_ply else Path(cfg.get("raw_ply", out_dir / "step0_raw.ply"))
     norm_ply = out_dir / "step1_normalized.ply"
+    source = args.source or cfg.get("generator", "idol")
     skel_json = out_dir / "step2_skeleton.json"
     carved_ply = out_dir / "step3_carved.ply"
     eye_l_ply = out_dir / "step4_eye_L_local.ply"
@@ -109,7 +112,7 @@ def main():
     polished_ply = out_dir / "step5_polished.ply"
 
     steps = [
-        (1, "step1_normalize", [py, str(SCRIPTS_DIR / "step1_normalize.py"), str(raw_ply), str(norm_ply)] + (["--no-pitch"] if args.no_pitch else [])),
+        (1, "step1_normalize", [py, str(SCRIPTS_DIR / "step1_normalize.py"), str(raw_ply), str(norm_ply), "--source", source] + (["--no-pitch"] if args.no_pitch else [])),
         (2, "step2_fit_skeleton", [py, str(SCRIPTS_DIR / "step2_fit_skeleton.py"), "--config", str(cfg_path)]),
         (3, "step3_carve_sockets", [py, str(SCRIPTS_DIR / "step3_carve_sockets.py"), str(norm_ply), str(skel_json), str(carved_ply)]),
         (4, "step4_generate_eyeballs", [py, str(SCRIPTS_DIR / "step4_generate_eyeballs.py"), "--config", str(cfg_path)]),

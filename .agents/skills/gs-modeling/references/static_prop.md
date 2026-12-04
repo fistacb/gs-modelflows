@@ -9,7 +9,7 @@
 Stage 4（動的目・口）および Stage 5（22 ボーンリグ・動画 QA）はスキップします。
 
 1. **Stage 1（入力の前処理）**: 背景透過（`step0_prep_image.py` / `step0_matte_comfy.py`）。正面または 3/4 の単体画像を用意。
-2. **Stage 2（TripoSplat 生成・シード比較）**: 2〜3 シード生成し `step1_normalize.py` で正規化して破綻の少ない 1 つを選定。
+2. **Stage 2（TripoSplat／Idol 生成・シード比較）**: 2〜3 シード生成し `step1_normalize.py` で正規化して破綻の少ない 1 つを選定（Idol は `--generator idol` で生成し `--source idol --no-pitch` で正規化。`build_static_prop.py` には正規化後の PLY を渡し、`--from-triposplat` は付けない）。
 3. **Stage 3（姿勢・浮遊ゴミ除去・全体確認）**: 傾き・底面接地を整え、`remove_detached.py` で浮遊ゴミ・エッジのヒゲを除去。
 4. **凍結パッケージ化（`build_static_prop.py`）**:
    - 底面中央ピボット（`Z = 0`、`X = Y = 0`）と実寸スケーリング（`--target-height-m`）を適用し、`v1_prop/` へ出力する。

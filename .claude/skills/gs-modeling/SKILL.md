@@ -2,7 +2,7 @@
 name: gs-modeling
 description: >-
   Modular local 3D Gaussian Splatting (3DGS) asset & rigging pipeline supporting both rigged
-  characters (`mode: humanoid`, 5 stages: input prep, ComfyUI / TripoSplat multi-seed generation,
+  characters (`mode: humanoid`, 5 stages: input prep, ComfyUI multi-seed generation with speridlabs Idol (default, custom node) or TripoSplat,
   procedural cleanup, mandatory dynamic eyes/eyelids & mouth, mandatory v1 rigged package + QA video)
   and static terrain/prop assets (`mode: static_prop`, Stages 1–3 + `build_static_prop.py` -> `v1_prop/`
   with real-world scale, bottom-center pivot, and `meta.json`). Handoff to gs-to-sprite / gs-to-mesh.
@@ -66,7 +66,7 @@ python skills/gs-modeling/scripts/run_character_pipeline.py \
 | 段階 | 目的 | 確定ファイル | ゲート | 詳細 |
 | :--- | :--- | :--- | :--- | :--- |
 | 1. 入力の前処理 | 背景透過・3D 化適性・原画の目印の計測 | `01_input/front_rgba.png`, `landmarks.json` | Gate 0 | [stage1_input.md](./references/stage1_input.md) |
-| 2. 生成 | 2〜4 シードを生成・正規化し、比べて 1 つ選ぶ | `02_gen/chosen.ply`, `choice.md` | 数値（点数・NaN・高さ） | [stage2_generate.md](./references/stage2_generate.md) |
+| 2. 生成 | 2〜4 シードを生成・正規化し、比べて 1 つ選ぶ（生成器は ComfyUI 内の Idol が既定、TripoSplat に切り替え可） | `02_gen/chosen.ply`, `choice.md` | 数値（点数・NaN・高さ） | [stage2_generate.md](./references/stage2_generate.md) |
 | 3. 全体の整理 | 姿勢 → 大きな面・輪郭 → 静止ディテール。最後にリグを付けやすい姿勢かを確認 | `03_body/body.ply` | Gate 1 | [stage3_body.md](./references/stage3_body.md) |
 | 4. 顔の調整（必須） | 顔ディテールの整理 → 動く目 → 動く口 | `04_face/head_base.ply`, `eyes/`, `mouth/` | Gate 2 | [stage4_face.md](./references/stage4_face.md) |
 | 5. リグ付け（必須） | ボーン・ウェイト・`v1/` パッケージ・首振り ±18°・短い確認動画 | `05_rig/v1/`, `check.mp4` | Gate 3・Gate 4 | [stage5_rig.md](./references/stage5_rig.md) |

@@ -32,9 +32,28 @@ def main():
         action="store_true",
         help="Disable sole/body-based pitch-lean correction (use for detached parts like head, hands, or props).",
     )
+    parser.add_argument(
+        "--source",
+        choices=["auto", "triposplat", "idol"],
+        default="auto",
+        help="Generator that wrote the raw PLY. auto (default): idol when <raw stem>_camera.json exists "
+             "(or --camera-json is given), else triposplat. triposplat (front=+X, up=-Y) or idol "
+             "(file y-up = object z-up turned by (x,y,z)->(x,-z,y); facing taken from *_camera.json).",
+    )
+    parser.add_argument(
+        "--camera-json",
+        type=Path,
+        default=None,
+        help="Idol predicted-camera JSON (default: <raw stem>_camera.json next to the raw PLY). "
+             "Without it, Idol output is only turned upright (facing not corrected).",
+    )
     args = parser.parse_args()
     src = args.input_raw_ply
     dst = args.output_normalized_ply
+    if args.source == "auto":
+        has_cam = args.camera_json is not None or src.with_name(src.stem + "_camera.json").exists()
+        args.source = "idol" if has_cam else "triposplat"
+        print(f"[source] auto -> {args.source}")
 
     data, _ = read_ply(src)
     n_orig = len(data)
@@ -56,13 +75,34 @@ def main():
     rot = np.where(rot_norm > 1e-8, rot / np.maximum(rot_norm, 1e-8), np.array([1, 0, 0, 0], dtype=np.float32))
     fdc = np.column_stack([data["f_dc_0"], data["f_dc_1"], data["f_dc_2"]]).astype(np.float32)
 
-    # 2. Axis alignment: TripoSplat (front=+X, up=-Y) -> Blender standard (front=-Y, up=+Z)
-    # R: [x_new, y_new, z_new] = [z_old, -x_old, -y_old], det(R) = +1
-    R = np.array([
-        [0.0,  0.0,  1.0],
-        [-1.0, 0.0,  0.0],
-        [0.0, -1.0,  0.0],
-    ], dtype=np.float64)
+    # 2. Axis alignment -> Blender standard (front=-Y, up=+Z)
+    camera_info = None
+    if args.source == "triposplat":
+        # TripoSplat (front=+X, up=-Y): [x_new, y_new, z_new] = [z_old, -x_old, -y_old], det(R) = +1
+        R = np.array([
+            [0.0,  0.0,  1.0],
+            [-1.0, 0.0,  0.0],
+            [0.0, -1.0,  0.0],
+        ], dtype=np.float64)
+    else:
+        # Idol save_ply turned its z-up object frame by (x, y, z) -> (x, -z, y). Undo it: obj = (x_f, z_f, -y_f).
+        R_f2o = np.array([
+            [1.0, 0.0,  0.0],
+            [0.0, 0.0,  1.0],
+            [0.0, -1.0, 0.0],
+        ], dtype=np.float64)
+        # Turn about Z so the predicted input camera (= the drawing's front) sits on -Y.
+        cam_path = args.camera_json or src.with_name(src.stem + "_camera.json")
+        yaw_turn = 0.0
+        if cam_path.exists():
+            camera_info = json.loads(cam_path.read_text(encoding="utf-8"))
+            yaw = float(camera_info["yaw"])  # atan2(dx, dy) of the camera direction in the object frame
+            phi = np.arctan2(np.cos(yaw), np.sin(yaw))  # angle of (dx, dy) from +X
+            yaw_turn = float(-np.pi / 2 - phi)
+        else:
+            print(f"[warn] Idol camera JSON not found: {cam_path}; facing not corrected", file=sys.stderr)
+        R_yaw = Rotation.from_euler("z", yaw_turn).as_matrix()
+        R = R_yaw @ R_f2o
     assert np.isclose(np.linalg.det(R), 1.0), "R must be a proper rotation"
     q_xyzw = Rotation.from_matrix(R).as_quat()
     q_R = np.array([q_xyzw[3], q_xyzw[0], q_xyzw[1], q_xyzw[2]], dtype=np.float32)
@@ -174,6 +214,8 @@ def main():
         "removed_extreme_scale": int((~keep_sc).sum()),
         "removed_knn_outliers": int((~keep_knn).sum()),
         "knn_dist_threshold": d_thresh,
+        "source_generator": args.source,
+        "idol_camera": camera_info,
         "rotation_matrix": R_total.tolist(),
         "rotation_quat_wxyz": q_R.tolist(),
         "pitch_correction_enabled": not args.no_pitch,

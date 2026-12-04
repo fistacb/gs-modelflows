@@ -3,6 +3,23 @@
   "version": "v1",
   "work_dir": "work/my_character",
   "input_design_sheet": "inputs/design_sheet.jpg",
+  "generator": "idol",
+  "idol": {
+    "note": "generator=idol (default) runs speridlabs Idol inside ComfyUI via the IdolImageToSplat node (resources/comfyui_nodes/ComfyUI-Idol; idol-sdk installed in ComfyUI's venv). Needs gated HF access to DINOv3 ViT-H+ and FLUX.2-dev + `hf auth login`. num_gaussians: multiple of 32 in [32768, 1048576]. runner=standalone runs scripts/idol_runner.py with `python` instead (no ComfyUI); hf_home is used only there (ComfyUI uses the node's idol_env.json).",
+    "runner": "comfyui",
+    "timeout_s": 1800,
+    "python": "",
+    "hf_home": "",
+    "weights": "speridlabs/idol",
+    "mode": "synthetic",
+    "num_gaussians": 262144,
+    "steps": 50,
+    "cfg_strength": 3.0,
+    "rescale_t": 3.0,
+    "dinov3_dtype": "bf16",
+    "device": "",
+    "optimize": true
+  },
   "comfyui": {
     "api_url": "http://127.0.0.1:8188",
     "num_gaussians": 65536,

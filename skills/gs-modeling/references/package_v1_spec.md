@@ -29,6 +29,7 @@
 | 両足の間に背景の板が生成される | 足元の影で外周と分断され `floodFill` が入らない | 外周 `floodFill` に加え、背景固有色の内部検出マスクを併用 |
 | ComfyUI が `custom_nodes` 不在で起動失敗 | `--base-directory` 配下に空ディレクトリが無い | 起動前に `custom_nodes`, `models`, `user`, `input`, `output`, `temp` を作成 |
 | 生成モデルが上下逆＋横向き＋約28°後傾 | TripoSplat の座標系（`Up=-Y, Front=+X`）と仰角バイアス | `step1_normalize.py` で直交回転＋足元〜頭部の YZ 重心傾きによるピッチ直立補正 |
+| Idol 出力の向きがばらばら | Idol は物体を正準座標で出し、入力の向きは予測カメラ（`*_camera.json` の yaw）にしか残らない | `step1_normalize.py --source idol` で yaw から正面を -Y に回す（camera.json を PLY と同じ場所に置く） |
 | Blender CLI で `--front-axis -Y` がエラー | 先頭ハイフンが `argparse` にオプション誤認される | `--front-axis=-Y` のように `=` 連結で渡す |
 | Node.js `JSON.parse` が先頭文字で失敗 | PowerShell 5.1 `Set-Content -Encoding UTF8` が BOM を付与 | `[System.IO.File]::WriteAllText(..., UTF8Encoding($false))` を使用 |
 | ドールアイが三白眼で怖く見える | 虹彩が小さい真円＆前面点密度不足 | 前面 `72°` 高密度キャップ（約4,500点/目）＋縦長楕円虹彩（`37°×45°`）＋`smoothstep`＋2点キャッチライト |

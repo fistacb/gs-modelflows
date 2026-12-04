@@ -1,0 +1,23 @@
+{
+  "99": {"class_type": "LoadImage", "inputs": {"image": "front_refined.png"}},
+  "95": {"class_type": "InvertMask", "inputs": {"mask": ["99", 1]}},
+  "200": {
+    "class_type": "IdolImageToSplat",
+    "inputs": {
+      "image": ["99", 0],
+      "alpha": ["95", 0],
+      "seeds": "46",
+      "num_gaussians": 262144,
+      "mode": "synthetic",
+      "steps": 50,
+      "cfg_strength": 3.0,
+      "rescale_t": 3.0,
+      "filename_prefix": "3d/step0_raw_262144_idol",
+      "weights": "speridlabs/idol",
+      "dinov3_dtype": "bf16",
+      "optimize": true,
+      "keep_loaded": false,
+      "device": ""
+    }
+  }
+}
