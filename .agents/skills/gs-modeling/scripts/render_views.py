@@ -18,7 +18,8 @@ Renderer: renderer/spark_demo (capture.mjs, capture.js, capture.html; found via 
 or a renderer/spark_demo folder above this script, which install_skills.py copies) copied into a
 temporary folder with the extended-covariance options turned on (covSplats, extSplats,
 sortRadial) so stretched splats are not shown as stripes. The three/spark vendor files
-come from --vendor or the SPARK_VENDOR environment variable.
+come from --vendor, then SPARK_VENDOR, then the vendor/ folder of that renderer
+(`npm install && npm run sync-vendor` in renderer/spark_demo creates it).
 """
 from __future__ import annotations
 
@@ -43,7 +44,7 @@ from config_loader import resolve_spark_dir  # noqa: E402
 from vork_render import render_batch_vork, resolve_vork_exe  # noqa: E402
 
 RENDERER = resolve_spark_dir()  # GS_SPARK_DIR, then renderer/spark_demo above this script
-DEFAULT_VENDOR = "C:/Users/chiro/Documents/Codex/2026-11-19/blender-three-js-spark-mp4-ply/vendor"
+VENDOR_MARKER = "spark.module.min.js"
 SETS = {"full": [0, 35, -35, 90, 180], "bust": [0, 35, -35, 60, 90]}
 FOV = 3.0
 
@@ -121,7 +122,28 @@ def to_y_up(data):
     return out
 
 
+def resolve_vendor_dir(vendor: str | Path | None = None, renderer: Path | None = None) -> Path:
+    """Spark vendor dir: --vendor, then SPARK_VENDOR, then <GS_SPARK_DIR or renderer/spark_demo>/vendor."""
+    renderer = RENDERER if renderer is None else renderer
+    env_vendor = os.environ.get("SPARK_VENDOR")
+    if vendor:
+        source, path = "--vendor", Path(vendor)
+    elif env_vendor:
+        source, path = "SPARK_VENDOR", Path(env_vendor)
+    else:
+        source, path = "renderer/spark_demo/vendor", renderer / "vendor"
+    if (path / VENDOR_MARKER).is_file():
+        return path
+    raise SystemExit(
+        f"Spark vendor file {VENDOR_MARKER} not found in {path} (from {source}). "
+        "Pass --vendor DIR, set SPARK_VENDOR, or run npm install && npm run sync-vendor "
+        "in renderer/spark_demo. For an installed skill, GS_SPARK_DIR can point to that renderer."
+    )
+
+
 def build_renderer(dst: Path, vendor: Path) -> None:
+    if not (RENDERER / "capture.mjs").exists():
+        raise SystemExit(f"Spark renderer not found at {RENDERER} (set GS_SPARK_DIR to renderer/spark_demo)")
     for name in ("capture.html", "capture.js", "capture.mjs", "package.json"):
         shutil.copy2(RENDERER / name, dst / name)
     shutil.copytree(vendor, dst / "vendor")
@@ -183,9 +205,7 @@ def render(ply: str, out: str, only: dict[str, list[int]], *, size: int = 720, r
                 shutil.copy2(r["color"], dst)
                 files.append(str(dst))
     else:
-        vendor_dir = Path(vendor or os.environ.get("SPARK_VENDOR") or DEFAULT_VENDOR)
-        if not (vendor_dir / "spark.module.min.js").exists():
-            raise SystemExit(f"Spark vendor files not found in {vendor_dir} (use --vendor or SPARK_VENDOR)")
+        vendor_dir = resolve_vendor_dir(vendor)
         camera = {"width": size, "height": size, "background": background, "pitch": 0, "fov": FOV,
                   "front": 0, "side": 90, "target": frame["full"]["target"],
                   "distance": frame["full"]["distance"], "shots": shots}

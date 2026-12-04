@@ -40,6 +40,8 @@ export GS_SPARK_DIR="/path/to/gs-modelflows/renderer/spark_demo"
 $env:GS_SPARK_DIR = "C:\path\to\gs-modelflows\renderer\spark_demo"
 ```
 
+`render_views.py` (Spark backend) finds the three/spark `vendor/` files via `--vendor`, then `SPARK_VENDOR`, then `$GS_SPARK_DIR/vendor` (or `renderer/spark_demo/vendor` next to the skill). Global installs don't copy `vendor/`, so keep `GS_SPARK_DIR` pointed at the synced repo renderer.
+
 ---
 
 ## 3. Blender CLI (Required for `gs-to-mesh` & `gs-modeling` rig previews)
