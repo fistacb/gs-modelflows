@@ -48,13 +48,38 @@ $env:GS_SPARK_DIR = "C:\path\to\gs-modelflows\renderer\spark_demo"
 
 ---
 
-## 4. ローカル ComfyUI + TripoSplat / Idol（`gs-modeling` Step 0：画像 → `.ply` のみで必須）
+## 4. ローカル ComfyUI で画像から 3DGS を生成する
 
 `gs-to-sprite` と `gs-to-mesh` は既存の `.ply` があれば ComfyUI **なし** で動作します。
 2D 画像から `step0_generate_ply.py` で新しく 3DGS `.ply` を生成する場合は、以下の手順で準備します：
 
-1. ComfyUI（`>= 0.41.0`）をインストールし、ポート `8188` で起動します（別ポートを使う場合は `GS_COMFYUI_URL` を合わせてください）。
-2. ComfyUI 公式の TripoSplat チュートリアル（[https://docs.comfy.org/tutorials/3d/triposplat](https://docs.comfy.org/tutorials/3d/triposplat)）を参考に、**TripoSplat** 用ノードおよび `skills/gs-modeling/resources/triposplat_api_workflow.template.json` が参照するモデル重みを `ComfyUI/models/` 配下の各フォルダへ配置します：
+ComfyUI（`>= 0.41.0`）をインストールし、ポート `8188` で起動します（別ポートを使う場合は `GS_COMFYUI_URL` を合わせてください）。
+
+**初回セットアップは既定の IDOL（4a）から。** IDOL だけを使うなら、TripoSplat のノードや重みは不要です。クローンやスキルのインストールだけでは、IDOL の SDK、ComfyUI ノード、モデルの重みは入りません。
+
+### 4a. IDOL（既定）
+
+`step0_generate_ply.py` の既定は **speridlabs Idol** です（`"generator": "idol"`。`"generator": "triposplat"` または `--generator triposplat` で切り替え）。Idol は同梱のカスタムノード `IdolImageToSplat` で同じ ComfyUI の中で動きます：
+
+1. ComfyUI の Python 環境に [idol-sdk](https://github.com/speridlabs/idol-sdk) を入れます（`<venv>/python -m pip install -e <idol-sdk>`）。diffusers・huggingface_hub の版が変わることがあるので、先に `pip freeze` を控えてください。
+2. `skills/gs-modeling/resources/comfyui_nodes/ComfyUI-Idol` を ComfyUI の `custom_nodes` にコピーします（`--base-directory` で起動しているときは `<base-directory>/custom_nodes`）。
+3. Hugging Face で `facebook/dinov3-vith16plus-pretrain-lvd1689m` と `black-forest-labs/FLUX.2-dev` の利用条件に同意し、`hf auth login` します。Idol の重み（`speridlabs/idol`）とこれらのモデルは初回実行時にダウンロードされ、それぞれのライセンスに従います。使う前に各モデルカードを確認してください。
+4. （任意）Hugging Face のキャッシュを別の場所に置くときは、コピーしたノードの `idol_env.json` に `{"hf_home": "<パス>"}` を書きます。
+5. ComfyUI を再起動し、`/object_info/IdolImageToSplat` が空でないことを確かめます。
+
+VRAM は最大約 7.2 GB。Triton がない環境（Windows など）では `torch.compile` を自動で切ります。`step1_normalize.py` は PLY と同じ場所の `<stem>_camera.json` で Idol 出力を判別します。詳細は [IDOL生成の詳細](../skills/gs-modeling/references/stage2_generate.md)。
+
+動作確認には、リポジトリのルートで [設定テンプレート](../skills/gs-modeling/resources/character_config.template.json) を `character_config.json` としてコピーし、背景透過済みの入力を `front_rgba.png` として用意します。次のコマンドは生成器を指定していないので、上書き設定がなければ IDOL を使います。
+
+```bash
+python skills/gs-modeling/scripts/step0_generate_ply.py --config character_config.json --image front_rgba.png --seed 46
+```
+
+### 4b. TripoSplat（必要な場合のみ）
+
+TripoSplat を使う場合は、設定の `"generator": "triposplat"`、または上の動作確認コマンドに `--generator triposplat` を追加します。優先順位は CLI の `--generator` → 環境変数 `GS_GENERATOR` → 設定ファイル → 既定の IDOL です。
+
+ComfyUI 公式の TripoSplat チュートリアル（[https://docs.comfy.org/tutorials/3d/triposplat](https://docs.comfy.org/tutorials/3d/triposplat)）を参考に、**TripoSplat** 用ノードおよび `skills/gs-modeling/resources/triposplat_api_workflow.template.json` が参照するモデル重みを `ComfyUI/models/` 配下の各フォルダへ配置します：
 
 | ファイル名 | 保存先（`ComfyUI/models/` 配下） | 役割 | ダウンロード先 | ライセンスの根拠 | ライセンス |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -66,20 +91,8 @@ $env:GS_SPARK_DIR = "C:\path\to\gs-modelflows\renderer\spark_demo"
 
 ※各ライセンスの最新の条件は原文を確認してください。
 
-3. （任意）`step0_prep_image.py` の代わりにニューラル背景除去を使いたい場合は、ComfyUI に **BiRefNet** を導入してください。
-4. （任意）環境変数 `GS_COMFYUI_DIR` に ComfyUI のルートディレクトリを設定すると、`gs-to-mesh/scripts/extract_density_mesh.py` が組み込みの PyTorch フォールバックの代わりに ComfyUI の GPU `_splat_density` カーネルを利用します。
-
-### 4b. Idol 生成器（`gs-modeling` Step 0 の既定）
-
-`step0_generate_ply.py` の既定は **speridlabs Idol** です（`"generator": "idol"`。`"generator": "triposplat"` または `--generator triposplat` で切り替え）。Idol は同梱のカスタムノード `IdolImageToSplat` で同じ ComfyUI の中で動きます：
-
-1. ComfyUI の Python 環境に [idol-sdk](https://github.com/speridlabs/idol-sdk) を入れます（`<venv>/python -m pip install -e <idol-sdk>`）。diffusers・huggingface_hub の版が変わることがあるので、先に `pip freeze` を控えてください。
-2. `skills/gs-modeling/resources/comfyui_nodes/ComfyUI-Idol` を ComfyUI の `custom_nodes` にコピーします（`--base-directory` で起動しているときは `<base-directory>/custom_nodes`）。
-3. Hugging Face で `facebook/dinov3-vith16plus-pretrain-lvd1689m` と `black-forest-labs/FLUX.2-dev` の利用条件に同意し、`hf auth login` します。Idol の重み（`speridlabs/idol`）とこれらのモデルは初回実行時にダウンロードされ、それぞれのライセンスに従います。使う前に各モデルカードを確認してください。
-4. （任意）Hugging Face のキャッシュを別の場所に置くときは、コピーしたノードの `idol_env.json` に `{"hf_home": "<パス>"}` を書きます。
-5. ComfyUI を再起動し、`/object_info/IdolImageToSplat` が空でないことを確かめます。
-
-VRAM は最大約 7.2 GB。Triton がない環境（Windows など）では `torch.compile` を自動で切ります。`step1_normalize.py` は PLY と同じ場所の `<stem>_camera.json` で Idol 出力を判別します。詳細は `skills/gs-modeling/references/stage2_generate.md`。
+- （任意）`step0_prep_image.py` の代わりにニューラル背景除去を使いたい場合は、ComfyUI に **BiRefNet** を導入してください。
+- （任意）環境変数 `GS_COMFYUI_DIR` に ComfyUI のルートディレクトリを設定すると、`gs-to-mesh/scripts/extract_density_mesh.py` が組み込みの PyTorch フォールバックの代わりに ComfyUI の GPU `_splat_density` カーネルを利用します。
 
 ---
 
