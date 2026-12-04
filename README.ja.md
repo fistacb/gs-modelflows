@@ -6,7 +6,7 @@
 
 1 枚の 2D リファレンス画像からクリーンなリグ付き 3DGS キャラクターを作成し、用途に応じて以下の **10 種類のモジュラースキル** へ展開できます。
 
-1. **3DGS モデリング＆リギング（`gs-modeling`）** — 単一画像からの 3DGS 生成（ComfyUI / TripoSplat）、正規化、素体整理、動的ドールアイ／まぶた＆プロシージャル口、Bilateral 色対応 22 ボーン Harmonic DQS リギング、静的プロップ量産（`v1_prop/`）、高速ヘッドレス `vork` / Spark GPU レンダリング。
+1. **3DGS モデリング＆リギング（`gs-modeling`）** — 単一画像からの 3DGS 生成（ComfyUI 内で speridlabs Idol〔既定〕または TripoSplat）、正規化、素体整理、動的ドールアイ／まぶた＆プロシージャル口、Bilateral 色対応 22 ボーン Harmonic DQS リギング、静的プロップ量産（`v1_prop/`）、高速ヘッドレス `vork` / Spark GPU レンダリング。
 2. **2D / HD-2D ゲームスプライト＆アートスタイル変換（`gs-to-sprite`）** — `vork` 1 パス透過描画（または黒白 2 パス差分マッティング）、深度・法線マップ同時出力、色付き 1px アウトライン、統一パレット減色に加え、**深度連携の 8 種アートテーマ**（`--style paper_theater`, `papercut`, `sumie`, `shadow_puppet`, `stained_glass`, `watercolor`, `cyber_neon`, `paper_relief`）でペーパーシアター／シャドーボックス／水墨画などの画風へ一括変換。
 3. **水密メッシュ・3D プリント STL ＆ ゲーム用 10k リグ付きローポリ GLB（`gs-to-mesh`）** — 同一の 3DGS アセットから用途別に 2 系統へ展開：**（a）3D プリント向け**：高解像度 `vork` 16-bit 深度 TSDF 統合（突き抜け耐性＋ノズル未満クロージング）または密度場抽出、Exact Boolean 岩地ミニチュア台座合体（`attach_miniature_base.py`）、FDM 向け 3 項目印刷適性 QA（`check_print_mesh_qa.py`）；**（b）3D ゲーム向け**：`build_game_lowpoly_glb.py` による **約 10,000 tris リグ付きローポリ `.glb`** 自動変換（2 パス穴なし 1024px Albedo＋Normal ベイク＆**メッシュ表面ジオデシック距離スキニング**で Unity / Godot / Unreal / Three.js へ即投入可能）。
 4. **立体ステージ＆リアルタイム 3D 光源（`gs-stage`）** — 多層 3D フレーム・差し替え可能テーマ・独立プロップ・真の 3D 立体交差ウォークスルー。
@@ -320,7 +320,7 @@ gs-modelflows/
 
 ### 1. Python・レンダラーのセットアップ
 
-手順の詳細は [docs/SETUP.ja.md](docs/SETUP.ja.md)（英語版: [docs/SETUP.md](docs/SETUP.md)）を参照してください（任意のローカル ComfyUI + TripoSplat の導入手順も含みます）。
+手順の詳細は [docs/SETUP.ja.md](docs/SETUP.ja.md)（英語版: [docs/SETUP.md](docs/SETUP.md)）を参照してください（任意のローカル ComfyUI + Idol / TripoSplat の導入手順も含みます）。
 
 ```bash
 pip install -e ".[all]"
@@ -404,4 +404,4 @@ blender -b --python skills/gs-to-mesh/scripts/assemble_watertight_stl.py -- \
 
 MIT License — 詳細は [LICENSE](LICENSE) を参照してください。
 
-> **サードパーティ製モデル・ツールについて**: 任意のワークフローから参照する外部モデルおよびツール（TripoSplat、BiRefNet、ComfyUI、Blender、three.js、`@sparkjsdev/spark` など）は本リポジトリには同梱されておらず、それぞれのライセンスに従います。
+> **サードパーティ製モデル・ツールについて**: 任意のワークフローから参照する外部モデルおよびツール（Idol、FLUX.2-dev、DINOv3、TripoSplat、BiRefNet、ComfyUI、Blender、three.js、`@sparkjsdev/spark` など）は本リポジトリには同梱されておらず、それぞれのライセンスに従います。

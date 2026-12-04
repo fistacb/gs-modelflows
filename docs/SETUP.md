@@ -48,7 +48,7 @@ Install **Blender 4.2+** (tested on Blender 5.1) and ensure `blender` is on `PAT
 
 ---
 
-## 4. Local ComfyUI + TripoSplat (Only required for `gs-modeling` Step 0: Image → `.ply`)
+## 4. Local ComfyUI + TripoSplat / Idol (Only required for `gs-modeling` Step 0: Image → `.ply`)
 
 `gs-to-sprite` and `gs-to-mesh` work **without** ComfyUI (using any existing `.ply` file).
 To generate new 3DGS `.ply` models from a 2D image via `step0_generate_ply.py`:
@@ -68,6 +68,18 @@ To generate new 3DGS `.ply` models from a 2D image via `step0_generate_ply.py`:
 
 3. (Optional) Install **BiRefNet** in ComfyUI if you prefer neural background removal over `step0_prep_image.py`.
 4. (Optional) Set `GS_COMFYUI_DIR` to your ComfyUI root so `gs-to-mesh/scripts/extract_density_mesh.py` can use ComfyUI's GPU `_splat_density` kernel instead of the built-in PyTorch fallback.
+
+### 4b. Idol generator (default for `gs-modeling` Step 0)
+
+`step0_generate_ply.py` uses **speridlabs Idol** by default (`"generator": "idol"`; switch with `"generator": "triposplat"` or `--generator triposplat`). Idol runs inside the same ComfyUI through the bundled custom node `IdolImageToSplat`:
+
+1. Install [idol-sdk](https://github.com/speridlabs/idol-sdk) into ComfyUI's Python environment (`<venv>/python -m pip install -e <idol-sdk>`). Record `pip freeze` first: it can change the diffusers / huggingface_hub versions.
+2. Copy `skills/gs-modeling/resources/comfyui_nodes/ComfyUI-Idol` into ComfyUI's `custom_nodes` (`<base-directory>/custom_nodes` when ComfyUI is started with `--base-directory`).
+3. Accept the gated model terms for `facebook/dinov3-vith16plus-pretrain-lvd1689m` and `black-forest-labs/FLUX.2-dev` on Hugging Face and run `hf auth login`. The Idol weights (`speridlabs/idol`) and these models are downloaded at first run and are subject to their own licenses — check each model card before use.
+4. (Optional) To keep the Hugging Face cache elsewhere, write `{"hf_home": "<path>"}` to the copied node's `idol_env.json`.
+5. Restart ComfyUI and confirm `/object_info/IdolImageToSplat` is not empty.
+
+Idol needs up to ~7.2 GB VRAM; without Triton (typical on Windows) `torch.compile` is disabled automatically. `step1_normalize.py` detects Idol output by the `<stem>_camera.json` written next to the PLY. Details: `skills/gs-modeling/references/stage2_generate.md`.
 
 ---
 

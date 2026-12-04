@@ -5,7 +5,7 @@ English | [日本語](README.ja.md)
 Modular local **3D Gaussian Splatting (3DGS)** asset pipelines and **multi-agent skills** (compatible with **Antigravity**, **Claude Code**, and **OpenAI Codex**).
 
 Start from a single 2D reference image, build a clean rigged 3DGS character, and branch into **10 modular skills**:
-1. **3DGS Modeling & Rigging (`gs-modeling`)** — Single-image 3DGS generation (ComfyUI / TripoSplat), normalization, multi-seed comparison, body cleanup, mandatory dynamic doll eyes/eyelids and procedural lip-sync mouth, Bilateral color-aware 22-bone Harmonic DQS rigging, static prop packs (`v1_prop/`), and fast headless `vork` / Spark GPU rendering.
+1. **3DGS Modeling & Rigging (`gs-modeling`)** — Single-image 3DGS generation in ComfyUI (speridlabs Idol by default, or TripoSplat), normalization, multi-seed comparison, body cleanup, mandatory dynamic doll eyes/eyelids and procedural lip-sync mouth, Bilateral color-aware 22-bone Harmonic DQS rigging, static prop packs (`v1_prop/`), and fast headless `vork` / Spark GPU rendering.
 2. **2D / HD-2D Game Sprites & Artistic Themes (`gs-to-sprite`)** — Multi-angle transparent sprite sheets (`.png`), animated `.gif`, and pixel-aligned Depth/Normal maps via 1-pass `vork` Vulkan rendering (or dual-background matting), plus **8 built-in depth-aware artistic styles** (`--style paper_theater`, `papercut`, `sumie`, `shadow_puppet`, `stained_glass`, `watercolor`, `cyber_neon`, `paper_relief`) for instant Paper Theater / Shadow Box / Sumi-e game art direction.
 3. **Watertight Mesh, 3D-Printable STL & Game-Ready 10k Rigged Low-Poly GLB (`gs-to-mesh`)** — Two specialized branches from the same 3DGS asset: **(a) 3D Printing**: high-resolution multi-view `vork` 16-bit depth TSDF Fusion (with ray-punchthrough protection & sub-nozzle closing) or Gaussian density extraction, Exact Boolean rocky miniature plinth attachment (`attach_miniature_base.py`), and 3-gate FDM printability QA (`check_print_mesh_qa.py`); **(b) 3D Games**: automated ~10,000-tri rigged low-poly `.glb` conversion (`build_game_lowpoly_glb.py`) with 2-pass hole-free 1024px Albedo + Normal baking and **mesh-surface Dijkstra geodesic skinning** (skirt/cape-safe 21–22 bone Armature for Unity, Godot, Unreal, and Three.js).
 4. **3D Volumetric Stage & Real-Time Lighting (`gs-stage`)** — Decoupled multi-layer 3D Frame, swappable Themes, standalone Splat props, and true 3D A\* multi-story walkthroughs.
@@ -319,7 +319,7 @@ gs-modelflows/
 
 ### 1. Python & Renderer Setup
 
-See [docs/SETUP.md](docs/SETUP.md) for the complete step-by-step setup (including optional local ComfyUI + TripoSplat).
+See [docs/SETUP.md](docs/SETUP.md) for the complete step-by-step setup (including optional local ComfyUI + Idol / TripoSplat).
 
 ```bash
 pip install -e ".[all]"
@@ -403,4 +403,4 @@ blender -b --python skills/gs-to-mesh/scripts/assemble_watertight_stl.py -- \
 
 MIT License — see [LICENSE](LICENSE).
 
-> **Third-party models & tools**: External models and tools referenced by optional workflows (such as TripoSplat, BiRefNet, ComfyUI, Blender, three.js, and `@sparkjsdev/spark`) are **not** bundled in this repository and remain subject to their respective licenses.
+> **Third-party models & tools**: External models and tools referenced by optional workflows (such as Idol, FLUX.2-dev, DINOv3, TripoSplat, BiRefNet, ComfyUI, Blender, three.js, and `@sparkjsdev/spark`) are **not** bundled in this repository and remain subject to their respective licenses.
