@@ -29,6 +29,14 @@
 - `verify_gate.py --gate 4 --video 05_rig/check.mp4 --num-segments <N> --min-seg-sec 2.0 --out-dir qa`（1 動作 `>= 2.0` 秒・上端の見切れ 0・Frame 0 と原画の比較）。
 - 独立 QA は静止画だけでなく **`.mp4` 本体** で確認する（揺れ・ちらつき・まぶたの破綻・掃除残し）。
 
+### 4b. 基本動作確認セット（`mode: humanoid`、check.mp4 の後）
+
+- [render_basic_motion_set.py](../scripts/render_basic_motion_set.py) で関節ごとの基本動作を網羅した動画を作る（標準の確認動画の `frames/qa_suite_<asset>_anim/` の PLY とスキンを再利用するので、先に標準を作っておく）。
+  `python render_basic_motion_set.py --config <character_config.json> --spark-dir <spark_demo>`
+- 19 動作・各 `>= 2.0` 秒（12 fps）: 頭（うなずき・首振り ±45・首かしげ）／胴（おじぎ・反り・ひねり ±40・横曲げ）／腕（両腕の外転で真上まで・前から真上・抱え込みと背中側・ひじ 140°・前腕ひねり ±80・手首）／脚（深いしゃがみ・もも上げ左右・脚の横上げ左右・前蹴りと後ろ振り）／全身（その場 360° 回転で背面・横歩き・床の物を拾う）。腕・脚は左右両方。
+- 出力: `exports/<asset>_basic_motion_set.mp4`、`qa/basic_motion_sheet.png`（各動作の中間フレーム）、`qa/basic_motion_metrics.json`。
+- 数値（判定はしない・見た目の良し悪しは人が見る）: 近傍辺の伸び p99・`> 1.8` 倍の裂け数・`< 0.4` 倍のつぶれ数（部位別）、部位の体積比（共分散、`>1` ふくらみ・`<1` しぼみ）、接地後に床より 5 mm 下の点数、手と胴の接触の増分、隣接フレーム間の最大移動（身長比）、左右の比。
+
 ## 5. 完了
 
 - Gate 3・Gate 4・独立 QA が通ったら `v1/` を凍結し、`qa/stage_5_handoff.md` を書き、ユーザーへ動画で報告する。
