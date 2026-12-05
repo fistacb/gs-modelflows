@@ -96,7 +96,7 @@
   2. `refine_skin_weights.py --lock-labels`
   3. ケージ付きで `rigidify_accessories.py` を **最後に 1 回**
   4. 撮影
-  5. `step7_build_v1_package.py --cages <bin>_cages.json` で `v1/` に書き出す
+  5. `step7_build_v1_package.py --cages <bin>_cages.json` で `v1/` に書き出す（step7 の後に骨や master を直してあれば `--skeleton` と `--master` で今のものを渡す）
 
   ケージ骨の入った bin・姿勢（`<bin>_cages.json` がある、または `cage_` 骨がある）から `refine_skin_weights.py` や `rigidify_accessories.py` をやり直そうとすると、エラーで止まる。ケージ前の bin（例: `body_skin_acc_refined.bin`）から始め直す。
   ```

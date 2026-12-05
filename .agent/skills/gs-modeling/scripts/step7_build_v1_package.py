@@ -603,6 +603,12 @@ def main():
                     help="stage 5 4c skin bin without cages (e.g. body_skin_acc_refined.bin) to put into "
                          "skin_weights.npz; default: config rig.skin_bin. The .npz of the same stem (bone_names) "
                          "and body_base.ply must sit next to it. Ignored when --cages is given.")
+    ap.add_argument("--master", default=None,
+                    help="use this master PLY as is instead of assembling 04_face parts (e.g. a master whose arms "
+                         "were adjusted after an earlier step7); default: config rig.master")
+    ap.add_argument("--skeleton", default=None,
+                    help="use the bones of this rig_skeleton.json as is instead of deriving them (e.g. a skeleton "
+                         "refit after an earlier step7); must have the same bone names; default: config rig.skeleton")
     args = ap.parse_args()
     cfg = load_config(args.config)
     root = Path(cfg["work_dir"])
@@ -634,7 +640,12 @@ def main():
     eL["x"] += pL[0]; eL["y"] += pL[1]; eL["z"] += pL[2]
     eR = eye_R_loc.copy(); pR = skel_v2["bones"]["eye_R"]["head"]
     eR["x"] += pR[0]; eR["y"] += pR[1]; eR["z"] += pR[2]
-    master = np.concatenate([head_pol, eL, eR], axis=0)
+    master_src = args.master or (cfg.get("rig") or {}).get("master")
+    if master_src:
+        master, _ = read_ply(Path(master_src))
+        print(f"[Master] {Path(master_src).name} as is ({len(master)} splats)", flush=True)
+    else:
+        master = np.concatenate([head_pol, eL, eR], axis=0)
     write_ply(ver_dir / "master.ply", master)
 
     xyz = np.column_stack([master["x"], master["y"], master["z"]]).astype(np.float32)
@@ -749,6 +760,15 @@ def main():
             bones[f"shin_{s}"]["tail"][1] = an_y
             bones[f"foot_{s}"]["head"][1] = an_y
 
+    skel_src = args.skeleton or (cfg.get("rig") or {}).get("skeleton")
+    if skel_src:
+        given = json.loads(Path(skel_src).read_text(encoding="utf-8"))["bones"]
+        if set(given) != set(bones):
+            raise SystemExit(f"[Skeleton] bone names differ: missing {sorted(set(bones) - set(given))}, "
+                             f"extra {sorted(set(given) - set(bones))}")
+        bones = {b: given[b] for b in bones}
+        print(f"[Skeleton] {Path(skel_src).name} as is ({len(bones)} bones)", flush=True)
+
     rig_skeleton = {
         "schema_version": "2.0",
         "convention": {
@@ -856,6 +876,8 @@ def main():
             "exports": [],
         },
     }
+    if master_src or skel_src:
+        meta["given_sources"] = {k: Path(v).name for k, v in (("master", master_src), ("skeleton", skel_src)) if v}
     (ver_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
     # Pre-compute harmonic DQS skin_weights.npz so downstream tools (gs-to-sprite / gs-pose-from-ref) load instantly

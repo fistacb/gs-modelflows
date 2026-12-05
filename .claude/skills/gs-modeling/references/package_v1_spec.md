@@ -34,6 +34,8 @@
   - `skin_weights_cage.npz`: 列は `skin_weights.npz` の骨＋ケージ骨。ケージの点は各ケージ骨 1.0。
 - `meta.json`: `files.cage_bones`・`files.skin_weights_cage`、`cage_bones`（骨名）、`cage_source`（元の json・bin、写せた点数、ケージごとの点数と親）、`skin_source`（ウェイトの元の bin と写せた点数）。
 - ケージを使わず 4c・4d で止めたときは `--skin-bin <spark_demo>/frames/qa_suite_<asset>_anim/body_skin_acc_refined.bin`（config の `rig.skin_bin` でもよい）。同じ名前の `.npz`（`bone_names`、4c が書く）と `body_base.ply` が同じフォルダに要る。写し方は上と同じで、`skin_weights.npz` だけが変わる。ケージ骨のある bin を渡すとエラーで止まる。
+- **step7 の後に骨や点を直したパッケージ**（部位ごとの骨の合わせ直し、腕の位置の調整など）に、あとからウェイトだけを入れ直すときは、今の `rig_skeleton.json` と `master.ply` を `--skeleton` と `--master` で渡す（config の `rig.skeleton` / `rig.master` でもよい）。渡さないと step7 が骨と master を作り直すので、直した分が消え、bin を作ったときの骨とも食い違う。骨の名前の組が違うとエラーで止まる。meta の `given_sources` に渡したファイル名が入る。上書きの前に、渡すファイルを別の場所へ写しておく。
+- bin は、その `master.ply` と同じ点の組の `body_base.ply` で作ったものを使う。違う点の組だと、近い点（0.002 以内）がない点は調和ウェイトのままになり、meta の `matched_splats` が減る（目と口の点はもともと一致しない）。
 
 ## 2. ローカル実行環境リファレンス（環境変数ベース）
 - **Python**: `python` 3.10+（`numpy`, `scipy`, `pillow`, `imageio` 等。`pip install -e ".[all]"` で導入）
