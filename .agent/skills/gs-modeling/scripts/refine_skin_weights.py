@@ -119,6 +119,9 @@ def main():
         sys.exit(f"[Refine] missing {pose_path} -- run render_basic_motion_set.py first")
     P = np.load(pose_path)
     skin_bones = [str(b) for b in P["skin_bones"]]
+    if any(b.startswith("cage_") for b in skin_bones) or (src_dir / f"{Path(args.skin_bin).stem}_cages.json").exists():
+        sys.exit("[Refine] cage poses / cage skin bin given; refine before the cage step "
+                 "(rigidify_accessories.py with \"cage\": true is the last weight step)")
     PR, Pt, Pseg = P["R"].astype(np.float32), P["t"].astype(np.float32), P["seg"]
     n_b = len(skin_bones)
     xyz, rot, opac, W0 = load_body(src_dir, args.skin_bin, n_b)

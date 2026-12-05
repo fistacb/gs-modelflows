@@ -47,7 +47,7 @@
 - 目的関数: 辺の長さの log 比の二乗（±1 でクリップ、LBS 近似）＋ウェイトのなめらかさ（`--lam-smooth`）＋元のウェイトからの差（`--lam-fid`）。射影勾配法＋バックトラッキングで、合計値が必ず下がる。
 - 採否: GPU と同じ上位 4 本・8 bit に詰めたあと、実際の DQS で `bad 辺が減り、かつ裂け（> 1.8）が増えない` ときだけ `frames/qa_suite_<asset>_anim/body_skin_refined.bin` と `skin_weights_refined.npz` を書く。報告は `qa/skin_refine_report.json`。
 - 確認: `render_basic_motion_set.py --skin-bin body_skin_refined.bin --tag _refined` で同じ基本セットを撮り直し、`qa/basic_motion_metrics_refined.json` と前の数値を並べる。
-- 装飾品があるキャラは、先に 4d で装飾品を剛体にしてから、そのウェイトを出発点に `--lock-labels` を付けて再調整する。
+- 装飾品があるキャラは、先に 4d で装飾品を剛体にしてから、そのウェイトを出発点に `--lock-labels` を付けて再調整する。ケージ式（4e）は、再調整の後に最後に掛ける。
 
 ### 4d. 装飾品の剛体ウェイト（カバン・ランタン・タンクなど、任意）
 
@@ -73,6 +73,43 @@
   `python refine_skin_weights.py --config <cfg> --spark-dir <spark_demo> --skin-bin body_skin_accessory.bin --lock-labels accessory_labels.npy --out-bin body_skin_acc_refined.bin`
   （ラベル `> 0` の点は動かさない。採否に「各装飾品に触れる辺の裂けが増えない」が加わる。報告は `qa/skin_refine_report_body_skin_acc_refined.json`）
 - `render_basic_motion_set.py --skin-bin body_skin_acc_refined.bin --tag _acc` で撮り直す。`accessory_labels.npy` があると `qa/basic_motion_metrics_acc.json` の各動作に `accessory` の数値（装飾品の内側の辺の伸び p99・bad 辺数、体との継ぎ目の裂け・つぶれ）が入る。内側は剛体なので約 1.0 になる。継ぎ目の裂けは、脚が装飾品から離れる動き（もも上げ・脚の横上げ）で増えることがある。
+
+### 4e. ケージ骨で装飾品を脚・腕から押し出す（任意、4d の後）
+
+- 4d の剛体の装飾品は、脚・腕が振られると中へめり込む。ケージ式は装飾品ごとに **専用の骨**（`cage_<name>`、体の骨の後ろに追加）を足し、毎フレーム、吊り点（pivot）まわりの回転で手足のカプセルから押し出す。装飾品は 1 つの剛体のまま曲がらず、揺れて逃げるだけ。慣性はなく準静的。
+- 処理は [accessory_cage.py](../scripts/accessory_cage.py)。基本の変換は 4d と同じ（base ウェイトの DQS）。その上で、カプセルへの食い込み（静止時からの増分）＋ばね＋前フレームとの差（減衰）を最小にする回転を L-BFGS-B で求める。上限は `max_deg`。カプセルは手足の骨（thigh・shin・foot・upper_arm・forearm・hand）で、半径は静止の点の距離 p60。
+- 設定: `rig.accessories` の各要素に `"cage": true`。必要なら次も書く。
+  - `pivot`: Spark 座標。既定は、`attach_bone` があれば装飾品の上 15%（z）の重心、なければ接触点の重心。
+  - `max_deg`: 既定 60。
+  - `spring_rad`: 既定 0.35。
+  - `pen_scale`: 既定 0.01。
+  - `damping`: 既定 0.5。
+- ケージでは `blend_width` の既定が **0**（体への帯なし）。帯を付けると、回転したときに帯が引き裂かれる。実測では、カバン内側の伸び p99 が帯ありで 11.7、帯なしで 1.0。継ぎ目は、すき間として扱う。
+- 順序（守らないとスクリプトが止まる）:
+  1. 4d の `rigidify_accessories.py`（ケージなし）
+  2. `refine_skin_weights.py --lock-labels`
+  3. ケージ付きで `rigidify_accessories.py` を **最後に 1 回**
+  4. 撮影
+
+  ケージ骨の入った bin・姿勢（`<bin>_cages.json` がある、または `cage_` 骨がある）から `refine_skin_weights.py` や `rigidify_accessories.py` をやり直そうとすると、エラーで止まる。ケージ前の bin（例: `body_skin_acc_refined.bin`）から始め直す。
+  ```
+  python rigidify_accessories.py --config <cfg> --spark-dir <spark_demo> --skin-bin body_skin_acc_refined.bin --out-bin body_skin_cage.bin
+  python render_basic_motion_set.py --config <cfg> --spark-dir <spark_demo> --skin-bin body_skin_cage.bin --tag _cage
+  ```
+- 出力: `body_skin_cage.bin` と `body_skin_cage_cages.json`（ケージ骨の名前・pivot・base ウェイト・サンプル点）。
+  - `render_basic_motion_set.py` は、bin と同じ名前の `_cages.json` を自動で読む（別の場所なら `--cages`）。
+  - json がないのにケージ骨を使う bin を渡すと、`bone index >= n` のエラーで止まる。
+  - manifest の `numBones`・`basic_motion_poses_<tag>.npz` の `skin_bones` は、ケージ骨を含む。
+- 数値: `qa/basic_motion_metrics_cage.json` の各動作の `cage` に、装飾品ごとの値が入る。
+  - `deg_max`: 最大の回転角
+  - `pen_pts_before/after_max`: 押し出す前と後の、食い込み点数の最大
+  - `pen_depth_before/after_max`: 同じく、食い込みの深さの最大
+- 使えるのは `render_basic_motion_set.py` だけ。`render_standard_qa_video.py` と `v1/` パッケージは、ケージ骨を知らない。
+- 実測（深海郵便配達員、判定ではなく数値だけ）: 凸包への食い込み点数（剛体 → ケージ）。
+  - カバン: 54613 → 42508
+  - ランタン: 29004 → 23442
+  - タンク: 10138 → 10379（ほぼ同じ）
+  - 腕の動作（A2〜A4）は変わらない。体と装飾品の継ぎ目の裂けは、1 動作あたり最大 約 1900。
 
 ## 5. 完了
 

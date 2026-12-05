@@ -12,10 +12,19 @@ Config (character_config.json):
       "box_min": [x, y, z], "box_max": [x, y, z],        # Spark coords: x+ = character's left, y- = front, z up
       "body_colors": [{"hue": [0.5, 0.85], "v_max": 0.40}],  # colours of the body/clothes inside the box (removed)
       "attach_bone": "spine_lower",                      # optional; default = mean body weight at the contact
-      "contact_r": 0.02, "blend_width": 0.015,           # optional
+      "contact_r": 0.02, "blend_width": 0.015,           # optional (0.0 when "cage")
       "blend_compat": 0.4,                               # optional; blend only to body splats with L1(W - w_rigid) < this
-      "link": 0.012, "min_comp": 0.05, "vote_k": 24}     # optional segmentation knobs
+      "link": 0.012, "min_comp": 0.05, "vote_k": 24,     # optional segmentation knobs
+      "cage": true,                                      # optional; own extra bone pushed out of the limbs per frame
+      "pivot": [x, y, z],                                # optional cage hanging point (default: top of the accessory,
+                                                         #   or the contact centroid when there is no attach_bone)
+      "max_deg": 60, "spring_rad": 0.35, "pen_scale": 0.01, "damping": 0.5}  # optional cage solver knobs
   ]}
+
+Cage (accessory_cage.py): every splat of the accessory gets weight 1.0 on a NEW bone "cage_<name>" (index
+n_b + k, appended after the skin bones); <out_bin_stem>_cages.json stores the base weights (what the bone
+follows), the pivot and ~400 sample points. render_basic_motion_set.py picks the json up next to the skin bin
+and solves the bone per frame (rotation about the pivot away from limb capsules).
 
 Segmentation: splats inside the box, minus body-coloured splats (HSV, smoothed by a kNN vote), then
 kNN connected components (link distance), keeping components >= min_comp x the largest.
@@ -121,8 +130,11 @@ def main():
     if args.skin_bones:
         skin_bones = args.skin_bones.split(",")
     else:
-        skin_bones = [str(b) for b in np.load(work / "qa" / "basic_motion_poses.npz")["skin_bones"]]
+        skin_bones = [str(b) for b in np.load(work / "qa" / "basic_motion_poses.npz")["skin_bones"] if not str(b).startswith("cage_")]
     n_b = len(skin_bones)
+    if (src_dir / f"{Path(args.skin_bin).stem}_cages.json").exists():
+        sys.exit(f"[Accessory] {args.skin_bin} already has cage bones; start from the bin before the cage step "
+                 "(e.g. body_skin_acc_refined.bin)")
     xyz, _, opac, W = load_body(src_dir, args.skin_bin, n_b)
     base, _ = read_ply(src_dir / "body_base.ply")
     col = np.clip(0.5 + SH_C0 * np.column_stack([base["f_dc_0"], base["f_dc_1"], base["f_dc_2"]]), 0, 1).astype(np.float32)
@@ -136,7 +148,10 @@ def main():
 
     body_idx = np.where(lab == 0)[0]
     body_tree = cKDTree(xyz[body_idx])
-    W_new = W.copy()
+    cage_accs = [a for a in accs if a.get("cage")]
+    W_new = np.zeros((len(W), n_b + len(cage_accs)), np.float32); W_new[:, :n_b] = W
+    cages = []
+    rng = np.random.default_rng(0)
     rep = {"asset_id": asset_id, "start_skin_bin": args.skin_bin, "out_bin": args.out_bin, "accessories": []}
     for ai, acc in enumerate(accs, 1):
         idx = np.where(lab == ai)[0]
@@ -160,16 +175,34 @@ def main():
         w4 = np.zeros(n_b, np.float32); w4[top] = w_rigid[top]; w_rigid = w4 / w4.sum()
         # blend only toward body splats whose weights are close to the rigid weights (the strap / belt
         # contact); next to a leg or arm the accessory stays fully rigid (seam there is a free gap)
-        bw = acc.get("blend_width", 0.015)
+        bw = acc.get("blend_width", 0.0 if acc.get("cage") else 0.015)   # a swinging cage would tear the band
         compat = acc.get("blend_compat", 0.4)               # max L1 distance of body weights to w_rigid
         ok_body = body_idx[np.abs(W[body_idx] - w_rigid[None]).sum(1) < compat]
+        w_tgt = np.zeros(W_new.shape[1], np.float32); w_tgt[:n_b] = w_rigid
+        if acc.get("cage"):
+            k = n_b + len(cages)
+            w_tgt[:] = 0; w_tgt[k] = 1.0
+            o_idx = idx[opac[idx] > 0.25] if (opac[idx] > 0.25).sum() >= 50 else idx
+            if acc.get("pivot"):
+                piv = np.asarray(acc["pivot"], float)
+            elif acc.get("attach_bone"):
+                zs = xyz[o_idx, 2]; top = o_idx[zs >= zs.max() - 0.15 * (zs.max() - zs.min())]
+                piv = xyz[top].mean(0)
+            else:
+                cr = acc.get("contact_r", 0.02)
+                piv = xyz[np.unique(near_body[d < cr])].mean(0) if (d < cr).any() else xyz[idx].mean(0)
+            smp = xyz[rng.choice(o_idx, min(400, len(o_idx)), replace=False)]
+            cages.append({"name": acc["name"], "bone": f"cage_{acc['name']}", "bone_index": k,
+                          "base_weights": {skin_bones[b]: float(w_rigid[b]) for b in range(n_b) if w_rigid[b] > 0},
+                          "pivot": [float(v) for v in piv], "samples": smp.astype(float).round(5).tolist(),
+                          **{kk: acc[kk] for kk in ("max_deg", "spring_rad", "pen_scale", "damping") if kk in acc}})
         if bw > 0 and len(ok_body):
             dc, jc = cKDTree(xyz[ok_body]).query(xyz[idx])
             a = np.clip(dc / bw, 0.0, 1.0)[:, None]
-            W_new[idx] = a * w_rigid[None] + (1 - a) * W[ok_body[jc]]
+            W_new[idx] = a * w_tgt[None] + (1 - a) * W_new[ok_body[jc]]
         else:
             a = np.ones((len(idx), 1))
-            W_new[idx] = w_rigid[None]
+            W_new[idx] = w_tgt[None]
         entry.update({
             "weights_from": how,
             "rigid_weights": {skin_bones[b]: round(float(w_rigid[b]), 3) for b in np.argsort(-w_rigid) if w_rigid[b] > 0},
@@ -178,11 +211,19 @@ def main():
             "bbox_min": [round(float(v), 3) for v in xyz[idx].min(0)],
             "bbox_max": [round(float(v), 3) for v in xyz[idx].max(0)],
         })
+        if acc.get("cage"):
+            entry["cage"] = {kk: cages[-1][kk] for kk in ("bone", "bone_index", "pivot")}
         rep["accessories"].append(entry)
         print(f"[Accessory] {acc['name']}: {len(idx)} splats, {how}, rigid {entry['rigid_weights']}", flush=True)
 
     pack_spark_skin_weights(W_new).tofile(src_dir / args.out_bin)
     np.save(src_dir / "accessory_labels.npy", lab)
+    cj = src_dir / f"{Path(args.out_bin).stem}_cages.json"
+    if not cages and cj.exists():
+        cj.unlink()                                         # stale sidecar of the bin just overwritten
+    if cages:
+        cj.write_text(json.dumps({"skin_bones": skin_bones, "cages": cages}), encoding="utf-8")
+        print(f"[Accessory] cages {[c['bone'] for c in cages]} -> {cj}", flush=True)
     qa = work / "qa"; qa.mkdir(parents=True, exist_ok=True)
     draw_views(qa / "accessory_seg.png", xyz, opac, col, lab)
     (qa / "accessory_report.json").write_text(json.dumps(rep, indent=2, ensure_ascii=False), encoding="utf-8")

@@ -52,6 +52,7 @@ from harmonic_dqs import (
     smooth01,
 )
 from render_standard_qa_video import add_banner, get_font
+from accessory_cage import CageSolver, load_cages
 
 FPS = 12
 
@@ -96,6 +97,8 @@ def main():
     ap.add_argument("--metric-points", type=int, default=40000, help="Splat subsample size for CPU metrics")
     ap.add_argument("--skin-bin", default="body_skin.bin",
                     help="Skin weight file inside frames/qa_suite_<asset>_anim/ (e.g. body_skin_refined.bin from refine_skin_weights.py)")
+    ap.add_argument("--cages", default=None,
+                    help="Cage json (rigidify_accessories.py, \"cage\": true). Default: <skin_bin stem>_cages.json if present")
     ap.add_argument("--tag", default="", help="Suffix for outputs (mp4 / metrics / sheet / frames dir), e.g. _refined")
     args = ap.parse_args()
 
@@ -145,7 +148,14 @@ def main():
     packed = np.fromfile(src_dir / args.skin_bin, dtype=np.uint16).reshape(-1, 4)
     if len(packed) != len(xyz):
         sys.exit("[BasicSet] body_skin.bin / body_base.ply size mismatch")
+    cage_path = Path(args.cages) if args.cages else src_dir / f"{Path(args.skin_bin).stem}_cages.json"
+    cages = load_cages(cage_path) if cage_path.exists() else []
+    body_bones = list(skin_bones)
+    skin_bones = body_bones + [c["bone"] for c in cages]          # cage bones are appended after the body bones
     n_pts, n_b = len(xyz), len(skin_bones)
+    if int((packed >> 8).max()) >= n_b:
+        sys.exit(f"[BasicSet] {args.skin_bin} uses bone index {int((packed >> 8).max())} >= {n_b}; "
+                 f"its cage json ({cage_path.name}) is missing -- pass --cages")
     W = np.zeros((n_pts, n_b), np.float32)
     for k in range(4):
         idx = (packed[:, k] >> 8).astype(np.int64)
@@ -154,6 +164,15 @@ def main():
     W /= np.maximum(W.sum(axis=1, keepdims=True), 1e-8)
     owner = np.array(skin_bones)[np.argmax(W, axis=1)]
 
+    cage = None
+    bones_spk = bones
+    if cages:
+        cage = CageSolver(cages, bones, body_bones, xyz, W)
+        bones_spk = dict(bones)
+        for c in cages:
+            bones_spk[c["bone"]] = {"head": c["pivot"]}
+        print(f"[BasicSet] cage bones {[c['bone'] for c in cages]} from {cage_path.name}, "
+              f"{len(cage.caps)} limb capsules", flush=True)
     op_body = opac > 0.25
     z_foot_cut = float(np.percentile(xyz[op_body, 2], 3.0))
     foot_idx = np.where(op_body & (xyz[:, 2] <= z_foot_cut))[0]
@@ -471,6 +490,10 @@ def main():
               "group_stretch_p99_max": {g: 0.0 for g in groups},
               "floor_pts_below_5mm_max": 0, "hand_torso_contacts_max_delta": 0,
               "frame_pop_max_rel_height": 0.0, "frame_pop_p999_max_rel_height": 0.0}
+        if cage is not None:
+            cage.reset()
+            st["cage"] = {c["name"]: {"deg_max": 0.0, "pen_pts_before_max": 0, "pen_pts_after_max": 0,
+                                      "pen_depth_before_max": 0.0, "pen_depth_after_max": 0.0} for c in cages}
         if acc_list:
             st["accessory"] = {nm: {"inside_stretch_p99_max": 0.0, "inside_bad_edges_max": 0,
                                     "touching_torn_gt1p8_max": 0, "touching_collapsed_lt0p4_max": 0} for _, nm in acc_list}
@@ -479,12 +502,20 @@ def main():
             lr, shift = fn(u)
             lr = legs_relative_to_pelvis(lr)
             w = compute_fk_transforms(bones, order, lr, root_shift=shift)
+            if cage is not None:
+                for nm, ci in cage.solve(w).items():
+                    cs = st["cage"][nm]
+                    cs["deg_max"] = max(cs["deg_max"], ci["deg"])
+                    cs["pen_pts_before_max"] = max(cs["pen_pts_before_max"], ci["pen_pts_before"])
+                    cs["pen_pts_after_max"] = max(cs["pen_pts_after_max"], ci["pen_pts_after"])
+                    cs["pen_depth_before_max"] = max(cs["pen_depth_before_max"], ci["pen_before_max"])
+                    cs["pen_depth_after_max"] = max(cs["pen_depth_after_max"], ci["pen_after_max"])
             fdef, _ = deform_dqs(foot_xyz, foot_rot, skin_bones, foot_W, w, foot_mask)
             dz = rest_foot_z - float(np.percentile(fdef[:, 2], 6.0))
             R_hd, h_hd, _ = w["head"]
             t_hd = (h_hd + np.array([0.0, 0.0, dz], np.float32)) - (R_hd @ h_hd_rest)
             png = f"{code}-{fi:04d}.png"
-            frames.append({"png": png, "camera": cams[cam], "bones": fk_to_spark_bones(bones, skin_bones, w, dz_offset=dz),
+            frames.append({"png": png, "camera": cams[cam], "bones": fk_to_spark_bones(bones_spk, skin_bones, w, dz_offset=dz),
                            "extraPly": [f"frames/{src_tag}/rest_eyes_mouth.ply"],
                            "extraTransforms": [blender_rigid_to_spark_qp(R_hd, t_hd)]})
             labels.append((png, f"{code}. {label}  [{fi:02d}/{nf - 1}]"))
@@ -524,6 +555,9 @@ def main():
         st["group_size_ratio_minmax"] = {g: [round(a, 3), round(b, 3)] for g, (a, b) in st["group_size_ratio_minmax"].items()}
         for a in st.get("accessory", {}).values():
             a["inside_stretch_p99_max"] = round(a["inside_stretch_p99_max"], 3)
+        for a in st.get("cage", {}).values():
+            for kk in ("deg_max", "pen_depth_before_max", "pen_depth_after_max"):
+                a[kk] = round(a[kk], 4)
         metrics.append(st)
         print(f"[BasicSet] {code} {label}: stretch_p99={st['stretch_p99_max']:.3f} torn={st['torn_edges_gt1p8_max']} "
               f"collapsed={st['collapsed_edges_lt0p4_max']} floor={st['floor_pts_below_5mm_max']} "
