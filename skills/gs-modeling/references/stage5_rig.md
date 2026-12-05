@@ -47,6 +47,7 @@
 - 目的関数: 辺の長さの log 比の二乗（±1 でクリップ、LBS 近似）＋ウェイトのなめらかさ（`--lam-smooth`）＋元のウェイトからの差（`--lam-fid`）。射影勾配法＋バックトラッキングで、合計値が必ず下がる。
 - 採否: GPU と同じ上位 4 本・8 bit に詰めたあと、実際の DQS で `bad 辺が減り、かつ裂け（> 1.8）が増えない` ときだけ `frames/qa_suite_<asset>_anim/body_skin_refined.bin` と `skin_weights_refined.npz` を書く。報告は `qa/skin_refine_report.json`。
 - 確認: `render_basic_motion_set.py --skin-bin body_skin_refined.bin --tag _refined` で同じ基本セットを撮り直し、`qa/basic_motion_metrics_refined.json` と前の数値を並べる。
+- `v1/` へは、step7 を `--skin-bin <採った bin>` 付きで回すと `skin_weights.npz` に入る（ケージまで進めたときは 4e の `--cages` で入る。[package_v1_spec.md](./package_v1_spec.md) の 1b）。付けなければ v1 は調和ウェイトのまま。
 - 装飾品があるキャラは、先に 4d で装飾品を剛体にしてから、そのウェイトを出発点に `--lock-labels` を付けて再調整する。ケージ式（4e）は、再調整の後に最後に掛ける。
 
 ### 4d. 装飾品の剛体ウェイト（カバン・ランタン・タンクなど、任意）
@@ -111,7 +112,7 @@
   - `pen_pts_before/after_max`: 押し出す前と後の、食い込み点数の最大
   - `pen_depth_before/after_max`: 同じく、食い込みの深さの最大
 - 押し出しを撮れるのは `render_basic_motion_set.py` だけ。`render_standard_qa_video.py` はケージ骨を知らない。
-- `v1/` パッケージへは、最後に step7 を `--cages <bin>_cages.json` 付きで回して書き出す（`rig_cage_bones.json`・`skin_weights_cage.npz`。中身は [package_v1_spec.md](./package_v1_spec.md) の 1b）。毎フレームの押し出しは実行側が行う。
+- `v1/` パッケージへは、最後に step7 を `--cages <bin>_cages.json` 付きで回して書き出す（`rig_cage_bones.json`・`skin_weights_cage.npz`。`skin_weights.npz` も bin の値になる。中身は [package_v1_spec.md](./package_v1_spec.md) の 1b）。毎フレームの押し出しは実行側が行う。
 - 実測（深海郵便配達員、判定ではなく数値だけ）: 凸包への食い込み点数（剛体 → ケージ）。
   - カバン: 54613 → 42508
   - ランタン: 29004 → 23442

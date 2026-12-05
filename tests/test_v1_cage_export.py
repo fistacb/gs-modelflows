@@ -7,7 +7,7 @@ import numpy as np
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "gs-modeling" / "scripts"
 with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
-    from step7_build_v1_package import add_cage_bones, unpack_spark_skin_bin
+    from step7_build_v1_package import add_cage_bones, apply_skin_bin, map_bin_weights, unpack_spark_skin_bin
     from harmonic_dqs import pack_spark_skin_weights
 
 
@@ -35,8 +35,8 @@ class CageExportTest(unittest.TestCase):
             "pen_scale": 0.01, "damping": 0.5, "collide": ["thigh"]}]}
 
     def test_cage_bone_weights_and_colliders(self):
-        bones, names, W, cols, rep = add_cage_bones(self.doc, self.xyz, self.body_W, self.bones,
-                                                    self.xyz, self.bnames, self.W)
+        bones, names, W, cols, rep, Wb = add_cage_bones(self.doc, self.xyz, self.body_W, self.bones,
+                                                        self.xyz, self.bnames, self.W)
         self.assertEqual(names[-1], "cage_tent")
         b = bones["cage_tent"]
         self.assertEqual(b["parent"], "head")
@@ -48,10 +48,34 @@ class CageExportTest(unittest.TestCase):
         np.testing.assert_allclose(W.sum(1), 1.0, atol=1e-6)
         self.assertEqual([c["bone"] for c in cols], ["thigh_L"])
         self.assertEqual(rep["cages"]["cage_tent"]["splats"], 50)
+        # skin_weights.npz side: the cage column goes back onto its base bone
+        self.assertEqual(Wb.shape, (250, 3))
+        np.testing.assert_allclose(Wb[200:, 1], 1.0)
+
+    def test_bin_weights_replace_harmonic(self):
+        body_W = self.body_W.copy()
+        body_W[100:200, :3] = [0, 0.3, 0.7]                      # refined thigh weights
+        _, _, W, _, _, Wb = add_cage_bones(self.doc, self.xyz, body_W, self.bones, self.xyz, self.bnames, self.W)
+        np.testing.assert_allclose(W[100:200, :3], [[0, 0.3, 0.7]] * 100, atol=1e-6)
+        np.testing.assert_allclose(Wb[100:200], [[0, 0.3, 0.7]] * 100, atol=1e-6)
+
+    def test_twist_folds_into_forearm(self):
+        bw = np.array([[0.2, 0.5, 0.3]], np.float32)
+        out = map_bin_weights(bw, ["hand_L", "forearm_twist_L", "forearm_L"], ["forearm_L", "hand_L"])
+        np.testing.assert_allclose(out, [[0.8, 0.2]], atol=1e-6)
+        with self.assertRaises(ValueError):
+            map_bin_weights(bw, ["hand_L", "tail_0", "forearm_L"], ["forearm_L", "hand_L"])
+
+    def test_skin_bin_without_cages(self):
+        bw = np.zeros((250, 3), np.float32); bw[:, 2] = 1
+        W, hit = apply_skin_bin(self.xyz[:200], bw[:200], self.bnames, self.xyz, self.bnames, self.W)
+        self.assertEqual(int(hit.sum()), 200)
+        np.testing.assert_allclose(W[:200, 2], 1.0)
+        np.testing.assert_allclose(W[200:], self.W[200:])
 
     def test_unmatched_splats_keep_harmonic_weights(self):
         far = self.xyz + 0.5
-        _, _, W, _, rep = add_cage_bones(self.doc, far, self.body_W, self.bones, self.xyz, self.bnames, self.W)
+        _, _, W, _, rep, _ = add_cage_bones(self.doc, far, self.body_W, self.bones, self.xyz, self.bnames, self.W)
         self.assertEqual(rep["matched_splats"], 0)
         np.testing.assert_allclose(W[:, 3], 0.0)
 

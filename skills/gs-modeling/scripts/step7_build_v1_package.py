@@ -469,30 +469,82 @@ def unpack_spark_skin_bin(path: Path, n_bones: int) -> np.ndarray:
     return W / np.maximum(W.sum(1, keepdims=True), 1e-8)
 
 
+TWIST_FOLD_V1 = {"forearm_twist_L": {"forearm_L": 1.0}, "forearm_twist_R": {"forearm_R": 1.0}}
+
+
+def map_bin_weights(bin_W: np.ndarray, bin_bones: list, names: list, fold: dict | None = None) -> np.ndarray:
+    """Re-index (N, len(bin_bones)) skin weights onto the package bone list `names`.
+
+    Bin bones missing from `names` are split onto `fold[bone]` ({target: share}); the runtime-only
+    forearm_twist_L/R (harmonic_dqs.add_forearm_twist_bones) go to forearm_L/R. Rows are renormalized.
+    """
+    fold = {**TWIST_FOLD_V1, **(fold or {})}
+    col = {b: i for i, b in enumerate(names)}
+
+    def resolve(b, w, depth=0):
+        if b in col:
+            return {b: w}
+        if b not in fold or depth > 4:
+            raise ValueError(f"bin bone {b} is not in the package skeleton and has no fold target")
+        tgt = {t: v for t, v in fold[b].items() if v > 0}
+        s = sum(tgt.values())
+        out = {}
+        for t, v in tgt.items():
+            for tt, vv in resolve(t, w * v / s, depth + 1).items():
+                out[tt] = out.get(tt, 0.0) + vv
+        return out
+
+    out = np.zeros((len(bin_W), len(names)), np.float32)
+    for k, b in enumerate(bin_bones):
+        for t, v in resolve(b, 1.0).items():
+            out[:, col[t]] += bin_W[:, k] * v
+    return out / np.maximum(out.sum(1, keepdims=True), 1e-8)
+
+
+def apply_skin_bin(body_xyz: np.ndarray, body_W: np.ndarray, bin_bones: list, xyz: np.ndarray,
+                   bnames: list, W_mat: np.ndarray, fold: dict | None = None, match_tol: float = 0.002):
+    """Master splats within match_tol of a body splat take that splat's bin weights (stage 5 4c refined /
+    accessory-rigid); the rest (eyes, mouth, ...) keep W_mat. Returns (W, hit)."""
+    d, j = cKDTree(body_xyz).query(xyz)
+    hit = d <= match_tol
+    W = np.asarray(W_mat, np.float32).copy()
+    if hit.any():
+        W[hit] = map_bin_weights(body_W[j[hit]], bin_bones, bnames, fold)
+    return W, hit
+
+
 def add_cage_bones(cages_doc: dict, body_xyz: np.ndarray, body_W: np.ndarray, bones: dict,
                    xyz: np.ndarray, bnames: list, W_mat: np.ndarray, match_tol: float = 0.002):
     """Put the accessory cage bones of stage 5 4e (rigidify_accessories.py, <bin>_cages.json) into the package.
 
     body_xyz / body_W: the cage step's splats (body_base.ply, Blender world) and its unpacked skin bin
-    (skin_bones + cage bones). Each master splat takes the cage weight of its nearest body splat
-    (within match_tol); its harmonic weights are scaled by the rest. Returns (bones, bnames, W_mat,
-    colliders, report). The per-frame push-out is the runtime's job (reference: accessory_cage.CageSolver).
+    (skin_bones + cage bones). Each master splat near a body splat
+    (within match_tol) takes that splat's full bin weights (refined + rigid accessories + cages); the
+    rest keep W_mat. Returns (bones, bnames + cage bones, W with cage columns, colliders, report,
+    W on bnames with the cage columns folded onto their base bones). The per-frame push-out is the
+    runtime's job (reference: accessory_cage.CageSolver).
     """
     skin_bones = list(cages_doc["skin_bones"])
     cages = cages_doc["cages"]
-    d, j = cKDTree(body_xyz).query(xyz)
-    hit = d <= match_tol
+    bin_bones = skin_bones + [c["bone"] for c in cages]
+    base_names = list(bnames)
     bones = dict(bones)
     bnames = list(bnames)
-    cols = []
-    rep = {"matched_splats": int(hit.sum()), "master_splats": int(len(xyz)), "cages": {}}
+    rep = {"master_splats": int(len(xyz)), "cages": {}}
+    cage_fold = {}
     for c in cages:
         if c["bone"] in bones:
             raise ValueError(f"bone {c['bone']} already exists")
-        base = {b: float(w) for b, w in c["base_weights"].items() if w > 0}
-        missing = [b for b in base if b not in bones]
+        base = {}
+        for bb, w in c["base_weights"].items():          # forearm_twist_* -> forearm_*
+            if w <= 0:
+                continue
+            for t in (TWIST_FOLD_V1.get(bb) or {bb: 1.0}):
+                base[t] = base.get(t, 0.0) + float(w)
+        missing = [bb for bb in base if bb not in bones]
         if missing:
             raise ValueError(f"cage {c['name']}: base bones {missing} not in the skeleton")
+        cage_fold[c["bone"]] = base
         piv = np.asarray(c["pivot"], float)
         smp = np.asarray(c["samples"], float)
         tail = smp.mean(0) if len(smp) else piv - np.array([0.0, 0.0, 0.05])
@@ -513,19 +565,21 @@ def add_cage_bones(cages_doc: dict, body_xyz: np.ndarray, body_W: np.ndarray, bo
                 "samples": smp.round(5).tolist(),
             },
         }
-        w = np.zeros(len(xyz), np.float32)
-        w[hit] = body_W[j[hit], c["bone_index"]]
-        cols.append(w)
         bnames.append(c["bone"])
-        rep["cages"][c["bone"]] = {"splats": int((w >= 0.5).sum()), "parent": bones[c["bone"]]["parent"]}
-    Wc = np.stack(cols, 1) if cols else np.zeros((len(xyz), 0), np.float32)
-    W_new = np.concatenate([W_mat * (1.0 - Wc.sum(1, keepdims=True)).clip(0, 1), Wc], 1).astype(np.float32)
-    W_new /= np.maximum(W_new.sum(1, keepdims=True), 1e-8)
+    # skin_weights.npz: bin weights with each cage column folded back onto its base bones
+    W_base, hit = apply_skin_bin(body_xyz, body_W, bin_bones, xyz, base_names, W_mat, cage_fold, match_tol)
+    # skin_weights_cage.npz: bin weights with the cage columns kept
+    W_pad = np.concatenate([np.asarray(W_mat, np.float32), np.zeros((len(xyz), len(cages)), np.float32)], 1)
+    W_new, _ = apply_skin_bin(body_xyz, body_W, bin_bones, xyz, bnames, W_pad, None, match_tol)
+    rep["matched_splats"] = int(hit.sum())
+    for c in cages:
+        rep["cages"][c["bone"]] = {"splats": int((W_new[:, bnames.index(c["bone"])] >= 0.5).sum()),
+                                   "parent": bones[c["bone"]]["parent"]}
     # limb capsules (radius = p60 distance of the bone's own splats to its segment, as CageSolver measures)
     prefixes = tuple({p for c in cages for p in c.get("collide", LIMB_PREFIXES_V1)})
-    owner = np.argmax(W_mat, 1)
+    owner = np.argmax(W_base, 1)
     colliders = []
-    for bi, b in enumerate(bnames[:W_mat.shape[1]]):
+    for bi, b in enumerate(base_names):
         if not prefixes or not b.startswith(prefixes) or b not in bones:
             continue
         h, tl = np.asarray(bones[b]["head"], float), np.asarray(bones[b]["tail"], float)
@@ -536,7 +590,7 @@ def add_cage_bones(cages_doc: dict, body_xyz: np.ndarray, body_W: np.ndarray, bo
         t = np.clip(((pts - h) @ ab) / max(float(ab @ ab), 1e-12), 0, 1)
         r = float(np.percentile(np.linalg.norm(pts - (h + t[:, None] * ab), axis=1), 60))
         colliders.append({"bone": b, "shape": "capsule_head_tail", "radius": round(r, 5)})
-    return bones, bnames, W_new, colliders, rep
+    return bones, bnames, W_new, colliders, rep, W_base
 
 
 def main():
@@ -545,6 +599,10 @@ def main():
     ap.add_argument("--cages", default=None,
                     help="stage 5 4e cage sidecar (<bin>_cages.json); default: config rig.cages_json. "
                          "The skin bin of the same stem and body_base.ply must sit next to it.")
+    ap.add_argument("--skin-bin", default=None,
+                    help="stage 5 4c skin bin without cages (e.g. body_skin_acc_refined.bin) to put into "
+                         "skin_weights.npz; default: config rig.skin_bin. The .npz of the same stem (bone_names) "
+                         "and body_base.ply must sit next to it. Ignored when --cages is given.")
     args = ap.parse_args()
     cfg = load_config(args.config)
     root = Path(cfg["work_dir"])
@@ -821,7 +879,7 @@ def main():
         body_W = unpack_spark_skin_bin(cbin, n_all)
         if len(body_W) != len(body_xyz):
             raise SystemExit(f"[Cage] {cbin.name} / body_base.ply size mismatch")
-        cbones, cnames, W_cage, colliders, crep = add_cage_bones(cdoc, body_xyz, body_W, bones, xyz, bnames, W_mat)
+        cbones, cnames, W_cage, colliders, crep, W_mat = add_cage_bones(cdoc, body_xyz, body_W, bones, xyz, bnames, W_mat)
         cage_doc = {
             "schema_version": "1.0",
             "convention": rig_skeleton["convention"],
@@ -842,6 +900,30 @@ def main():
         (ver_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
         print(f"[Cage] {meta['cage_bones']} ({crep['matched_splats']}/{crep['master_splats']} splats matched), "
               f"{len(colliders)} colliders -> rig_cage_bones.json, skin_weights_cage.npz", flush=True)
+    skin_bin = None if cages_path else (args.skin_bin or (cfg.get("rig") or {}).get("skin_bin"))
+    if skin_bin:
+        skin_bin = Path(skin_bin)
+        if W_mat is None:
+            raise SystemExit("[SkinBin] harmonic weights are needed as the fallback for unmatched splats")
+        snpz = skin_bin.with_suffix(".npz")
+        if not snpz.exists():
+            raise SystemExit(f"[SkinBin] {snpz.name} (bone_names) not found next to {skin_bin.name}")
+        sbones = [str(b) for b in np.load(snpz)["bone_names"]]
+        if any(b.startswith("cage_") for b in sbones):
+            raise SystemExit("[SkinBin] bin has cage bones; pass its <bin>_cages.json with --cages instead")
+        base, _ = read_ply(skin_bin.parent / "body_base.ply")
+        body_xyz = np.column_stack([base["x"], base["z"], -base["y"]]).astype(np.float32)   # Spark -> Blender
+        body_W = unpack_spark_skin_bin(skin_bin, len(sbones))
+        if len(body_W) != len(body_xyz):
+            raise SystemExit(f"[SkinBin] {skin_bin.name} / body_base.ply size mismatch")
+        W_mat, hit = apply_skin_bin(body_xyz, body_W, sbones, xyz, bnames, W_mat)
+        meta["skin_source"] = {"skin_bin": skin_bin.name, "matched_splats": int(hit.sum()), "master_splats": int(len(xyz))}
+        (ver_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        print(f"[SkinBin] {skin_bin.name}: {int(hit.sum())}/{len(xyz)} splats take the bin weights", flush=True)
+    elif cages_path:
+        meta["skin_source"] = {"skin_bin": cbin.name, "matched_splats": crep["matched_splats"],
+                               "master_splats": crep["master_splats"], "cage_columns_folded": True}
+        (ver_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     if W_mat is not None:
         np.savez_compressed(ver_dir / "skin_weights.npz", bone_names=np.array(bnames), weights=W_mat.astype(np.float32))
         print(f"Saved precomputed skin_weights.npz ({W_mat.shape})")

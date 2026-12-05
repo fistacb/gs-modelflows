@@ -24,14 +24,16 @@
 - 書き出し: 4e の後に step7 をもう一度回す。
   `python step7_build_v1_package.py --config <cfg> --cages <spark_demo>/frames/qa_suite_<asset>_anim/body_skin_cage_cages.json`
   （config の `rig.cages_json` でもよい。同じ名前の `.bin` と `body_base.ply` が同じフォルダに要る）
-- `rig_skeleton.json` と `skin_weights.npz` は変えない（Gate 3 と既存の読み手はケージ骨を知らないまま）。
+- `rig_skeleton.json` は変えない（Gate 3 と既存の読み手はケージ骨を知らないまま）。`skin_weights.npz` の骨の列も変えない。
 - `rig_cage_bones.json`:
   - `bones.<cage_名前>`: `parent`（base ウェイトが最大の骨）、`head` = 回転の中心（pivot）、`tail` = サンプル点の重心、`limits_deg` = ±`max_deg`、`cage` = {`accessory`, `base_weights`, `max_deg`, `spring_rad`, `pen_scale`, `damping`, `collide`（骨名の前方一致）, `samples`（食い込みを測る点、最大 400）}
   - `colliders`: `[{bone, shape: "capsule_head_tail", radius}]`。骨の head–tail の線分のカプセル。半径はその骨の点（ウェイト最大）から線分までの距離の 60 パーセンタイル。
   - `solver`: 解き方の要約。毎フレーム、`base_weights` の DQ 混ぜ合わせで基準の姿勢を出し、`head` を中心に `max_deg` 以内で回して、`collide` に当たるコライダー（`base_weights` が 0.1 を超える骨は除く）から `samples` を押し出す。静止時の食い込みは差し引く。
-- `skin_weights_cage.npz`: 列は `skin_weights.npz` の骨＋ケージ骨。ケージの点は各ケージ骨 1.0（4e の bin の値を最寄りの点から写す。距離 2 mm 以内）。
-- `meta.json`: `files.cage_bones`・`files.skin_weights_cage`、`cage_bones`（骨名）、`cage_source`（元の json・bin、写せた点数、ケージごとの点数と親）。
-- 4c の再調整（`body_skin_refined.bin`）は v1 のウェイトに入らない（v1 は step7 の調和ウェイト）。ケージの列だけを写す。
+- ウェイトの値は 4e の bin（4c の再調整＋4d の剛体＋ケージ）を、最寄りの `body_base.ply` の点から写す（距離 2 mm 以内）。届かない点（目・口など）は step7 の調和ウェイトのまま。bin の `forearm_twist_L/R`（実行時に足す骨）は `forearm_L/R` に足し込む。
+  - `skin_weights.npz`: ケージ骨の列は、そのケージの `base_weights` の骨に戻して足す。
+  - `skin_weights_cage.npz`: 列は `skin_weights.npz` の骨＋ケージ骨。ケージの点は各ケージ骨 1.0。
+- `meta.json`: `files.cage_bones`・`files.skin_weights_cage`、`cage_bones`（骨名）、`cage_source`（元の json・bin、写せた点数、ケージごとの点数と親）、`skin_source`（ウェイトの元の bin と写せた点数）。
+- ケージを使わず 4c・4d で止めたときは `--skin-bin <spark_demo>/frames/qa_suite_<asset>_anim/body_skin_acc_refined.bin`（config の `rig.skin_bin` でもよい）。同じ名前の `.npz`（`bone_names`、4c が書く）と `body_base.ply` が同じフォルダに要る。写し方は上と同じで、`skin_weights.npz` だけが変わる。ケージ骨のある bin を渡すとエラーで止まる。
 
 ## 2. ローカル実行環境リファレンス（環境変数ベース）
 - **Python**: `python` 3.10+（`numpy`, `scipy`, `pillow`, `imageio` 等。`pip install -e ".[all]"` で導入）
