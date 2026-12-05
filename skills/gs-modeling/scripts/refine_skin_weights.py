@@ -12,7 +12,9 @@ lengths are kept across all the selected poses.
 
 The posed position is linear blend skinning (an approximation of DQS used only for the gradient);
 the accept / reject check uses the real DQS on the selected poses. The rigid cranium (head ~ 1.0)
-is never touched. Numbers only -- no visual judgement.
+is never touched, and neither are accessories given by `--lock-labels` (from rigidify_accessories.py);
+for those the result is also rejected if the tears on edges touching any one accessory increase.
+Numbers only -- no visual judgement.
 
 Inputs : frames/qa_suite_<asset>_anim/{body_base.ply, body_skin.bin}, qa/basic_motion_poses.npz
 Outputs: frames/qa_suite_<asset>_anim/body_skin_refined.bin   (same layout as body_skin.bin)
@@ -103,6 +105,8 @@ def main():
     ap.add_argument("--lam-smooth", type=float, default=0.5)
     ap.add_argument("--cache", default=None, help="Optional npz to cache the frame selection / before stats between runs")
     ap.add_argument("--head-lock", type=float, default=0.995, help="Splats with head weight >= this are frozen (rigid cranium)")
+    ap.add_argument("--lock-labels", default=None,
+                    help="accessory_labels.npy (in frames/qa_suite_<asset>_anim/ or a path): splats with label > 0 are frozen")
     args = ap.parse_args()
 
     t_all = time.perf_counter()
@@ -135,6 +139,18 @@ def main():
     Wo0 = W0[op]
     rot_o = rot[op]
     ones = np.ones(len(op), bool)
+    lab_o = np.zeros(len(op), np.int64)
+    if args.lock_labels:
+        lp = Path(args.lock_labels)
+        lp = lp if lp.exists() else src_dir / args.lock_labels
+        lab_all = np.load(lp)
+        if len(lab_all) != n:
+            sys.exit("[Refine] lock labels / body_base.ply size mismatch")
+        lab_o = lab_all[op].astype(np.int64)
+    acc_ids = [int(a) for a in np.unique(lab_o) if a > 0]
+    acc_edge = {a: (lab_o[ea] == a) | (lab_o[eb] == a) for a in acc_ids}
+    if acc_ids:
+        print(f"[Refine] locked accessories {acc_ids}: {int((lab_o > 0).sum())} opaque splats", flush=True)
 
     def dqs(Wm, fi):
         p, _ = deform_dqs(xo, rot_o, skin_bones, Wm, xforms(PR[fi], Pt[fi], skin_bones), ones)
@@ -146,14 +162,22 @@ def main():
     if cache is not None and cache.exists():
         C = np.load(cache)
         sel, bad0, torn0, p990, bad_pt = C["sel"], int(C["bad0"]), int(C["torn0"]), float(C["p990"]), C["bad_pt"]
+        acc_t0 = {a: int(v) for a, v in zip(C["acc_ids"], C["acc_torn"])} if "acc_ids" in C else None
+        if acc_t0 is None or sorted(acc_t0) != acc_ids:
+            sys.exit("[Refine] cache was made with other lock labels; delete it")
     def bad_stats(Wm):
         tot_bad, tot_torn, p99 = 0, 0, []
+        acc_torn = {a: 0 for a in acc_ids}
         bad_pt = np.zeros(len(op), bool)
         for fi in sel:
             r = edge_ratios(dqs(Wm, fi), ea, eb, l0)
             b = (r > args.bad_hi) | (r < args.bad_lo)
             bad_pt[ea[b]] = True; bad_pt[eb[b]] = True
-            tot_bad += int(b.sum()); tot_torn += int((r > 1.8).sum()); p99.append(float(np.percentile(r, 99)))
+            torn = r > 1.8
+            tot_bad += int(b.sum()); tot_torn += int(torn.sum()); p99.append(float(np.percentile(r, 99)))
+            for a in acc_ids:
+                acc_torn[a] += int((torn & acc_edge[a]).sum())
+        bad_stats.acc_torn = acc_torn
         return tot_bad, tot_torn, float(np.mean(p99)), bad_pt
 
     if cache is None or not cache.exists():
@@ -172,8 +196,10 @@ def main():
         print(f"[Refine] selected {len(sel)} frames from {sorted(set(str(Pseg[s]) for s in sel))} ({time.perf_counter() - t0:.1f}s)", flush=True)
 
         bad0, torn0, p990, bad_pt = bad_stats(Wo0)
+        acc_t0 = dict(bad_stats.acc_torn)
         if cache is not None:
-            np.savez_compressed(cache, sel=sel, bad0=bad0, torn0=torn0, p990=p990, bad_pt=bad_pt)
+            np.savez_compressed(cache, sel=sel, bad0=bad0, torn0=torn0, p990=p990, bad_pt=bad_pt,
+                                acc_ids=np.array(acc_ids, np.int64), acc_torn=np.array([acc_t0[a] for a in acc_ids], np.int64))
     print(f"[Refine] before: bad edges {bad0}, torn(>1.8) {torn0}, mean p99 {p990:.3f} over {len(sel)} frames", flush=True)
 
     # --- free set: problem splats + dilation, minus rigid cranium ---
@@ -182,6 +208,7 @@ def main():
         free[nb[free, 1:].reshape(-1)] = True
     if head_i >= 0:
         free &= Wo0[:, head_i] < args.head_lock
+    free &= lab_o == 0
     F = np.where(free)[0]
     if len(F) == 0:
         print("[Refine] nothing to refine", flush=True)
@@ -289,9 +316,12 @@ def main():
         np.add.at(Wq, (np.arange(n), np.clip(idx, 0, n_b - 1)), np.where(idx < n_b, wv, 0.0))
     Wq /= np.maximum(Wq.sum(1, keepdims=True), 1e-8)
     bad1, torn1, p991, _ = bad_stats(Wq[op])
+    acc_t1 = dict(bad_stats.acc_torn)
     print(f"[Refine] after : bad edges {bad1}, torn(>1.8) {torn1}, mean p99 {p991:.3f}", flush=True)
+    if acc_ids:
+        print(f"[Refine] accessory torn before {acc_t0} after {acc_t1}", flush=True)
 
-    accepted = (bad1 < bad0) and (torn1 <= torn0)
+    accepted = (bad1 < bad0) and (torn1 <= torn0) and all(acc_t1[a] <= acc_t0[a] for a in acc_ids)
     report = {
         "asset_id": asset_id, "poses_file": str(pose_path), "start_skin_bin": args.skin_bin,
         "selected_frames": int(len(sel)), "selected_segments": sorted(set(str(Pseg[s]) for s in sel)),
@@ -301,20 +331,25 @@ def main():
             "before": {"bad_edges": bad0, "torn_gt1p8": torn0, "mean_p99": round(p990, 4)},
             "after": {"bad_edges": bad1, "torn_gt1p8": torn1, "mean_p99": round(p991, 4)},
         },
+        "lock_labels": args.lock_labels,
+        "accessory_torn_gt1p8": {str(a): {"before": acc_t0[a], "after": acc_t1[a]} for a in acc_ids},
         "mean_abs_weight_change_free": round(float(np.abs(wc - w0c).sum(1).mean()), 4),
         "accepted": bool(accepted),
         "notes": "Numbers only. Edge = kNN(8) edge on opaque splats; bad = ratio outside [bad_lo, bad_hi]. "
                  "Rejected results are not written as the refined skin.",
     }
+    default_out = args.out_bin == "body_skin_refined.bin"
+    npz_name = "skin_weights_refined.npz" if default_out else Path(args.out_bin).with_suffix(".npz").name
+    rep_name = "skin_refine_report.json" if default_out else f"skin_refine_report_{Path(args.out_bin).stem}.json"
     qa_dir = work / "qa"; qa_dir.mkdir(parents=True, exist_ok=True)
-    (qa_dir / "skin_refine_report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    (qa_dir / rep_name).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     if accepted:
         packed.tofile(src_dir / args.out_bin)
-        np.savez_compressed(src_dir / "skin_weights_refined.npz", bone_names=np.asarray(skin_bones), weights=Wq.astype(np.float32))
+        np.savez_compressed(src_dir / npz_name, bone_names=np.asarray(skin_bones), weights=Wq.astype(np.float32))
         print(f"[Refine] accepted -> {src_dir / args.out_bin}", flush=True)
     else:
         print("[Refine] not accepted (numbers did not improve); nothing written", flush=True)
-    print(f"[Refine] report -> {qa_dir / 'skin_refine_report.json'} | total {time.perf_counter() - t_all:.1f}s", flush=True)
+    print(f"[Refine] report -> {qa_dir / rep_name} | total {time.perf_counter() - t_all:.1f}s", flush=True)
 
 
 if __name__ == "__main__":

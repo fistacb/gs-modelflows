@@ -185,6 +185,18 @@ def main():
     is_hand = np.array([b.startswith("hand_") or b.startswith("forearm_twist_") for b in m_owner])
     is_torso = m_group == "torso"
 
+    # accessories (rigidify_accessories.py): per-accessory edges, numbers only
+    acc_names = [a["name"] for a in ((cfg.get("rig") or {}).get("accessories") or [])]
+    acc_lab_path = src_dir / "accessory_labels.npy"
+    m_acc = np.zeros(len(m_idx), np.int64)
+    if acc_names and acc_lab_path.exists():
+        lab_all = np.load(acc_lab_path)
+        if len(lab_all) == n_pts:
+            m_acc = lab_all[m_idx].astype(np.int64)
+    acc_list = [(i, nm) for i, nm in enumerate(acc_names, 1) if (m_acc == i).sum() >= 20]
+    acc_in = {nm: (m_acc[e_a] == i) & (m_acc[e_b] == i) for i, nm in acc_list}
+    acc_touch = {nm: (m_acc[e_a] == i) | (m_acc[e_b] == i) for i, nm in acc_list}
+
     def group_cov_det(p: np.ndarray, g: str) -> float:
         sel = p[m_group == g]
         c = np.cov((sel - sel.mean(axis=0)).T)
@@ -459,6 +471,9 @@ def main():
               "group_stretch_p99_max": {g: 0.0 for g in groups},
               "floor_pts_below_5mm_max": 0, "hand_torso_contacts_max_delta": 0,
               "frame_pop_max_rel_height": 0.0, "frame_pop_p999_max_rel_height": 0.0}
+        if acc_list:
+            st["accessory"] = {nm: {"inside_stretch_p99_max": 0.0, "inside_bad_edges_max": 0,
+                                    "touching_torn_gt1p8_max": 0, "touching_collapsed_lt0p4_max": 0} for _, nm in acc_list}
         for fi in range(nf):
             u = fi / (nf - 1)
             lr, shift = fn(u)
@@ -488,6 +503,13 @@ def main():
                 rs = group_cov_det(p, g) / rest_size[g]
                 mm = st["group_size_ratio_minmax"][g]
                 mm[0], mm[1] = min(mm[0], rs), max(mm[1], rs)
+            for _, nm in acc_list:
+                a, ri, rt = st["accessory"][nm], ratio[acc_in[nm]], ratio[acc_touch[nm]]
+                if len(ri):
+                    a["inside_stretch_p99_max"] = max(a["inside_stretch_p99_max"], float(np.percentile(ri, 99)))
+                    a["inside_bad_edges_max"] = max(a["inside_bad_edges_max"], int(((ri > 1.4) | (ri < 0.6)).sum()))
+                a["touching_torn_gt1p8_max"] = max(a["touching_torn_gt1p8_max"], int((rt > 1.8).sum()))
+                a["touching_collapsed_lt0p4_max"] = max(a["touching_collapsed_lt0p4_max"], int((rt < 0.4).sum()))
             st["floor_pts_below_5mm_max"] = max(st["floor_pts_below_5mm_max"], int((p[:, 2] < rest_foot_z - 0.005).sum()))
             st["hand_torso_contacts_max_delta"] = max(st["hand_torso_contacts_max_delta"], hand_torso_contacts(p) - rest_contacts)
             if prev is not None:
@@ -500,6 +522,8 @@ def main():
                 st[k] = round(v, 4)
         st["group_stretch_p99_max"] = {g: round(v, 3) for g, v in st["group_stretch_p99_max"].items()}
         st["group_size_ratio_minmax"] = {g: [round(a, 3), round(b, 3)] for g, (a, b) in st["group_size_ratio_minmax"].items()}
+        for a in st.get("accessory", {}).values():
+            a["inside_stretch_p99_max"] = round(a["inside_stretch_p99_max"], 3)
         metrics.append(st)
         print(f"[BasicSet] {code} {label}: stretch_p99={st['stretch_p99_max']:.3f} torn={st['torn_edges_gt1p8_max']} "
               f"collapsed={st['collapsed_edges_lt0p4_max']} floor={st['floor_pts_below_5mm_max']} "
@@ -524,7 +548,9 @@ def main():
         "height_m": round(height, 4), "rest_hand_torso_contacts": rest_contacts,
         "notes": "Numbers only. stretch = posed/rest kNN edge length on a splat subsample; group_size_ratio = posed/rest "
                  "covariance size (~1.0 = volume kept, >1 bulge, <1 collapse); floor = splats >5mm below rest floor after ground snap; "
-                 "frame_pop = max per-splat displacement between consecutive frames / body height.",
+                 "frame_pop = max per-splat displacement between consecutive frames / body height; "
+                 "accessory (if accessory_labels.npy exists): inside = both edge ends in the accessory (rigid -> ~1.0), "
+                 "touching = at least one end in it (the seam with the body).",
         "segments": metrics, "lr_stretch_ratio": sym,
     }
     report["skin_bin"] = args.skin_bin
