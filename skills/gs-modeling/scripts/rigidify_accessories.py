@@ -207,25 +207,7 @@ def main():
                           "base_weights": {skin_bones[b]: float(w_rigid[b]) for b in range(n_b) if w_rigid[b] > 0},
                           "pivot": [float(v) for v in piv], "samples": smp.astype(float).round(5).tolist(),
                           **{kk: (list(acc[kk]) if kk == "collide" else acc[kk]) for kk in CAGE_KNOBS if kk in acc}})
-        if acc.get("hang"):
-            # weights only: base weights at the top, fading by height into the weights of the body
-            # behind/next to the part, so it bends with that body and shares its seam
-            o = idx[opac[idx] > 0.25] if (opac[idx] > 0.25).sum() >= 50 else idx
-            ztop = np.percentile(xyz[o, 2], 99.5)
-            t = np.clip((ztop - xyz[idx, 2]) / acc.get("hang_drop", 0.15), 0.0, 1.0)
-            f = (t * t * (3 - 2 * t))[:, None]
-            dk, jk = body_tree.query(xyz[idx], k=acc.get("hang_k", 16))
-            iw = 1.0 / np.maximum(dk, 1e-4); iw /= iw.sum(1, keepdims=True)
-            W_body = (W[body_idx[jk]] * iw[..., None]).sum(1)
-            Wh = (1 - f) * w_rigid[None] + f * W_body
-            _, ja = cKDTree(xyz[idx]).query(xyz[idx], k=min(8, len(idx)))
-            for _ in range(acc.get("hang_smooth", 3)):         # even out neighbouring splats
-                Wh = 0.5 * Wh + 0.5 * Wh[ja].mean(1)
-            W_new[idx, :n_b] = Wh / Wh.sum(1, keepdims=True)
-            a = 1 - f
-            entry["hang"] = {"ztop": round(float(ztop), 3), "follow_body_mean": round(float(f.mean()), 3),
-                             "body_dist_median": round(float(np.median(dk[:, 0])), 4)}
-        elif bw > 0 and len(ok_body):
+        if bw > 0 and len(ok_body):
             dc, jc = cKDTree(xyz[ok_body]).query(xyz[idx])
             a = np.clip(dc / bw, 0.0, 1.0)[:, None]
             W_new[idx] = a * w_tgt[None] + (1 - a) * W_new[ok_body[jc]]
