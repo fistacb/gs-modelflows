@@ -95,6 +95,7 @@
   2. `refine_skin_weights.py --lock-labels`
   3. ケージ付きで `rigidify_accessories.py` を **最後に 1 回**
   4. 撮影
+  5. `step7_build_v1_package.py --cages <bin>_cages.json` で `v1/` に書き出す
 
   ケージ骨の入った bin・姿勢（`<bin>_cages.json` がある、または `cage_` 骨がある）から `refine_skin_weights.py` や `rigidify_accessories.py` をやり直そうとすると、エラーで止まる。ケージ前の bin（例: `body_skin_acc_refined.bin`）から始め直す。
   ```
@@ -109,7 +110,8 @@
   - `deg_max`: 最大の回転角
   - `pen_pts_before/after_max`: 押し出す前と後の、食い込み点数の最大
   - `pen_depth_before/after_max`: 同じく、食い込みの深さの最大
-- 使えるのは `render_basic_motion_set.py` だけ。`render_standard_qa_video.py` と `v1/` パッケージは、ケージ骨を知らない。
+- 押し出しを撮れるのは `render_basic_motion_set.py` だけ。`render_standard_qa_video.py` はケージ骨を知らない。
+- `v1/` パッケージへは、最後に step7 を `--cages <bin>_cages.json` 付きで回して書き出す（`rig_cage_bones.json`・`skin_weights_cage.npz`。中身は [package_v1_spec.md](./package_v1_spec.md) の 1b）。毎フレームの押し出しは実行側が行う。
 - 実測（深海郵便配達員、判定ではなく数値だけ）: 凸包への食い込み点数（剛体 → ケージ）。
   - カバン: 54613 → 42508
   - ランタン: 29004 → 23442

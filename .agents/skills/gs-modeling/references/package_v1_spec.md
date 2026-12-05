@@ -12,8 +12,26 @@
 ├── rig_skeleton.json       # ボーン階層・統一ローカル軸 ([1,0,0,0])・可動域リミッター (limits_deg)
 ├── rig_cages.obj           # 3D連結成分ごとに自動生成した超ローポリケージ（マージン付き）
 ├── control_points.json     # 変身・変形・適応Smooth制御ポイント
+├── skin_weights.npz        # 調和 DQS ウェイト（bone_names, weights）
+├── rig_cage_bones.json     # （任意）装飾品のケージ骨・コライダー・解き方（段階 5 の 4e）
+├── skin_weights_cage.npz   # （任意）skin_weights.npz にケージ骨の列を足したもの
 └── exports/                # 最終成果物のみ（中間ファイル禁止: .mp4, .3mf 等）
 ```
+
+### 1b. ケージ骨（任意、段階 5 の 4e の後）
+
+- 揺れる・逃げる装飾品（`rig.accessories` の `cage: true`。種類は `hanging`・`dangling` など）は、リグがケージ骨と設定を持ち、毎フレームの解きは実行側（ランタイム）が行う。VRM のスプリングボーン＋コライダーと同じ分け方。参照実装は [accessory_cage.py](../scripts/accessory_cage.py) の `CageSolver`。
+- 書き出し: 4e の後に step7 をもう一度回す。
+  `python step7_build_v1_package.py --config <cfg> --cages <spark_demo>/frames/qa_suite_<asset>_anim/body_skin_cage_cages.json`
+  （config の `rig.cages_json` でもよい。同じ名前の `.bin` と `body_base.ply` が同じフォルダに要る）
+- `rig_skeleton.json` と `skin_weights.npz` は変えない（Gate 3 と既存の読み手はケージ骨を知らないまま）。
+- `rig_cage_bones.json`:
+  - `bones.<cage_名前>`: `parent`（base ウェイトが最大の骨）、`head` = 回転の中心（pivot）、`tail` = サンプル点の重心、`limits_deg` = ±`max_deg`、`cage` = {`accessory`, `base_weights`, `max_deg`, `spring_rad`, `pen_scale`, `damping`, `collide`（骨名の前方一致）, `samples`（食い込みを測る点、最大 400）}
+  - `colliders`: `[{bone, shape: "capsule_head_tail", radius}]`。骨の head–tail の線分のカプセル。半径はその骨の点（ウェイト最大）から線分までの距離の 60 パーセンタイル。
+  - `solver`: 解き方の要約。毎フレーム、`base_weights` の DQ 混ぜ合わせで基準の姿勢を出し、`head` を中心に `max_deg` 以内で回して、`collide` に当たるコライダー（`base_weights` が 0.1 を超える骨は除く）から `samples` を押し出す。静止時の食い込みは差し引く。
+- `skin_weights_cage.npz`: 列は `skin_weights.npz` の骨＋ケージ骨。ケージの点は各ケージ骨 1.0（4e の bin の値を最寄りの点から写す。距離 2 mm 以内）。
+- `meta.json`: `files.cage_bones`・`files.skin_weights_cage`、`cage_bones`（骨名）、`cage_source`（元の json・bin、写せた点数、ケージごとの点数と親）。
+- 4c の再調整（`body_skin_refined.bin`）は v1 のウェイトに入らない（v1 は step7 の調和ウェイト）。ケージの列だけを写す。
 
 ## 2. ローカル実行環境リファレンス（環境変数ベース）
 - **Python**: `python` 3.10+（`numpy`, `scipy`, `pillow`, `imageio` 等。`pip install -e ".[all]"` で導入）

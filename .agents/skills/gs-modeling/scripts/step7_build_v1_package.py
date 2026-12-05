@@ -452,9 +452,99 @@ def refine_joints_to_cross_sections(bones: dict, xyz_op: np.ndarray, torso_cx: f
                         bones[rname][end] = [torso_cx - ax, ay, az]
 
 
+CAGE_KNOBS_V1 = ("max_deg", "spring_rad", "pen_scale", "damping")
+LIMB_PREFIXES_V1 = ("thigh", "shin", "foot", "upper_arm", "forearm", "hand")
+
+
+def unpack_spark_skin_bin(path: Path, n_bones: int) -> np.ndarray:
+    """Inverse of harmonic_dqs.pack_spark_skin_weights: (N, 4) uint16 -> (N, n_bones) float32."""
+    packed = np.fromfile(path, dtype=np.uint16).reshape(-1, 4)
+    n = len(packed)
+    W = np.zeros((n, n_bones), np.float32)
+    for k in range(4):
+        idx = (packed[:, k] >> 8).astype(np.int64)
+        wv = (packed[:, k] & 255).astype(np.float32)
+        ok = idx < n_bones
+        np.add.at(W, (np.arange(n)[ok], idx[ok]), wv[ok])
+    return W / np.maximum(W.sum(1, keepdims=True), 1e-8)
+
+
+def add_cage_bones(cages_doc: dict, body_xyz: np.ndarray, body_W: np.ndarray, bones: dict,
+                   xyz: np.ndarray, bnames: list, W_mat: np.ndarray, match_tol: float = 0.002):
+    """Put the accessory cage bones of stage 5 4e (rigidify_accessories.py, <bin>_cages.json) into the package.
+
+    body_xyz / body_W: the cage step's splats (body_base.ply, Blender world) and its unpacked skin bin
+    (skin_bones + cage bones). Each master splat takes the cage weight of its nearest body splat
+    (within match_tol); its harmonic weights are scaled by the rest. Returns (bones, bnames, W_mat,
+    colliders, report). The per-frame push-out is the runtime's job (reference: accessory_cage.CageSolver).
+    """
+    skin_bones = list(cages_doc["skin_bones"])
+    cages = cages_doc["cages"]
+    d, j = cKDTree(body_xyz).query(xyz)
+    hit = d <= match_tol
+    bones = dict(bones)
+    bnames = list(bnames)
+    cols = []
+    rep = {"matched_splats": int(hit.sum()), "master_splats": int(len(xyz)), "cages": {}}
+    for c in cages:
+        if c["bone"] in bones:
+            raise ValueError(f"bone {c['bone']} already exists")
+        base = {b: float(w) for b, w in c["base_weights"].items() if w > 0}
+        missing = [b for b in base if b not in bones]
+        if missing:
+            raise ValueError(f"cage {c['name']}: base bones {missing} not in the skeleton")
+        piv = np.asarray(c["pivot"], float)
+        smp = np.asarray(c["samples"], float)
+        tail = smp.mean(0) if len(smp) else piv - np.array([0.0, 0.0, 0.05])
+        if np.linalg.norm(tail - piv) < 1e-3:
+            tail = piv - np.array([0.0, 0.0, 0.05])
+        mx = float(c.get("max_deg", 60.0))
+        bones[c["bone"]] = {
+            "parent": max(base, key=base.get),
+            "head": [round(float(v), 5) for v in piv],
+            "tail": [round(float(v), 5) for v in tail],
+            "rest_quat_wxyz": [1.0, 0.0, 0.0, 0.0],
+            "limits_deg": {"x": [-mx, mx], "y": [-mx, mx], "z": [-mx, mx]},
+            "cage": {
+                "accessory": c["name"],
+                "base_weights": base,
+                **{k: c[k] for k in CAGE_KNOBS_V1 if k in c},
+                "collide": list(c.get("collide", LIMB_PREFIXES_V1)),
+                "samples": smp.round(5).tolist(),
+            },
+        }
+        w = np.zeros(len(xyz), np.float32)
+        w[hit] = body_W[j[hit], c["bone_index"]]
+        cols.append(w)
+        bnames.append(c["bone"])
+        rep["cages"][c["bone"]] = {"splats": int((w >= 0.5).sum()), "parent": bones[c["bone"]]["parent"]}
+    Wc = np.stack(cols, 1) if cols else np.zeros((len(xyz), 0), np.float32)
+    W_new = np.concatenate([W_mat * (1.0 - Wc.sum(1, keepdims=True)).clip(0, 1), Wc], 1).astype(np.float32)
+    W_new /= np.maximum(W_new.sum(1, keepdims=True), 1e-8)
+    # limb capsules (radius = p60 distance of the bone's own splats to its segment, as CageSolver measures)
+    prefixes = tuple({p for c in cages for p in c.get("collide", LIMB_PREFIXES_V1)})
+    owner = np.argmax(W_mat, 1)
+    colliders = []
+    for bi, b in enumerate(bnames[:W_mat.shape[1]]):
+        if not prefixes or not b.startswith(prefixes) or b not in bones:
+            continue
+        h, tl = np.asarray(bones[b]["head"], float), np.asarray(bones[b]["tail"], float)
+        pts = xyz[owner == bi].astype(float)
+        if len(pts) < 30:
+            continue
+        ab = tl - h
+        t = np.clip(((pts - h) @ ab) / max(float(ab @ ab), 1e-12), 0, 1)
+        r = float(np.percentile(np.linalg.norm(pts - (h + t[:, None] * ab), axis=1), 60))
+        colliders.append({"bone": b, "shape": "capsule_head_tail", "radius": round(r, 5)})
+    return bones, bnames, W_new, colliders, rep
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=None)
+    ap.add_argument("--cages", default=None,
+                    help="stage 5 4e cage sidecar (<bin>_cages.json); default: config rig.cages_json. "
+                         "The skin bin of the same stem and body_base.ply must sit next to it.")
     args = ap.parse_args()
     cfg = load_config(args.config)
     root = Path(cfg["work_dir"])
@@ -714,10 +804,47 @@ def main():
     try:
         import harmonic_dqs as hdqs
         bnames, W_mat = hdqs.compute_harmonic_skin_weights(xyz, bones, np.ones(len(xyz), dtype=bool))
+    except Exception as exc:
+        bnames, W_mat = None, None
+        print(f"[Warn] Skipped precomputing skin_weights.npz ({exc})")
+
+    cages_path = args.cages or (cfg.get("rig") or {}).get("cages_json")
+    if cages_path:
+        cages_path = Path(cages_path)
+        if W_mat is None:
+            raise SystemExit("[Cage] skin weights are needed to add cage bones")
+        cdoc = json.loads(cages_path.read_text(encoding="utf-8"))
+        cbin = cages_path.with_name(cages_path.name[: -len("_cages.json")] + ".bin")
+        base, _ = read_ply(cages_path.parent / "body_base.ply")
+        body_xyz = np.column_stack([base["x"], base["z"], -base["y"]]).astype(np.float32)   # Spark -> Blender
+        n_all = len(cdoc["skin_bones"]) + len(cdoc["cages"])
+        body_W = unpack_spark_skin_bin(cbin, n_all)
+        if len(body_W) != len(body_xyz):
+            raise SystemExit(f"[Cage] {cbin.name} / body_base.ply size mismatch")
+        cbones, cnames, W_cage, colliders, crep = add_cage_bones(cdoc, body_xyz, body_W, bones, xyz, bnames, W_mat)
+        cage_doc = {
+            "schema_version": "1.0",
+            "convention": rig_skeleton["convention"],
+            "skeleton": "rig_skeleton.json",
+            "bones": {b: cbones[b] for b in cnames if b not in bones},
+            "colliders": colliders,
+            "solver": ("per frame: base = DQ blend of cage.base_weights; then rotate about head (<= max_deg) to push "
+                       "cage.samples out of the capsules of the colliders whose bone starts with a cage.collide prefix "
+                       "(bones in base_weights with w > 0.1 excluded, penetration at rest subtracted); "
+                       "reference: gs-modeling scripts/accessory_cage.py CageSolver"),
+        }
+        (ver_dir / "rig_cage_bones.json").write_text(json.dumps(cage_doc, indent=2), encoding="utf-8")
+        np.savez_compressed(ver_dir / "skin_weights_cage.npz", bone_names=np.array(cnames), weights=W_cage)
+        meta["files"]["cage_bones"] = "rig_cage_bones.json"
+        meta["files"]["skin_weights_cage"] = "skin_weights_cage.npz"
+        meta["cage_bones"] = list(cage_doc["bones"])
+        meta["cage_source"] = {"cages_json": cages_path.name, "skin_bin": cbin.name, **crep}
+        (ver_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        print(f"[Cage] {meta['cage_bones']} ({crep['matched_splats']}/{crep['master_splats']} splats matched), "
+              f"{len(colliders)} colliders -> rig_cage_bones.json, skin_weights_cage.npz", flush=True)
+    if W_mat is not None:
         np.savez_compressed(ver_dir / "skin_weights.npz", bone_names=np.array(bnames), weights=W_mat.astype(np.float32))
         print(f"Saved precomputed skin_weights.npz ({W_mat.shape})")
-    except Exception as exc:
-        print(f"[Warn] Skipped precomputing skin_weights.npz ({exc})")
 
     # Mirror into canonical 05_rig/v1/ when using the 5-stage workspace layout
     if (root / "04_face").exists() or (root / "05_rig").exists():
