@@ -81,8 +81,9 @@
 - 設定: `rig.accessories` の各要素に、装飾品の性質に合う **種別** `"type"` を 1 つ書く。数値は種別の既定が入り、要素に直接書いた値が優先される。種別がなければ従来どおり（`"cage": true` を直接書いてもよい）。
   - `hanging`: ベルト・フックから下がる物（カバン・ポーチ・ランタン）。ケージあり、pivot は上 15%（z）の重心、手足のカプセルから逃げる。`attach_bone` は `spine_lower` が目安。
   - `strapped`: 胴に固定して背負う物（タンク・リュック）。ケージなし（胴と一緒に動く剛体）、`blend_width` 0.015。
+  - `dangling`: 頭や背中から長く垂れる物（触手・長い布・しっぽ）。ケージあり、pivot は上 15%（付け根）の重心、手足のカプセルから逃げる。`attach_bone` は `head` など付け根の骨。生成時に頭へ 1.0 で付いている場合は `from_bones: ["head","neck"]`（と `from_min` 0.5）で、その骨のウェイトが大きい点だけを切り出す。
   - 種別の中身と足し方は [accessory_types.py](../scripts/accessory_types.py)。新しい性質の装飾品が出たら `ACCESSORY_TYPES` に 1 項目足す。新しい動き（例: 2 本の骨でぶら下がる物）が要るときだけ、読む側（`rigidify_accessories.py`・`accessory_cage.py`）にキーを足す。
-  - 種別が持てるキー: `cage`、`pivot_mode`（`top` / `contact`）、`collide`（押し出す相手の骨名の接頭辞）、`blend_width`、`max_deg`（既定 60）、`spring_rad`（0.35）、`pen_scale`（0.01）、`damping`（0.5）、`attach_bone`。`pivot` は要素に直接書ける。
+  - 種別が持てるキー: `cage`、`pivot_mode`（`top` / `contact`）、`collide`（押し出す相手の骨名の接頭辞）、`blend_width`、`max_deg`（既定 60）、`spring_rad`（0.35）、`pen_scale`（0.01）、`damping`（0.5）、`attach_bone`。`pivot`・`from_bones`・`from_min` は要素に直接書ける。
   - 知らない種別名を書くと、知っている種別の一覧を出して止まる。`qa/accessory_report.json` の各装飾品に、使った `type` と実際の設定（`settings`）が入る。
   ```json
   {"name": "bag_R", "type": "hanging", "attach_bone": "spine_lower", "box_min": [...], "box_max": [...], "body_colors": [...]},
@@ -115,6 +116,7 @@
   - タンク: 10138 → 10379（ほぼ同じ）
   - 腕の動作（A2〜A4）は変わらない。体と装飾品の継ぎ目の裂けは、1 動作あたり最大 約 1900。
   - 種別（カバン・ランタン `hanging`、タンク `strapped`）: カバン 38406、ランタン 23279、タンク 10105。体の伸び p99 は全部ケージとほぼ同じ。タンク内側の伸び p99 は 1.14〜1.28（帯 0.015 による、と推定）。
+- 実測（4625、触手 3 本を `dangling`、判定ではなく数値だけ）: torn 点数（触手の種別なし → `dangling`）は H1 1083 → 1298、T1 1881 → 2124、W3 2760 → 2653、L1 1486、腕だけの動作（A1〜A6）は 83〜1079。
 
 ## 5. 完了
 

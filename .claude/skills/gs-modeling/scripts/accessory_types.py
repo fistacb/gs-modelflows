@@ -14,6 +14,7 @@ Keys a type may set
                a swinging cage tears the band (bag inside stretch p99 11.7 with the band vs 1.0 without)
   max_deg, spring_rad, pen_scale, damping   cage solver knobs (see accessory_cage.py)
   attach_bone  base bone (else: mean weight of the touching body splats)
+  from_bones, from_min   segmentation: keep only splats whose summed weight on these bones >= from_min
 
 Measured on deepsea_postman (numbers, not a verdict): hull penetration points rigid -> hanging cage
   bag 54613 -> 42508, lantern 29004 -> 23442; tanks on the back 10138 -> 10379 (no gain -> "strapped").
@@ -25,6 +26,12 @@ ARMS = ("upper_arm", "forearm", "hand")
 ACCESSORY_TYPES = {
     "hanging": {   # bag / pouch / lantern hung from a belt or hook: swings away from legs and arms
         "description": "hung from a belt or hook; swings about its top away from the limbs",
+        "cage": True, "pivot_mode": "top", "collide": LIMBS, "blend_width": 0.0,
+        "max_deg": 60.0, "spring_rad": 0.35, "pen_scale": 0.01, "damping": 0.5,
+    },
+    "dangling": {  # tentacles / long drape / tail hanging from the head: swings about its root
+        "description": "long part hanging from the head or back (tentacles, drape, tail); own cage bone, "
+                       "swings about its root away from the limbs (use attach_bone, e.g. head)",
         "cage": True, "pivot_mode": "top", "collide": LIMBS, "blend_width": 0.0,
         "max_deg": 60.0, "spring_rad": 0.35, "pen_scale": 0.01, "damping": 0.5,
     },

@@ -68,9 +68,11 @@ def hsv(c: np.ndarray) -> np.ndarray:
     return np.column_stack([h, np.where(mx > 0, (mx - mn) / (mx + 1e-9), 0), mx])
 
 
-def segment(xyz, col_hsv, acc: dict) -> np.ndarray:
+def segment(xyz, col_hsv, acc: dict, keep=None) -> np.ndarray:
     """Indices of the splats of one accessory."""
     inside = np.all((xyz >= acc["box_min"]) & (xyz <= acc["box_max"]), axis=1)
+    if keep is not None:
+        inside &= keep
     idx = np.where(inside)[0]
     if len(idx) == 0:
         return idx
@@ -146,7 +148,10 @@ def main():
 
     lab = np.zeros(len(xyz), np.int8)
     for ai, acc in enumerate(accs, 1):
-        idx = segment(xyz, col_hsv, acc)
+        keep = None
+        if acc.get("from_bones"):                         # e.g. tentacles still skinned 1.0 to the head
+            keep = W[:, [skin_bones.index(b) for b in acc["from_bones"]]].sum(1) >= acc.get("from_min", 0.5)
+        idx = segment(xyz, col_hsv, acc, keep)
         idx = idx[lab[idx] == 0]
         lab[idx] = ai
 
