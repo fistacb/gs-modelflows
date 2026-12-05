@@ -237,6 +237,23 @@ def main():
         for s in "LR":
             set_arm(lr, s, align(u_up[s], ARM["down"](s)).as_matrix().astype(np.float32))
 
+    # Thighs are children of spine_lower (pivot at hip height), so a waist bend would carry the
+    # whole legs. Segments give thigh rotations relative to the pelvis/root; cancel the spine_lower
+    # rotation here so only the upper body bends.
+    thigh_par = {s: bones.get(f"thigh_{s}", {}).get("parent") for s in "LR"}
+
+    def legs_relative_to_pelvis(lr: dict) -> dict:
+        S = lr.get("spine_lower")
+        if S is None:
+            return lr
+        S = np.asarray(S, np.float32)
+        out = dict(lr)
+        for s in "LR":
+            if thigh_par[s] == "spine_lower":
+                T = np.asarray(lr.get(f"thigh_{s}", np.eye(3, dtype=np.float32)), np.float32)
+                out[f"thigh_{s}"] = (S.T @ T).astype(np.float32)
+        return out
+
     # --- Segment table: (code, label, n_frames, camera, pose_fn(u) -> (local_rots, root_shift)) ---
     segs = []
 
@@ -440,6 +457,7 @@ def main():
         for fi in range(nf):
             u = fi / (nf - 1)
             lr, shift = fn(u)
+            lr = legs_relative_to_pelvis(lr)
             w = compute_fk_transforms(bones, order, lr, root_shift=shift)
             fdef, _ = deform_dqs(foot_xyz, foot_rot, skin_bones, foot_W, w, foot_mask)
             dz = rest_foot_z - float(np.percentile(fdef[:, 2], 6.0))
