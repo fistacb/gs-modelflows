@@ -37,6 +37,16 @@
 - 脚の付け根の補正: `thigh_L/R` の親が `spine_lower`（股関節の高さが支点）のリグでは、腰を曲げると脚ごと傾く。スクリプトは `thigh` の回転を骨盤基準で書き、`thigh_loc = R_spine_lower^T @ R_thigh` で腰の回転を打ち消す（上体だけが曲がる）。ほかのモーションを書くときも同じ補正を入れる。
 - 出力: `exports/<asset>_basic_motion_set.mp4`、`qa/basic_motion_sheet.png`（各動作の中間フレーム）、`qa/basic_motion_metrics.json`。
 - 数値（判定はしない・見た目の良し悪しは人が見る）: 近傍辺の伸び p99・`> 1.8` 倍の裂け数・`< 0.4` 倍のつぶれ数（部位別）、部位の体積比（共分散、`>1` ふくらみ・`<1` しぼみ）、接地後に床より 5 mm 下の点数、手と胴の接触の増分、隣接フレーム間の最大移動（身長比）、左右の比。
+- 各フレームのボーン姿勢を `qa/basic_motion_poses.npz` に保存する（ウェイトの再調整に使う）。
+
+### 4c. 基本動作セットでウェイトを再調整する（任意）
+
+- [refine_skin_weights.py](../scripts/refine_skin_weights.py) が `qa/basic_motion_poses.npz` の姿勢を使い、近傍辺の伸びが大きいフレーム（最大 36 枚・1 動作 4 枚まで）でウェイトを最適化する。
+  `python refine_skin_weights.py --config <character_config.json> --spark-dir <spark_demo>`
+- 動かす点: いずれかのフレームで辺の比が `> 1.4` か `< 0.6` の点と、その kNN 2 リング。頭蓋骨（`head >= 0.995`）は固定。候補ボーンは近傍のウェイト上位 6 本。
+- 目的関数: 辺の長さの log 比の二乗（±1 でクリップ、LBS 近似）＋ウェイトのなめらかさ（`--lam-smooth`）＋元のウェイトからの差（`--lam-fid`）。射影勾配法＋バックトラッキングで、合計値が必ず下がる。
+- 採否: GPU と同じ上位 4 本・8 bit に詰めたあと、実際の DQS で `bad 辺が減り、かつ裂け（> 1.8）が増えない` ときだけ `frames/qa_suite_<asset>_anim/body_skin_refined.bin` と `skin_weights_refined.npz` を書く。報告は `qa/skin_refine_report.json`。
+- 確認: `render_basic_motion_set.py --skin-bin body_skin_refined.bin --tag _refined` で同じ基本セットを撮り直し、`qa/basic_motion_metrics_refined.json` と前の数値を並べる。
 
 ## 5. 完了
 

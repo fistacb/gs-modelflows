@@ -94,6 +94,9 @@ def main():
     ap.add_argument("--spark-dir", required=True, help="spark_demo directory (same one used by render_standard_qa_video.py)")
     ap.add_argument("--skip-render", action="store_true")
     ap.add_argument("--metric-points", type=int, default=40000, help="Splat subsample size for CPU metrics")
+    ap.add_argument("--skin-bin", default="body_skin.bin",
+                    help="Skin weight file inside frames/qa_suite_<asset>_anim/ (e.g. body_skin_refined.bin from refine_skin_weights.py)")
+    ap.add_argument("--tag", default="", help="Suffix for outputs (mp4 / metrics / sheet / frames dir), e.g. _refined")
     args = ap.parse_args()
 
     t0_all = time.perf_counter()
@@ -107,7 +110,7 @@ def main():
 
     src_tag = f"qa_suite_{asset_id}_anim"
     src_dir = spark / "frames" / src_tag
-    for f in ("body_base.ply", "body_skin.bin", "rest_eyes_mouth.ply", "anim.json"):
+    for f in ("body_base.ply", args.skin_bin, "rest_eyes_mouth.ply", "anim.json"):
         if not (src_dir / f).exists():
             sys.exit(f"[BasicSet] missing {src_dir / f} -- run render_standard_qa_video.py first")
 
@@ -139,7 +142,7 @@ def main():
     ]).astype(np.float32)
     rot /= np.maximum(np.linalg.norm(rot, axis=1, keepdims=True), 1e-8)
     opac = 1.0 / (1.0 + np.exp(-np.clip(np.asarray(base["opacity"], np.float32), -20, 20)))
-    packed = np.fromfile(src_dir / "body_skin.bin", dtype=np.uint16).reshape(-1, 4)
+    packed = np.fromfile(src_dir / args.skin_bin, dtype=np.uint16).reshape(-1, 4)
     if len(packed) != len(xyz):
         sys.exit("[BasicSet] body_skin.bin / body_base.ply size mismatch")
     n_pts, n_b = len(xyz), len(skin_bones)
@@ -437,7 +440,8 @@ def main():
                  "pitch": 3, "fov": 26, "distance": round(max(1.2, (z_top - z_neck) * 6.5), 3), "front": 25, "side": 90}
     cams = {"full": cam_full, "upper": cam_upper}
 
-    out_tag = f"basic_set_{asset_id}_anim"
+    tag = args.tag
+    out_tag = f"basic_set_{asset_id}{tag}_anim"
     out_dir = spark / "frames" / out_tag
     out_dir.mkdir(parents=True, exist_ok=True)
     h_hd_rest = np.asarray(bones["head"]["head"], np.float32)
@@ -446,6 +450,7 @@ def main():
     m_mask = np.ones(len(m_idx), bool)
 
     frames, labels, metrics = [], [], []
+    pose_R, pose_t, pose_dz, pose_seg = [], [], [], []  # per-frame bone transforms for refine_skin_weights.py
     for code, label, nf, cam, fn in segs:
         prev = None
         st = {"code": code, "label": label, "frames": nf, "seconds": round(nf / FPS, 2),
@@ -468,6 +473,8 @@ def main():
                            "extraPly": [f"frames/{src_tag}/rest_eyes_mouth.ply"],
                            "extraTransforms": [blender_rigid_to_spark_qp(R_hd, t_hd)]})
             labels.append((png, f"{code}. {label}  [{fi:02d}/{nf - 1}]"))
+            pose_R.append(np.stack([w[b][0] for b in skin_bones])); pose_t.append(np.stack([w[b][2] for b in skin_bones]))
+            pose_dz.append(dz); pose_seg.append(code)
 
             p, _ = deform_dqs(m_xyz, m_rot, skin_bones, m_W, w, m_mask)
             p = p.astype(np.float32); p[:, 2] += dz
@@ -498,7 +505,7 @@ def main():
               f"collapsed={st['collapsed_edges_lt0p4_max']} floor={st['floor_pts_below_5mm_max']} "
               f"hand-torso+={st['hand_torso_contacts_max_delta']} pop={st['frame_pop_max_rel_height']:.3f}", flush=True)
 
-    manifest = {"basePly": f"frames/{src_tag}/body_base.ply", "skinBin": f"frames/{src_tag}/body_skin.bin",
+    manifest = {"basePly": f"frames/{src_tag}/body_base.ply", "skinBin": f"frames/{src_tag}/{args.skin_bin}",
                 "numBones": n_b, "defaultCamera": cam_full, "frames": frames}
     (out_dir / "anim.json").write_text(json.dumps(manifest), encoding="utf-8")
 
@@ -520,7 +527,10 @@ def main():
                  "frame_pop = max per-splat displacement between consecutive frames / body height.",
         "segments": metrics, "lr_stretch_ratio": sym,
     }
-    rep_path = qa_dir / "basic_motion_metrics.json"
+    report["skin_bin"] = args.skin_bin
+    np.savez_compressed(qa_dir / f"basic_motion_poses{tag}.npz", R=np.asarray(pose_R, np.float32), t=np.asarray(pose_t, np.float32),
+                        dz=np.asarray(pose_dz, np.float32), seg=np.asarray(pose_seg), skin_bones=np.asarray(skin_bones))
+    rep_path = qa_dir / f"basic_motion_metrics{tag}.json"
     rep_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"[BasicSet] metrics -> {rep_path}", flush=True)
 
@@ -533,7 +543,7 @@ def main():
     rdir = spark / render_dest
     font = get_font(20)
     vid = [np.asarray(add_banner(Image.open(rdir / png), lbl, font)) for png, lbl in labels]
-    mp4 = exports / f"{asset_id}_basic_motion_set.mp4"
+    mp4 = exports / f"{asset_id}_basic_motion_set{tag}.mp4"
     iio.imwrite(mp4, np.stack(vid, axis=0), fps=FPS, codec="libx264")
 
     cols = 6
@@ -544,7 +554,7 @@ def main():
         im = add_banner(Image.open(rdir / f"{code}-{nf // 2:04d}.png"), f"{code}. {label}", font_s).resize((320, 320))
         r, c = divmod(i, cols)
         sheet.paste(im, (c * 320, r * 320))
-    sheet_path = qa_dir / "basic_motion_sheet.png"
+    sheet_path = qa_dir / f"basic_motion_sheet{tag}.png"
     sheet.save(sheet_path)
     print(f"Saved Basic Motion Set -> {mp4} ({len(frames)}f @ {FPS}fps = {len(frames) / FPS:.1f}s, {len(segs)} segments) | sheet {sheet_path} | total {time.perf_counter() - t0_all:.1f}s", flush=True)
 
