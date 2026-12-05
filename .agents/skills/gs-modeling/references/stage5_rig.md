@@ -47,6 +47,32 @@
 - 目的関数: 辺の長さの log 比の二乗（±1 でクリップ、LBS 近似）＋ウェイトのなめらかさ（`--lam-smooth`）＋元のウェイトからの差（`--lam-fid`）。射影勾配法＋バックトラッキングで、合計値が必ず下がる。
 - 採否: GPU と同じ上位 4 本・8 bit に詰めたあと、実際の DQS で `bad 辺が減り、かつ裂け（> 1.8）が増えない` ときだけ `frames/qa_suite_<asset>_anim/body_skin_refined.bin` と `skin_weights_refined.npz` を書く。報告は `qa/skin_refine_report.json`。
 - 確認: `render_basic_motion_set.py --skin-bin body_skin_refined.bin --tag _refined` で同じ基本セットを撮り直し、`qa/basic_motion_metrics_refined.json` と前の数値を並べる。
+- 装飾品があるキャラは、先に 4d で装飾品を剛体にしてから、そのウェイトを出発点に `--lock-labels` を付けて再調整する。
+
+### 4d. 装飾品の剛体ウェイト（カバン・ランタン・タンクなど、任意）
+
+- 体に付いた硬い小物は、調和ウェイトのままだと下の骨の混ぜ合わせ（例: `spine_lower 0.6 + thigh_R 0.2 + shin_R 0.14`）になり、脚と一緒に曲がって裂ける。4c の再調整だけでは装飾品の数値が悪化することがある。
+- [rigidify_accessories.py](../scripts/rigidify_accessories.py) が装飾品の全点に **同じウェイト**（DQS で 1 つの剛体変換）を与え、体と接する薄い帯（`blend_width`、既定 0.015）だけ体のウェイトへなめらかにつなぐ。
+- つなぐ先は、ウェイトが剛体ウェイトに近い体の点（L1 距離 `< blend_compat`、既定 0.4。ベルト・肩ひもの接点）だけ。脚・腕のそばは剛体のままにして、そこは継ぎ目（すき間）として扱う。最寄りの体の点へ無条件につなぐと、ももの横に下がるカバンにもものウェイトが入り、内側の伸び p99 が 10 を超えた（0.8 でもランタンで 4.0、0.4 で 1.3 以下）。
+- 設定は `character_config.json` の `rig.accessories`。Spark 座標（`x+` = キャラの左、`y-` = 前、`z` 上）の箱と、箱の中で除く体・服の色（HSV）を書く。
+  ```json
+  "rig": {"accessories": [
+    {"name": "bag_R", "box_min": [-0.32, -0.24, 0.17], "box_max": [-0.03, 0.02, 0.56],
+     "body_colors": [{"hue": [0.5, 0.85], "v_max": 0.40}], "attach_bone": "spine_lower"},
+    {"name": "tanks_back", "box_min": [-0.12, 0.092, 0.36], "box_max": [0.13, 0.20, 0.665],
+     "body_colors": [{"hue": [0.5, 0.85], "v_max": 0.40}]}
+  ]}
+  ```
+  - 切り出し: 箱の中 → 体の色を除く（kNN 多数決でならす）→ kNN の連結成分（`link` 0.012）で `min_comp`（最大成分の 0.05 倍）未満を捨てる。
+  - ウェイト: `attach_bone` があればその骨 1 本、なければ接触点（`contact_r` 0.02 以内の体の点）の平均を上位 4 本に丸めたもの。ベルトに吊るす物は `spine_lower`、背負う物は接触点の平均が目安。
+  - 箱と色は、正面・背面・側面の投影と水平断面で、体の面（脚の筒・胴の背面）がどこにあるかを測ってから決める。体の色と装飾品の色が近いときは箱を狭める。
+- 実行と確認:
+  `python rigidify_accessories.py --config <character_config.json> --spark-dir <spark_demo>`
+  → `frames/qa_suite_<asset>_anim/body_skin_accessory.bin`・`accessory_labels.npy`、`qa/accessory_seg.png`（4 方向の投影でラベルを色分け）・`qa/accessory_report.json`（点数・ウェイト・前の平均ウェイト）。ラベルが箱からはみ出していないか、体の面を拾っていないかを `accessory_seg.png` で確かめる。
+- 続けて 4c を装飾品固定で回す:
+  `python refine_skin_weights.py --config <cfg> --spark-dir <spark_demo> --skin-bin body_skin_accessory.bin --lock-labels accessory_labels.npy --out-bin body_skin_acc_refined.bin`
+  （ラベル `> 0` の点は動かさない。採否に「各装飾品に触れる辺の裂けが増えない」が加わる。報告は `qa/skin_refine_report_body_skin_acc_refined.json`）
+- `render_basic_motion_set.py --skin-bin body_skin_acc_refined.bin --tag _acc` で撮り直す。`accessory_labels.npy` があると `qa/basic_motion_metrics_acc.json` の各動作に `accessory` の数値（装飾品の内側の辺の伸び p99・bad 辺数、体との継ぎ目の裂け・つぶれ）が入る。内側は剛体なので約 1.0 になる。継ぎ目の裂けは、脚が装飾品から離れる動き（もも上げ・脚の横上げ）で増えることがある。
 
 ## 5. 完了
 
