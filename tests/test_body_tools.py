@@ -3,7 +3,6 @@ import sys
 import unittest
 from unittest.mock import patch
 
-import cv2
 import numpy as np
 
 from test_splat_ops import make_body
@@ -16,7 +15,10 @@ with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
     import remove_detached
     import measure_landmarks
     import step0_prep_image
-    import step0_matte_comfy
+    try:
+        import step0_matte_comfy        # needs cv2 (the ComfyUI matte step)
+    except ModuleNotFoundError:
+        step0_matte_comfy = None
 
 
 class CorrectPostureTests(unittest.TestCase):
@@ -50,8 +52,10 @@ class RemoveDetachedTests(unittest.TestCase):
         blob["y"] = blob["y"] * 0.1
         blob["z"] = blob["z"] * 0.03 + 0.6
         out, rep = remove_detached.remove_detached(np.concatenate([body, blob]))
-        self.assertEqual(len(out), len(body))
-        self.assertEqual(rep["removed_opaque"], len(blob))
+        self.assertFalse((out["x"] > 0.4).any())                 # the whole blob is gone
+        # the fine-voxel / kNN wisp passes may also drop a few sparse body points (<= 1 %)
+        self.assertGreaterEqual(len(out), len(body) * 0.99)
+        self.assertEqual(rep["removed_opaque"], len(body) + len(blob) - len(out))
         self.assertGreater(rep["removed_blobs"][0]["centre"][0], 0.4)
 
     def test_box_limits_removal(self):
@@ -66,13 +70,13 @@ class RemoveDetachedTests(unittest.TestCase):
 
 class InteriorPocketTests(unittest.TestCase):
     def test_large_and_outlined_pockets_become_transparent(self):
-        img = np.full((300, 300, 3), 255, np.uint8)            # white background
-        cv2.rectangle(img, (40, 40), (260, 260), (60, 120, 200), -1)  # character
-        cv2.rectangle(img, (60, 60), (120, 120), (255, 255, 255), -1)  # large gap (3721 px)
-        cv2.rectangle(img, (150, 60), (170, 80), (0, 0, 0), -1)        # dark outline ...
-        cv2.rectangle(img, (153, 63), (167, 77), (255, 255, 255), -1)  # ... around a small gap
-        cv2.rectangle(img, (200, 200), (212, 212), (255, 255, 255), -1)  # small bright highlight
-        lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+        img = np.full((300, 300, 3), 255, np.uint8)            # white background (RGB)
+        img[40:261, 40:261] = (200, 120, 60)    # character
+        img[60:121, 60:121] = 255               # large gap (3721 px)
+        img[60:81, 150:171] = 0                 # dark outline ...
+        img[63:78, 153:168] = 255               # ... around a small gap
+        img[200:213, 200:213] = 255             # small bright highlight
+        lab = step0_prep_image._rgb_to_lab_u8_scale(img)   # cv2 when installed, NumPy otherwise
         dist = np.linalg.norm(lab.astype(np.float32) - lab[0, 0].astype(np.float32), axis=2)
         outside = np.zeros(dist.shape, bool)
         outside[:40, :] = outside[261:, :] = outside[:, :40] = outside[:, 261:] = True
@@ -103,6 +107,7 @@ class MeasureLandmarksTests(unittest.TestCase):
         self.assertEqual(rep["bbox"], [40, 20, 80, 100])
 
 
+@unittest.skipIf(step0_matte_comfy is None, "cv2 is not installed")
 class MatteTests(unittest.TestCase):
     def test_clean_alpha_keeps_largest_part_with_soft_edge(self):
         mask = np.zeros((100, 100), np.uint8)
