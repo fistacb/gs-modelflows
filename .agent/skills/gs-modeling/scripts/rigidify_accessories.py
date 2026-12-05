@@ -15,6 +15,8 @@ Config (character_config.json):
       "contact_r": 0.02, "blend_width": 0.015,           # optional (0.0 when "cage")
       "blend_compat": 0.4,                               # optional; blend only to body splats with L1(W - w_rigid) < this
       "link": 0.012, "min_comp": 0.05, "vote_k": 24,     # optional segmentation knobs
+      "type": "hanging",                                 # recommended: pick a type (accessory_types.py) instead of
+                                                         #   the keys below; own keys still override the type
       "cage": true,                                      # optional; own extra bone pushed out of the limbs per frame
       "pivot": [x, y, z],                                # optional cage hanging point (default: top of the accessory,
                                                          #   or the contact centroid when there is no attach_bone)
@@ -53,6 +55,7 @@ from config_loader import load_config
 from ply_io import read_ply
 from harmonic_dqs import pack_spark_skin_weights
 from refine_skin_weights import load_body
+from accessory_types import CAGE_KNOBS, resolve_accessory
 
 SH_C0 = 0.28209479177387814
 
@@ -125,6 +128,7 @@ def main():
     accs = (cfg.get("rig") or {}).get("accessories") or []
     if not accs:
         sys.exit("[Accessory] no rig.accessories in the config")
+    accs = [resolve_accessory(a) for a in accs]          # "type" defaults (accessory_types.py) + own keys
     work = Path(cfg["work_dir"]); asset_id = cfg["asset_id"]
     src_dir = Path(args.spark_dir) / "frames" / f"qa_suite_{asset_id}_anim"
     if args.skin_bones:
@@ -155,7 +159,9 @@ def main():
     rep = {"asset_id": asset_id, "start_skin_bin": args.skin_bin, "out_bin": args.out_bin, "accessories": []}
     for ai, acc in enumerate(accs, 1):
         idx = np.where(lab == ai)[0]
-        entry = {"name": acc["name"], "splats": int(len(idx)), "opaque_splats": int((opac[idx] > 0.25).sum())}
+        entry = {"name": acc["name"], "type": acc.get("type"),
+                 "settings": {k: acc[k] for k in ("cage", "pivot_mode", "blend_width", *CAGE_KNOBS, "attach_bone") if k in acc},
+                 "splats": int(len(idx)), "opaque_splats": int((opac[idx] > 0.25).sum())}
         if len(idx) == 0:
             entry["note"] = "empty -- check box / body_colors"
             rep["accessories"].append(entry); continue
@@ -185,7 +191,7 @@ def main():
             o_idx = idx[opac[idx] > 0.25] if (opac[idx] > 0.25).sum() >= 50 else idx
             if acc.get("pivot"):
                 piv = np.asarray(acc["pivot"], float)
-            elif acc.get("attach_bone"):
+            elif acc.get("pivot_mode", "top" if acc.get("attach_bone") else "contact") == "top":
                 zs = xyz[o_idx, 2]; top = o_idx[zs >= zs.max() - 0.15 * (zs.max() - zs.min())]
                 piv = xyz[top].mean(0)
             else:
@@ -195,7 +201,7 @@ def main():
             cages.append({"name": acc["name"], "bone": f"cage_{acc['name']}", "bone_index": k,
                           "base_weights": {skin_bones[b]: float(w_rigid[b]) for b in range(n_b) if w_rigid[b] > 0},
                           "pivot": [float(v) for v in piv], "samples": smp.astype(float).round(5).tolist(),
-                          **{kk: acc[kk] for kk in ("max_deg", "spring_rad", "pen_scale", "damping") if kk in acc}})
+                          **{kk: (list(acc[kk]) if kk == "collide" else acc[kk]) for kk in CAGE_KNOBS if kk in acc}})
         if bw > 0 and len(ok_body):
             dc, jc = cKDTree(xyz[ok_body]).query(xyz[idx])
             a = np.clip(dc / bw, 0.0, 1.0)[:, None]

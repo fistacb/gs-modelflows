@@ -9,8 +9,9 @@ module computes that bone's transform:
   2. a rotation about the hanging point (pivot, moved by T0) that minimises
        sum (penetration of the accessory's sample points into limb capsules / pen_scale)^2 / 50
        + (|w| / spring_rad)^2 + damping * (|w - w_prev| / 0.1)^2,       |w| <= max_deg
-     The capsules are the limb bones (thigh, shin, foot, upper_arm, forearm, hand ...) with a radius
-     measured from the rest splats; penetration already present at rest is subtracted.
+     The capsules are the bones named by the cage's "collide" prefixes (default: the limb bones thigh,
+     shin, foot, upper_arm, forearm, hand) with a radius measured from the rest splats; penetration
+     already present at rest is subtracted. Defaults per accessory type: accessory_types.py.
 
 The bone is one rigid transform, so the accessory never bends; it only swings away from the limb.
 Quasi-static (no inertia): w starts from the previous frame's value; call reset() between segments.
@@ -58,9 +59,10 @@ class CageSolver:
         self.cages = cages
         self.names = [c["bone"] for c in cages]
         owner = np.argmax(W[:, :len(skin_bones)], axis=1)
+        prefixes = tuple({p for c in cages for p in c.get("collide", LIMB_PREFIXES)})
         self.caps = []                                    # (bone, rest head, rest tail, radius)
         for bi, b in enumerate(skin_bones):
-            if not b.startswith(LIMB_PREFIXES) or "tail" not in bones[b]:
+            if not prefixes or not b.startswith(prefixes) or "tail" not in bones[b]:
                 continue
             h, tl = np.asarray(bones[b]["head"], float), np.asarray(bones[b]["tail"], float)
             pts = xyz[owner == bi]
@@ -72,7 +74,8 @@ class CageSolver:
             c["_s"] = np.asarray(c["samples"], float)
             c["_p"] = np.asarray(c["pivot"], float)
             excl = {b for b, w in c["base_weights"].items() if w > 0.1}
-            c["_caps"] = [k for k, cp in enumerate(self.caps) if cp[0] not in excl]
+            col = tuple(c.get("collide", LIMB_PREFIXES))       # per type (accessory_types.py)
+            c["_caps"] = [k for k, cp in enumerate(self.caps) if cp[0] not in excl and col and cp[0].startswith(col)]
             c["_rest_pen"] = np.stack([np.maximum(0.0, self.caps[k][3] - _seg_dist(c["_s"], self.caps[k][1], self.caps[k][2]))
                                        for k in c["_caps"]], 1) if c["_caps"] else np.zeros((len(c["_s"]), 0))
         self.reset()

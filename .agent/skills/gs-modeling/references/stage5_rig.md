@@ -78,12 +78,16 @@
 
 - 4d の剛体の装飾品は、脚・腕が振られると中へめり込む。ケージ式は装飾品ごとに **専用の骨**（`cage_<name>`、体の骨の後ろに追加）を足し、毎フレーム、吊り点（pivot）まわりの回転で手足のカプセルから押し出す。装飾品は 1 つの剛体のまま曲がらず、揺れて逃げるだけ。慣性はなく準静的。
 - 処理は [accessory_cage.py](../scripts/accessory_cage.py)。基本の変換は 4d と同じ（base ウェイトの DQS）。その上で、カプセルへの食い込み（静止時からの増分）＋ばね＋前フレームとの差（減衰）を最小にする回転を L-BFGS-B で求める。上限は `max_deg`。カプセルは手足の骨（thigh・shin・foot・upper_arm・forearm・hand）で、半径は静止の点の距離 p60。
-- 設定: `rig.accessories` の各要素に `"cage": true`。必要なら次も書く。
-  - `pivot`: Spark 座標。既定は、`attach_bone` があれば装飾品の上 15%（z）の重心、なければ接触点の重心。
-  - `max_deg`: 既定 60。
-  - `spring_rad`: 既定 0.35。
-  - `pen_scale`: 既定 0.01。
-  - `damping`: 既定 0.5。
+- 設定: `rig.accessories` の各要素に、装飾品の性質に合う **種別** `"type"` を 1 つ書く。数値は種別の既定が入り、要素に直接書いた値が優先される。種別がなければ従来どおり（`"cage": true` を直接書いてもよい）。
+  - `hanging`: ベルト・フックから下がる物（カバン・ポーチ・ランタン）。ケージあり、pivot は上 15%（z）の重心、手足のカプセルから逃げる。`attach_bone` は `spine_lower` が目安。
+  - `strapped`: 胴に固定して背負う物（タンク・リュック）。ケージなし（胴と一緒に動く剛体）、`blend_width` 0.015。
+  - 種別の中身と足し方は [accessory_types.py](../scripts/accessory_types.py)。新しい性質の装飾品が出たら `ACCESSORY_TYPES` に 1 項目足す。新しい動き（例: 2 本の骨でぶら下がる物）が要るときだけ、読む側（`rigidify_accessories.py`・`accessory_cage.py`）にキーを足す。
+  - 種別が持てるキー: `cage`、`pivot_mode`（`top` / `contact`）、`collide`（押し出す相手の骨名の接頭辞）、`blend_width`、`max_deg`（既定 60）、`spring_rad`（0.35）、`pen_scale`（0.01）、`damping`（0.5）、`attach_bone`。`pivot` は要素に直接書ける。
+  - 知らない種別名を書くと、知っている種別の一覧を出して止まる。`qa/accessory_report.json` の各装飾品に、使った `type` と実際の設定（`settings`）が入る。
+  ```json
+  {"name": "bag_R", "type": "hanging", "attach_bone": "spine_lower", "box_min": [...], "box_max": [...], "body_colors": [...]},
+  {"name": "tanks_back", "type": "strapped", "box_min": [...], "box_max": [...], "body_colors": [...]}
+  ```
 - ケージでは `blend_width` の既定が **0**（体への帯なし）。帯を付けると、回転したときに帯が引き裂かれる。実測では、カバン内側の伸び p99 が帯ありで 11.7、帯なしで 1.0。継ぎ目は、すき間として扱う。
 - 順序（守らないとスクリプトが止まる）:
   1. 4d の `rigidify_accessories.py`（ケージなし）
@@ -110,6 +114,7 @@
   - ランタン: 29004 → 23442
   - タンク: 10138 → 10379（ほぼ同じ）
   - 腕の動作（A2〜A4）は変わらない。体と装飾品の継ぎ目の裂けは、1 動作あたり最大 約 1900。
+  - 種別（カバン・ランタン `hanging`、タンク `strapped`）: カバン 38406、ランタン 23279、タンク 10105。体の伸び p99 は全部ケージとほぼ同じ。タンク内側の伸び p99 は 1.14〜1.28（帯 0.015 による、と推定）。
 
 ## 5. 完了
 
