@@ -26,6 +26,12 @@ class ResolveAccessoryTest(unittest.TestCase):
     def test_strapped_has_no_cage(self):
         self.assertFalse(resolve_accessory({"name": "t", "type": "strapped"})["cage"])
 
+    def test_dangling_is_weights_only(self):
+        out = resolve_accessory({"name": "tent", "type": "dangling", "attach_bone": "head"})
+        self.assertFalse(out["cage"])
+        self.assertTrue(out["hang"])
+        self.assertGreater(out["hang_drop"], 0)
+
     def test_unknown_type_lists_known(self):
         with self.assertRaises(SystemExit) as cm:
             resolve_accessory({"name": "x", "type": "nope"})

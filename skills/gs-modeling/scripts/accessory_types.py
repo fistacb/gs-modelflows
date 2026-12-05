@@ -14,6 +14,11 @@ Keys a type may set
                a swinging cage tears the band (bag inside stretch p99 11.7 with the band vs 1.0 without)
   max_deg, spring_rad, pen_scale, damping   cage solver knobs (see accessory_cage.py)
   attach_bone  base bone (else: mean weight of the touching body splats)
+  hang         True = weights only, no extra bone: at the top the accessory takes the base weights, and
+               going down it blends (smoothstep over hang_drop m) into the weights of the body splats next
+               to it, so a long hanging part bends with the body it hangs against and shares its seam
+  hang_drop, hang_k   height of that blend, and how many nearby body splats are averaged
+  from_bones, from_min   segmentation: keep only splats whose summed weight on these bones >= from_min
 
 Measured on deepsea_postman (numbers, not a verdict): hull penetration points rigid -> hanging cage
   bag 54613 -> 42508, lantern 29004 -> 23442; tanks on the back 10138 -> 10379 (no gain -> "strapped").
@@ -27,6 +32,11 @@ ACCESSORY_TYPES = {
         "description": "hung from a belt or hook; swings about its top away from the limbs",
         "cage": True, "pivot_mode": "top", "collide": LIMBS, "blend_width": 0.0,
         "max_deg": 60.0, "spring_rad": 0.35, "pen_scale": 0.01, "damping": 0.5,
+    },
+    "dangling": {  # tentacles / long drape / tail hanging from the head: weights only, no extra bone
+        "description": "long hanging part (tentacles, drape, tail); follows its base at the top and the "
+                       "body next to it further down (weights only, no bone, no per-frame solve)",
+        "cage": False, "hang": True, "hang_drop": 0.15, "hang_k": 16, "blend_width": 0.0,
     },
     "strapped": {  # tank / backpack / quiver held flat against the torso by straps: does not swing
         "description": "strapped flat to the torso (back tanks, backpack); rigid with the torso, no swing",
