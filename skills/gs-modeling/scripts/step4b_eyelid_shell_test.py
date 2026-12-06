@@ -192,17 +192,24 @@ def build_eyelid_shell(
             z_cl = z_bot_mid + (rz * 0.14) * (u_arr * u_arr)
         return z_op * (1.0 - blink) + z_cl * blink
 
-    # Build 2D (x, z) KD-tree of actual front-facing head surface around this eye (includes forehead/upper rim
-    # that detect_face_skin_mask excludes!) for exact local surface projection & silhouette guard.
+    # Build 2D (x, z) KD-tree of actual front-facing facial skin around this eye (strictly excluding
+    # far-foreground bangs > 6 mm in front of the face quad so lashes never jump out onto hair locks!).
     surf_pts = ref_xyz if (ref_xyz is not None and len(ref_xyz) >= 20) else skin_xyz
+    dx_sp = surf_pts[:, 0] - cx
+    dz_sp = surf_pts[:, 2] - cz
+    y_quad_sp = coef[0] + coef[1] * dx_sp + coef[2] * dz_sp + coef[3] * dx_sp * dx_sp + coef[4] * dx_sp * dz_sp + coef[5] * dz_sp * dz_sp
     m_loc_ref = (
-        (np.abs(surf_pts[:, 0] - cx) < rx * 2.2)
-        & (np.abs(surf_pts[:, 2] - cz) < rz * 2.2)
-        & (surf_pts[:, 1] < cy + max(rx * 1.4, 0.025))
-        & (surf_pts[:, 1] > cy - max(rx * 1.2, 0.020))
+        (np.abs(dx_sp) < rx * 2.2)
+        & (np.abs(dz_sp) < rz * 2.2)
+        & (surf_pts[:, 1] < y_quad_sp + max(rx * 0.9, 0.012))
+        & (surf_pts[:, 1] > y_quad_sp - min(max(rx * 0.55, 0.0045), 0.0075))
     )
-    loc_ref = surf_pts[m_loc_ref] if m_loc_ref.sum() >= 12 else surf_pts
+    loc_ref = surf_pts[m_loc_ref] if m_loc_ref.sum() >= 12 else skin_xyz
     ref_xz_tree = cKDTree(loc_ref[:, [0, 2]]) if len(loc_ref) >= 8 else None
+    # Also keep a dedicated skin-only 2D (x, z) KD-tree so lash strokes NEVER sink behind real face skin!
+    m_loc_sk = (np.abs(skin_xyz[:, 0] - cx) < rx * 2.2) & (np.abs(skin_xyz[:, 2] - cz) < rz * 2.2)
+    loc_sk = skin_xyz[m_loc_sk] if m_loc_sk.sum() >= 8 else skin_xyz
+    skin_xz_tree = cKDTree(loc_sk[:, [0, 2]]) if len(loc_sk) >= 8 else None
     r_tan = float(np.clip(skin_scale_med * 1.15, max(rx * 0.065, 0.0009), max(rx * 0.10, 0.0016)))
     if open_mask:
         # Use finer micro-splats for open almond masking so the aperture edge stays razor-sharp without bleeding into the eye
@@ -266,6 +273,7 @@ def build_eyelid_shell(
 
     parts = []
 
+    curtain_xyz = None
     # 1. Skin curtain:
     #    - For doll eyes (`open_mask=False`), drawn only when blink > 0.03 so open eyes never touch cheek blush.
     #    - For sleek/narrow eyes (`open_mask=True`), also masks the upper & lower socket regions outside the
@@ -333,6 +341,7 @@ def build_eyelid_shell(
             skin_out["scale_1"] = np.log(r_tan)
             skin_out["scale_2"] = np.log(skin_depth_thick)
             skin_out["rot_0"], skin_out["rot_1"], skin_out["rot_2"], skin_out["rot_3"] = rot[:, 0], rot[:, 1], rot[:, 2], rot[:, 3]
+            curtain_xyz = xyz.copy()
             parts.append(skin_out)
 
     # 2. Style-adaptive eyelash / eyeliner strokes (upper lash, optional lower liner & double-eyelid crease)
@@ -385,9 +394,33 @@ def build_eyelid_shell(
         u_half_s = max(0.5 * (u_hi_s - u_lo_s), 1e-5)
         u_norm = np.abs(u_k - u_mid_s) / u_half_s
         # During blinks keep proud clearance >= 0.65 so the closed lash never sinks behind the eyelid skin curtain
-        taper_drop = 0.82 * (1.0 - 0.55 * blink)
-        proud_taper = 1.0 - taper_drop * smoothstep(0.45, 0.98, u_norm)
+        taper_drop = 0.72 * (1.0 - 0.55 * blink)
+        proud_taper = 1.0 - taper_drop * smoothstep(0.55, 0.99, u_norm)
         y_l = y_sf[sup] - (lash_proud * proud_scale) * proud_taper
+
+        # Guarantee every lash point sits cleanly in front of BOTH the generated eyelid skin curtain AND
+        # the local facial skin surface (including raised nasal bridge near inner corner!)
+        min_clr = max(skin_depth_thick * (2.2 if blink > 0.3 else 1.6), 0.00095 if blink > 0.3 else 0.00065) * proud_scale
+        pts_k_xz = np.column_stack([cx + dx_k, cz + dz_k])
+        if curtain_xyz is not None and len(curtain_xyz) >= 8:
+            c_tree = cKDTree(curtain_xyz[:, [0, 2]])
+            dc_n, ic_n = c_tree.query(pts_k_xz, k=min(6, len(curtain_xyz)))
+            if dc_n.ndim == 1:
+                dc_n, ic_n = dc_n[:, None], ic_n[:, None]
+            has_c = dc_n[:, 0] < max(rx * 0.25, 0.0024)
+            if np.any(has_c):
+                y_curt_front = np.percentile(curtain_xyz[ic_n, 1], 10, axis=1)
+                y_l = np.where(has_c, np.minimum(y_l, y_curt_front - min_clr), y_l)
+        if skin_xz_tree is not None:
+            ds_n, is_n = skin_xz_tree.query(pts_k_xz, k=min(8, len(loc_sk)))
+            if ds_n.ndim == 1:
+                ds_n, is_n = ds_n[:, None], is_n[:, None]
+            has_s = ds_n[:, 0] < max(rx * 0.26, 0.0026)
+            if np.any(has_s):
+                y_sk_front = np.percentile(loc_sk[is_n, 1], 12, axis=1)
+                # Guard against raised nasal-bridge / cheek skin up to 3.2 mm in front of the face quad (never floating corners!)
+                y_sk_safe = np.maximum(y_sk_front, y_q[sup] - 0.0032)
+                y_l = np.where(has_s, np.minimum(y_l, y_sk_safe - min_clr), y_l)
 
         dy_dx_l = coef[1] + 2.0 * coef[3] * dx_k + coef[4] * dz_k
         dy_dz_l = coef[2] + coef[4] * dx_k + 2.0 * coef[5] * dz_k

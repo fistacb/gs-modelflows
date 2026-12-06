@@ -520,10 +520,278 @@ def check_design_consistency(ref_image: Path, front_render: Path, report: CheckR
     )
 
 
+def check_humanoid_eyelids(
+    master_data: np.ndarray,
+    skel: dict,
+    cfg: dict,
+    report: CheckReport,
+) -> None:
+    """Automated 5-point QA for humanoid dynamic eyelids & eyelashes (open / half / closed):
+    1. Lash continuity & skin-burial check (open & closed across 12 horizontal bins).
+    2. Open-aperture clearance (detects foreground skin splats veiling the iris/sclera).
+    3. Closed-state coverage (verifies eyelid curtain seals opening & hides eyeball).
+    4. Bilateral L/R symmetry (height, depth, and visibility balance).
+    5. Inner/outer corner flushness against the face surface (catches oblique floating lashes).
+    """
+    from step4b_eyelid_shell_test import (
+        apply_blink_to_master,
+        build_eyelid_shell,
+        detect_face_skin_mask,
+        detect_lash_ceiling_dz,
+    )
+    from eye_presets import get_eye_preset
+
+    bones = skel.get("bones", {})
+    bmap = {b["name"]: b for b in bones} if isinstance(bones, list) else bones
+    if "eye_L" not in bmap or "eye_R" not in bmap:
+        report.add("eyelid.present", "WARN", "eye_L / eye_R missing in skeleton; skipped humanoid eyelid QA")
+        return
+
+    prop = cfg.get("proportions", {})
+    cols = cfg.get("colors", {})
+    eye_style = skel.get("eye_style") or {}
+    preset_name, p_cfg = get_eye_preset(cfg, eye_style)
+
+    xyz = np.column_stack([master_data["x"], master_data["y"], master_data["z"]]).astype(np.float32)
+    fdc = np.column_stack([master_data["f_dc_0"], master_data["f_dc_1"], master_data["f_dc_2"]]).astype(np.float32)
+    rgb = np.clip(0.5 + SH_C0 * fdc, 0.0, 1.0)
+    _sig = lambda v: 1.0 / (1.0 + np.exp(-np.clip(v.astype(np.float32), -20.0, 20.0)))  # noqa: E731
+    op_all = _sig(master_data["opacity"])
+
+    pos_L = np.array(bmap["eye_L"]["head"], dtype=np.float32)
+    pos_R = np.array(bmap["eye_R"]["head"], dtype=np.float32)
+    surf_L = np.array(bmap["eye_L"]["meta"]["surface_center"], dtype=np.float32)
+    surf_R = np.array(bmap["eye_R"]["meta"]["surface_center"], dtype=np.float32)
+    r_eye = float(bmap["eye_L"]["meta"]["eyeball_radius"])
+    d_eye = max(float(abs(surf_L[0] - surf_R[0])), 0.015)
+
+    is_eye_L = np.linalg.norm(xyz - pos_L[None, :], axis=1) <= (r_eye + 0.0015)
+    is_eye_R = np.linalg.norm(xyz - pos_R[None, :], axis=1) <= (r_eye + 0.0015)
+    is_body = ~(is_eye_L | is_eye_R)
+    is_skin = detect_face_skin_mask(xyz, rgb, is_body, surf_L, surf_R, prop.get("face_z_range", [0.71, 0.83]))
+    if int(is_skin.sum()) < 20:
+        report.add("eyelid.skin_mask", "FAIL", f"Only {int(is_skin.sum())} face skin splats detected")
+        return
+
+    skin_xyz, skin_fdc = xyz[is_skin], fdc[is_skin]
+    skin_sc = float(np.exp(np.median(master_data["scale_0"][is_skin])))
+    head_ref_xyz = xyz[is_body & (op_all > 0.30)]
+    ref_tree = cKDTree(head_ref_xyz) if len(head_ref_xyz) >= 10 else None
+    rx_e, rz_e = float(prop["eyelid_shell_rx_rz"][0]), float(prop["eyelid_shell_rx_rz"][1])
+    lash_tb = prop["eyelid_lash_top_bottom_z"]
+
+    # Build full open (0.0) & closed (1.0) merged states once
+    m_open = apply_blink_to_master(master_data, bmap, prop, cols, 0.0, 0.0, eye_style=eye_style, cfg=cfg)
+    m_closed = apply_blink_to_master(master_data, bmap, prop, cols, 1.0, 1.0, eye_style=eye_style, cfg=cfg)
+    n_base = len(master_data)
+
+    side_stats: dict[str, dict] = {}
+    for side_name, pos_e, surf_c in (("eye_L", pos_L, surf_L), ("eye_R", pos_R, surf_R)):
+        dz_cap = detect_lash_ceiling_dz(xyz, rgb, is_body, surf_c, rx_e, rz_e)
+        q_coef = bmap[side_name]["meta"].get("face_quad_coef")
+
+        lid_open = build_eyelid_shell(
+            pos_e, surf_c, skin_xyz, skin_fdc, skin_sc, 0.0, master_data.dtype,
+            (rx_e, rz_e), lash_tb, cols.get("lash_rgb"), dz_top_cap=dz_cap,
+            face_quad_coef=q_coef, always_draw_lash=True, eye_style=eye_style,
+            eye_radius=r_eye, ref_xyz=head_ref_xyz, side=side_name, preset_params=p_cfg,
+        )
+        lid_closed = build_eyelid_shell(
+            pos_e, surf_c, skin_xyz, skin_fdc, skin_sc, 1.0, master_data.dtype,
+            (rx_e, rz_e), lash_tb, cols.get("lash_rgb"), dz_top_cap=dz_cap,
+            face_quad_coef=q_coef, always_draw_lash=True, eye_style=eye_style,
+            eye_radius=r_eye, ref_xyz=head_ref_xyz, side=side_name, preset_params=p_cfg,
+        )
+
+        # Helper: check lash continuity & burial against all non-lash visible splats in the full merged scene
+        def _eval_lash_continuity(full_arr: np.ndarray, lid_arr: np.ndarray, state_label: str) -> tuple[float, float, float, float]:
+            if len(lid_arr) == 0:
+                return 0.0, 0.0, 0.0, 99.0
+            l_xyz = np.column_stack([lid_arr["x"], lid_arr["y"], lid_arr["z"]]).astype(np.float32)
+            l_rgb = np.clip(0.5 + SH_C0 * np.column_stack([lid_arr["f_dc_0"], lid_arr["f_dc_1"], lid_arr["f_dc_2"]]), 0.0, 1.0)
+            l_lum = 0.299 * l_rgb[:, 0] + 0.587 * l_rgb[:, 1] + 0.114 * l_rgb[:, 2]
+            l_op = _sig(lid_arr["opacity"])
+            is_lash = (l_lum < 0.48) & (l_op > 0.35)
+            if int(is_lash.sum()) < 10:
+                return 0.0, 0.0, 0.0, 99.0
+
+            # Visible skin / face splats (excluding the lash stroke itself) in the local eye window
+            f_xyz = np.column_stack([full_arr["x"], full_arr["y"], full_arr["z"]]).astype(np.float32)
+            f_rgb = np.clip(0.5 + SH_C0 * np.column_stack([full_arr["f_dc_0"], full_arr["f_dc_1"], full_arr["f_dc_2"]]), 0.0, 1.0)
+            f_lum = 0.299 * f_rgb[:, 0] + 0.587 * f_rgb[:, 1] + 0.114 * f_rgb[:, 2]
+            f_op = _sig(full_arr["opacity"])
+            # Exclude eyeball splats (opacity ~ 7.5) and dark lash splats
+            m_bg_skin = (
+                (f_op > 0.35)
+                & (f_lum > 0.52)
+                & (np.abs(full_arr["opacity"] - 7.5) > 0.5)
+                & (np.abs(f_xyz[:, 0] - surf_c[0]) < rx_e * 1.35)
+                & (np.abs(f_xyz[:, 2] - surf_c[2]) < rz_e * 1.45)
+                & (f_xyz[:, 1] < surf_c[1] + r_eye * 1.2)
+            )
+            bg_xyz = f_xyz[m_bg_skin]
+            bg_tree = cKDTree(bg_xyz[:, [0, 2]]) if len(bg_xyz) >= 8 else None
+
+            lx = l_xyz[is_lash]
+            u_lash = (lx[:, 0] - surf_c[0]) / max(rx_e, 1e-5)
+            n_bins = 12
+            edges = np.linspace(-0.80, 0.80, n_bins + 1)
+            vis_bins = 0
+            buried_bins = 0
+            clearances_mm = []
+            for bi in range(n_bins):
+                mb = (u_lash >= edges[bi]) & (u_lash < edges[bi + 1])
+                if not np.any(mb):
+                    continue
+                pts_b = lx[mb]
+                # Take the frontmost (most visible) lash point in this bin
+                y_l_front = float(np.percentile(pts_b[:, 1], 15))
+                if bg_tree is not None:
+                    d_nb, idx_nb = bg_tree.query(pts_b[:, [0, 2]], k=min(6, len(bg_xyz)))
+                    if d_nb.ndim == 1:
+                        d_nb, idx_nb = d_nb[:, None], idx_nb[:, None]
+                    near_m = d_nb < max(rx_e * 0.28, 0.0028)
+                    if np.any(near_m):
+                        y_skin_front = float(np.percentile(bg_xyz[idx_nb[near_m], 1], 10))
+                        # Positive clearance_mm means lash sits in front of skin (visible); negative = buried behind skin!
+                        clr_mm = (y_skin_front - y_l_front) * 1000.0
+                        clearances_mm.append(clr_mm)
+                        if clr_mm >= -0.05:
+                            vis_bins += 1
+                        else:
+                            buried_bins += 1
+                    else:
+                        vis_bins += 1
+                else:
+                    vis_bins += 1
+
+            vis_ratio = vis_bins / n_bins
+            buried_ratio = buried_bins / n_bins
+            min_clr = float(min(clearances_mm)) if clearances_mm else 0.0
+            med_z = float(np.median(lx[:, 2]))
+            return vis_ratio, buried_ratio, med_z, min_clr
+
+        vis_op, bur_op, z_op, min_clr_op = _eval_lash_continuity(m_open, lid_open, "open")
+        vis_cl, bur_cl, z_cl, min_clr_cl = _eval_lash_continuity(m_closed, lid_closed, "closed")
+
+        st_op = "PASS" if vis_op >= 0.90 else ("WARN" if vis_op >= 0.75 else "FAIL")
+        report.add(
+            f"eyelid.{side_name}_lash_open",
+            st_op,
+            f"visible={vis_op*100:.0f}% (buried={bur_op*100:.0f}%, min_clr={min_clr_op:+.2f}mm, preset={preset_name})",
+            {"visible_ratio": round(vis_op, 3), "buried_ratio": round(bur_op, 3), "min_clearance_mm": round(min_clr_op, 2)},
+            hint="Open eyelash is broken or buried behind eyelid/forehead skin splats",
+        )
+        st_cl = "PASS" if vis_cl >= 0.90 else ("WARN" if vis_cl >= 0.75 else "FAIL")
+        report.add(
+            f"eyelid.{side_name}_lash_closed",
+            st_cl,
+            f"visible={vis_cl*100:.0f}% (buried={bur_cl*100:.0f}%, min_clr={min_clr_cl:+.2f}mm)",
+            {"visible_ratio": round(vis_cl, 3), "buried_ratio": round(bur_cl, 3), "min_clearance_mm": round(min_clr_cl, 2)},
+            hint="Closed blink line is broken or sinking behind the eyelid skin curtain",
+        )
+
+        # 2. Open-aperture clearance: check for stray foreground skin splats veiling the eyeball at blink=0
+        mo_xyz = np.column_stack([m_open["x"], m_open["y"], m_open["z"]]).astype(np.float32)
+        mo_rgb = np.clip(0.5 + SH_C0 * np.column_stack([m_open["f_dc_0"], m_open["f_dc_1"], m_open["f_dc_2"]]), 0.0, 1.0)
+        mo_lum = 0.299 * mo_rgb[:, 0] + 0.587 * mo_rgb[:, 1] + 0.114 * mo_rgb[:, 2]
+        mo_op = _sig(m_open["opacity"])
+        y_eye_front = float(pos_e[1]) - r_eye
+        z_lo_in = float(surf_c[2]) + float(lash_tb[1]) * 0.65
+        z_hi_in = float(surf_c[2]) + float(lash_tb[0]) * 0.65
+        m_veil = (
+            (mo_op > 0.28)
+            & (np.abs(m_open["opacity"] - 7.5) > 0.5)
+            & (mo_lum > 0.50)
+            & (np.abs(mo_xyz[:, 0] - surf_c[0]) < rx_e * 0.62)
+            & (mo_xyz[:, 2] > z_lo_in) & (mo_xyz[:, 2] < z_hi_in)
+            & (mo_xyz[:, 1] < y_eye_front + r_eye * 0.15)
+            & (mo_xyz[:, 1] > y_eye_front - max(r_eye * 1.2, 0.008))
+        )
+        n_veil = int(m_veil.sum())
+        st_veil = "PASS" if n_veil == 0 else ("WARN" if n_veil <= 12 else "FAIL")
+        report.add(
+            f"eyelid.{side_name}_open_clearance",
+            st_veil,
+            f"foreground skin-veil splats inside open slit={n_veil} (target 0)",
+            {"n_veil_splats": n_veil},
+            hint="Skin splats sit in front of the open eyeball, causing a fuzzy haze over the iris/sclera",
+        )
+
+        # 3. Closed-state eyelid coverage: verify skin curtain covers opening cleanly
+        mc_lid = lid_closed
+        if len(mc_lid) > 0:
+            lc_xyz = np.column_stack([mc_lid["x"], mc_lid["y"], mc_lid["z"]]).astype(np.float32)
+            lc_rgb = np.clip(0.5 + SH_C0 * np.column_stack([mc_lid["f_dc_0"], mc_lid["f_dc_1"], mc_lid["f_dc_2"]]), 0.0, 1.0)
+            lc_lum = 0.299 * lc_rgb[:, 0] + 0.587 * lc_rgb[:, 1] + 0.114 * lc_rgb[:, 2]
+            lc_op = _sig(mc_lid["opacity"])
+            is_curtain = (lc_lum > 0.48) & (lc_op > 0.40)
+            if int(is_curtain.sum()) >= 10:
+                cu = (lc_xyz[is_curtain, 0] - surf_c[0]) / max(rx_e, 1e-5)
+                cv = (lc_xyz[is_curtain, 2] - surf_c[2]) / max(rz_e, 1e-5)
+                u_edges = np.linspace(-0.75, 0.75, 9)
+                v_edges = np.linspace(-0.65, 0.65, 7)
+                cov = 0
+                tot = 8 * 6
+                for ui in range(8):
+                    for vi in range(6):
+                        if np.any((cu >= u_edges[ui]) & (cu < u_edges[ui + 1]) & (cv >= v_edges[vi]) & (cv < v_edges[vi + 1])):
+                            cov += 1
+                cov_ratio = cov / tot
+            else:
+                cov_ratio = 0.0
+        else:
+            cov_ratio = 0.0
+        st_cov = "PASS" if cov_ratio >= 0.88 else ("WARN" if cov_ratio >= 0.72 else "FAIL")
+        report.add(
+            f"eyelid.{side_name}_closed_cover",
+            st_cov,
+            f"closed curtain grid coverage={cov_ratio*100:.0f}% (target >=88%)",
+            {"coverage_ratio": round(cov_ratio, 3)},
+            hint="Closed eyelid skin curtain has gaps where the eye socket may show through",
+        )
+
+        # 5. Corner flushness check (inner/outer tips vs face surface)
+        float_mm = 0.0
+        if len(lid_open) > 0 and ref_tree is not None:
+            lo_xyz = np.column_stack([lid_open["x"], lid_open["y"], lid_open["z"]]).astype(np.float32)
+            u_lo = np.abs(lo_xyz[:, 0] - surf_c[0]) / max(rx_e, 1e-5)
+            corners = lo_xyz[u_lo >= 0.60]
+            if len(corners) >= 4:
+                d_c, _ = ref_tree.query(corners, k=1)
+                float_mm = float(np.percentile(d_c, 90)) * 1000.0
+        st_fl = "PASS" if float_mm <= 3.0 else ("WARN" if float_mm <= 5.0 else "FAIL")
+        report.add(
+            f"eyelid.{side_name}_corner_flush",
+            st_fl,
+            f"corner_p90_dist={float_mm:.2f}mm (PASS<=3.0mm)",
+            {"corner_p90_mm": round(float_mm, 2)},
+            hint="Inner/outer eyelid corners float away from the curved cheek surface at oblique angles",
+        )
+
+        side_stats[side_name] = {"vis_open": vis_op, "vis_closed": vis_cl, "z_open": z_op, "z_closed": z_cl}
+
+    # 4. Bilateral symmetry across L/R eyelids
+    if "eye_L" in side_stats and "eye_R" in side_stats:
+        sL, sR = side_stats["eye_L"], side_stats["eye_R"]
+        dz_op = abs(sL["z_open"] - sR["z_open"]) / d_eye
+        vis_diff = max(abs(sL["vis_open"] - sR["vis_open"]), abs(sL["vis_closed"] - sR["vis_closed"]))
+        st_sym = "PASS" if (dz_op <= 0.05 and vis_diff <= 0.18) else ("WARN" if (dz_op <= 0.10 and vis_diff <= 0.30) else "FAIL")
+        report.add(
+            "eyelid.bilateral_symmetry",
+            st_sym,
+            f"dz_open/D_eye={dz_op:.3f} (<=0.05), vis_diff={vis_diff*100:.0f}% (<=18%)",
+            {"dz_open_ratio": round(dz_op, 4), "vis_diff": round(vis_diff, 3)},
+            hint="Left and right eyelids are asymmetric in height or lash visibility",
+        )
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Automated 3DGS Rig & Surface Protrusion/Recess QA Validator")
     ap.add_argument("--orig-ply", required=True, help="Original (uncarved) normalized 3DGS PLY")
     ap.add_argument("--skeleton", default="", help="Rig skeleton JSON (v2.0 humanoid or v2.1 modular/creature)")
+    ap.add_argument("--config", default="", help="Optional character_config.json to run humanoid 5-point eyelid QA")
+    ap.add_argument("--master-ply", default="", help="Optional merged master PLY (with eyeballs) for humanoid eyelid QA; defaults to --orig-ply")
     ap.add_argument("--creature-face", action="store_true", help="Run creature face protrusion/recess & integrity checks")
     ap.add_argument("--ref-image", default="", help="Optional original 2D reference image for design consistency checks")
     ap.add_argument("--front-render", default="", help="Optional front 3DGS render image to compare against --ref-image")
@@ -541,6 +809,11 @@ def main() -> None:
         if args.creature_face:
             ov_m = (args.simulate_recess_mm / 1000.0) if args.simulate_recess_mm is not None else None
             check_creature_face_protrusion_and_integrity(orig_data, skel, report, recess_override_m=ov_m)
+        elif args.config:
+            from config_loader import load_config
+            cfg = load_config(args.config)
+            master_d = read_ply(Path(args.master_ply))[0] if args.master_ply else orig_data
+            check_humanoid_eyelids(master_d, skel, cfg, report)
 
     if args.ref_image and args.front_render:
         check_design_consistency(Path(args.ref_image), Path(args.front_render), report)

@@ -53,7 +53,11 @@
 ## 4. 確定時
 
 1. 顔の固定撮影セット（`0° / ±35° / +60° / 90°`）と全状態（開眼・半目・閉眼・ウインク・視線左右、口の閉 / あ / い / う / お）を撮る。原画と 1:1 のバスト比較＋目元・口元の拡大比較も作る。
-2. `verify_gate.py --gate 2`（バスト縦横比・浮遊点・前後比較シート）。`render_front` には切り抜いていない全身の正面レンダーを渡す（バストの切り抜きを渡すと上端見切れで FAIL になる）。Windows では `PYTHONIOENCODING=utf-8` を付けて実行する。
+2. **まぶた 5 項目機械チェック（`validate_rig_qa.py`）**: アイラインの連続性＆肌への潜り込み（開眼・閉眼）・開眼時の肌ベール侵入・閉眼カバー率・左右対称性・目頭/目尻の浮きを自動検査し、FAIL が残っていれば先に直す：
+   ```powershell
+   python scripts/validate_rig_qa.py --orig-ply 03_body/body.ply --master-ply outputs/step5_merged.ply --skeleton outputs/step2_skeleton.json --config character_config.json --out-json qa/eyelid_qa.json
+   ```
+3. `verify_gate.py --gate 2`（バスト縦横比・浮遊点・前後比較シート）。`render_front` には切り抜いていない全身の正面レンダーを渡す（バストの切り抜きを渡すと上端見切れで FAIL になる）。Windows では `PYTHONIOENCODING=utf-8` を付けて実行する。
 3. セルフチェック Gate 2 を全項目「済」にする（眼球の目頭のめり込み・目尻の飛び出し・下まぶたの段差・閉眼まぶたと頬の色・首/襟/アクセサリー周りの掃除）。
 4. 元デザイン画付き独立ブラインド QA を 1 回。FAIL なら指摘を 1 件ずつ直さず、[quality_checklist.md](./quality_checklist.md) §6 のとおり原因工程からやり直す。
 5. 通ったら確定し、`qa/stage_4_handoff.md` を書き、ユーザーへ比較シートで報告する。首振り ±18° は段階 5 でリグを付けてから確かめる。
