@@ -259,7 +259,7 @@ def calibrate_3d_face_and_eye_band(
     m_hf = (
         valid
         & (xyz[:, 2] >= max(0.0, fz0 - 0.18 * f_span))
-        & (xyz[:, 2] <= min(0.98, fz1 + 0.65 * f_span))
+        & (xyz[:, 2] <= min(0.98, fz1 + 0.85 * f_span))
         & (np.abs(xyz[:, 0]) < max(1.45 * d_ref, 0.55 * f_span))
     )
     if m_hf.sum() < 50:
@@ -330,8 +330,8 @@ def estimate_face_cx_and_skin_width(
     z_eye0 = float(prop["eye_z_range"][0])
     f_span = max(fz1 - fz0, 1e-3)
     d_eye_hint = float(prop.get("d_eye_2d", f_span * 0.45))
-    w_cap_lo = d_eye_hint * 0.65
-    w_cap_hi = d_eye_hint * 1.45
+    w_cap_lo = min(d_eye_hint * 0.65, f_span * 0.35)
+    w_cap_hi = min(d_eye_hint * 1.15, f_span * 0.62)
 
     # Anchor on central nose/cheek strip (proportional to d_eye_hint) to find true frontmost nose plane Y
     m_center = skin & (xyz[:, 2] >= fz0) & (xyz[:, 2] <= max(z_eye0 + 0.45 * d_eye_hint, fz1)) & (np.abs(xyz[:, 0]) < 1.15 * d_eye_hint)
@@ -396,7 +396,7 @@ def detect_eye(
     # Restrict search strictly inside facial skin half-width & front-face plane (all proportional to w_skin_half)
     x_min = w_skin_half * 0.24
     x_max = w_skin_half * 0.96
-    y_max = y_nose + max(w_skin_half * 0.55, r_eye * 2.2)
+    y_max = y_nose + max(w_skin_half * 0.72, r_eye * 3.2)
 
     dx_rel = xyz[:, 0] - face_cx_est
     mask_x = (dx_rel > x_min) & (dx_rel < x_max) if side == "eye_L" else (dx_rel < -x_min) & (dx_rel > -x_max)

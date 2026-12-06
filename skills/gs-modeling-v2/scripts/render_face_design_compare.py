@@ -183,7 +183,9 @@ def _build_stage4_composite(
     eye_geom = skel_v2.get("eye_geometry") or {}
     m_ratio = cfg.get("proportions", {}).get("mouth_below_eye_over_deye")
     if m_ratio is not None:
-        mouth_z_hint = z_eye - float(m_ratio) * D_eye
+        # Clamp mouth_z_hint safely above chin so large chibi D_eye never pushes mouth onto neck/collar
+        fz0_c = float(cfg.get("proportions", {}).get("face_z_range", [z_eye - 1.4 * D_eye, z_eye])[0])
+        mouth_z_hint = max(z_eye - float(m_ratio) * D_eye, fz0_c + 0.25 * max(z_eye - fz0_c, 0.5 * D_eye))
     else:
         mouth_z_hint = eye_geom.get("mouth_z") or cfg.get("proportions", {}).get("mouth_z")
     mouth_meta = detect_mouth_landmarks(
