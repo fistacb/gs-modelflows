@@ -658,6 +658,62 @@ def compute_harmonic_skin_weights(
         W_b[rigid_cranium] = 0.0
         W_b[rigid_cranium, np.where(is_head_b)[0][0]] = 1.0
 
+    # Auto-detect wide hanging sleeves (kimono / wuxia / mage robes) fused to the torso side below armpit_z:
+    # A clean seam cut at |x - face_cx| = sh_hw + 0.032 prevents 50/50 torso-arm blending from exploding
+    # wide sleeves into scattered dots on arm raise, while 3D CC from arm_core avoids grabbing detached skirt tips.
+    b_idx = {b: i for i, b in enumerate(skin_bones)}
+    seam_x = sh_hw + 0.032
+    for side, sgn, ac_mask in (("L", +1.0, arm_core_L), ("R", -1.0, arm_core_R)):
+        ua_name, fa_name, hd_name = f"upper_arm_{side}", f"forearm_{side}", f"hand_{side}"
+        if ua_name not in b_idx or fa_name not in b_idx or hd_name not in b_idx or not np.any(ac_mask):
+            continue
+        h_ua = np.asarray(bones[ua_name]["head"], np.float32)
+        t_ua = np.asarray(bones[ua_name]["tail"], np.float32)
+        h_fa = np.asarray(bones[fa_name]["head"], np.float32)
+        t_fa = np.asarray(bones[fa_name]["tail"], np.float32)
+        h_hd = np.asarray(bones[hd_name]["head"], np.float32)
+        t_hd = np.asarray(bones[hd_name]["tail"], np.float32)
+
+        d_arm_all = np.minimum(
+            np.minimum(dist_to_segment(bxyz, h_ua, t_ua), dist_to_segment(bxyz, h_fa, t_fa)),
+            dist_to_segment(bxyz, h_hd, t_hd),
+        )
+        drape_cand = (
+            ((bxyz[:, 0] - face_cx) * sgn > seam_x)
+            & (bxyz[:, 2] >= knee_z)
+            & (bxyz[:, 2] <= armpit_z)
+            & (d_arm_all > 0.068)
+            & (d_arm_all <= 0.26)
+        )
+        if int(drape_cand.sum()) < max(1500, int(0.012 * nb)):
+            continue
+        lat_zone = (
+            (((bxyz[:, 0] - face_cx) * sgn > seam_x) & (bxyz[:, 2] >= knee_z) & (bxyz[:, 2] <= armpit_z))
+            | ac_mask
+        )
+        sub_idx = np.where(lat_zone)[0]
+        A_sub = A[sub_idx][:, sub_idx]
+        _, cc_sub = connected_components(A_sub, directed=False)
+        seed_labels = np.unique(cc_sub[ac_mask[sub_idx]])
+        in_sleeve_sub = np.isin(cc_sub, seed_labels) & (((bxyz[sub_idx, 0] - face_cx) * sgn > seam_x) & (bxyz[sub_idx, 2] <= armpit_z))
+        idx_out = sub_idx[in_sleeve_sub]
+        if len(idx_out) < 500:
+            continue
+        p_out = bxyz[idx_out]
+        d_ua = dist_to_segment(p_out, h_ua, t_ua)
+        d_fa = dist_to_segment(p_out, h_fa, t_fa)
+        d_hd = dist_to_segment(p_out, h_hd, t_hd)
+        d_stack = np.column_stack([d_ua, d_fa, d_hd])
+        d_stack[:, 2] = np.where(d_hd > 0.045, d_hd + 0.50, d_hd)
+        d_stack[:, 1] = np.where(d_fa > 0.075, d_fa + 0.08, d_fa)
+        dmin_s = np.min(d_stack, axis=1, keepdims=True)
+        w_arm = np.exp(-((d_stack - dmin_s) / 0.035) ** 2).astype(np.float32)
+        w_arm /= np.maximum(w_arm.sum(axis=1, keepdims=True), 1e-8)
+        W_b[idx_out, :] = 0.0
+        W_b[idx_out, b_idx[ua_name]] = w_arm[:, 0]
+        W_b[idx_out, b_idx[fa_name]] = w_arm[:, 1]
+        W_b[idx_out, b_idx[hd_name]] = w_arm[:, 2]
+
     top_idx = np.argpartition(-W_b, kth=min(4, n_b - 1), axis=1)[:, :4]
     W_sp = np.zeros_like(W_b)
     r_idx = np.arange(nb)[:, None]
