@@ -105,12 +105,10 @@ def build_parametric_face_depth(
 
     # Smoothly interpolate anatomical relief from realistic (deform=0.0) to chibi/doll (deform=1.0)
     d = float(np.clip(deform, 0.0, 1.0))
-    nose_h = 0.195 * (1.0 - d) + 0.095 * d
+    relief_scale = 1.15 * (1.0 - d) + 0.52 * d  # scales overall nose/lip/chin relief smoothly with deform
     wrap_k = 0.44 * (1.0 - d) + 0.30 * d
-    mouth_h = 0.042 * (1.0 - d) + 0.020 * d
-    chin_rec = 0.16 * (1.0 - d) + 0.11 * d
-    eye_dep = 0.065 * (1.0 - d) + 0.020 * d
-    nose_tip_k = 0.57 * (1.0 - d) + 0.62 * d  # chibi noses sit slightly higher & softer
+    eye_dep = 0.068 * (1.0 - d) + 0.022 * d
+    nose_tip_k = 0.56 * (1.0 - d) + 0.61 * d
 
     # Tapered oval face mask (narrower toward chin, fuller cheeks for higher deform)
     k_clipped = np.clip(k, 0.0, 1.35)
@@ -122,32 +120,52 @@ def build_parametric_face_depth(
     )
     inside = (k >= -0.04) & (k <= 1.28) & (abs_u <= u_lim)
 
-    # 1. Base vertical & horizontal facial curvature (+ = back away from camera)
-    y_vert = chin_rec * np.clip(1.0 - k / 0.55, 0.0, 1.0) ** 1.6 + 0.06 * np.clip((k - 1.05) / 0.30, 0.0, 1.0) ** 2
+    # 1. Base facial dome & horizontal cheek wrap (+ = back away from camera)
     y_wrap = wrap_k * (abs_u / np.maximum(u_lim, 0.35)) ** 2.0
+    # Gentle facial plane slope: forehead slightly forward, lower face gently receding along natural E-line
+    y_plane = (
+        0.10 * np.clip(1.0 - k / 0.65, 0.0, 1.0) ** 1.25
+        + 0.04 * np.clip((k - 1.12) / 0.25, 0.0, 1.0) ** 2
+    )
 
-    # 2. Clean nose bridge & tip ridge (glabella k~1.02 -> tip -> sharp drop into philtrum)
-    nose_rise = smoothstep(1.04, nose_tip_k + 0.02, k)
-    nose_under = smoothstep(nose_tip_k - 0.12, nose_tip_k, k)
-    nose_z = nose_rise * nose_under
-    nose_w = (0.125 + 0.025 * d) + 0.05 * np.exp(-((k - nose_tip_k) / 0.09) ** 2)
+    # 2. Full anatomical midline E-line profile (forehead -> nasion dip -> nose bridge/tip -> philtrum ->
+    #    upper lip -> lip seam -> lower lip -> mentolabial crease -> chin tip)
+    #    Negative values protrude forward (-Y); positive values recess inward (+Y).
+    # 2a. Nasion (bridge dip between eyes, k~0.97): creates clean transition from forehead into nose bridge
+    nasion_dip = (0.042 * relief_scale) * np.exp(-0.5 * ((k - 0.97) / 0.075) ** 2) * np.exp(-0.5 * (abs_u / 0.22) ** 2)
+
+    # 2b. Nose bridge & tip (clean straight anime bridge rising from nasion to nose_tip_k, sharp drop underneath)
+    nose_rise = smoothstep(0.99, nose_tip_k + 0.01, k)
+    nose_under = smoothstep(nose_tip_k - 0.10, nose_tip_k - 0.01, k)
+    nose_z = (nose_rise ** 1.15) * nose_under
+    nose_w = (0.115 + 0.025 * d) + 0.048 * np.exp(-((k - (nose_tip_k - 0.01)) / 0.075) ** 2)
     nose_x = np.exp(-0.5 * (abs_u / nose_w) ** 2)
-    y_nose = -nose_h * nose_z * nose_x
+    y_nose = -(0.145 * relief_scale) * nose_z * nose_x
 
-    # 3. Subtle upper/lower lip mound + slight mentolabial crease + chin tip (E-line)
-    lip_z = np.exp(-0.5 * ((k - 0.30) / 0.085) ** 2)
-    lip_x = np.exp(-0.5 * (abs_u / 0.28) ** 2)
-    y_lips = -mouth_h * lip_z * lip_x
-    crease_z = np.exp(-0.5 * ((k - 0.16) / 0.055) ** 2)
-    y_crease = (0.020 * (1.0 - 0.5 * d)) * crease_z * np.exp(-0.5 * (abs_u / 0.22) ** 2)
-    chin_tip = (-0.024 * (1.0 - 0.4 * d)) * np.exp(-0.5 * ((k - 0.04) / 0.065) ** 2) * np.exp(-0.5 * (abs_u / 0.24) ** 2)
+    # 2c. Philtrum (clean recess right below nose tip, k~0.44)
+    philtrum = (0.028 * relief_scale) * np.exp(-0.5 * ((k - (nose_tip_k - 0.13)) / 0.048) ** 2) * np.exp(-0.5 * (abs_u / 0.20) ** 2)
 
-    # 4. Subtle orbital eye-socket recess around k=1.0, |u| ~ 0.42
-    eye_z = np.exp(-0.5 * ((k - 1.00) / 0.12) ** 2)
-    eye_x_w = np.exp(-0.5 * ((abs_u - 0.42) / 0.18) ** 2)
+    # 2d. Upper lip (k~0.35), lip parting seam (k~0.28), lower lip (k~0.22)
+    lip_x = np.exp(-0.5 * (abs_u / 0.26) ** 2)
+    y_upper_lip = -(0.056 * relief_scale) * np.exp(-0.5 * ((k - 0.35) / 0.042) ** 2) * lip_x
+    y_lip_seam = (0.022 * relief_scale) * np.exp(-0.5 * ((k - 0.285) / 0.026) ** 2) * np.exp(-0.5 * (abs_u / 0.24) ** 2)
+    y_lower_lip = -(0.048 * relief_scale) * np.exp(-0.5 * ((k - 0.225) / 0.044) ** 2) * np.exp(-0.5 * (abs_u / 0.24) ** 2)
+
+    # 2e. Mentolabial crease (dip below lower lip, k~0.14) & chin tip projection (k~0.04)
+    y_crease = (0.036 * relief_scale) * np.exp(-0.5 * ((k - 0.135) / 0.042) ** 2) * np.exp(-0.5 * (abs_u / 0.22) ** 2)
+    y_chin = -(0.048 * relief_scale) * np.exp(-0.5 * ((k - 0.04) / 0.058) ** 2) * np.exp(-0.5 * (abs_u / 0.25) ** 2)
+
+    # 3. Subtle orbital eye-socket recess around k=1.0, |u| ~ 0.42 & cheek mound around k=0.68, |u| ~ 0.48
+    eye_z = np.exp(-0.5 * ((k - 1.00) / 0.11) ** 2)
+    eye_x_w = np.exp(-0.5 * ((abs_u - 0.42) / 0.17) ** 2)
     y_eyes = eye_dep * eye_z * eye_x_w
+    cheek_mound = -(0.022 * (0.7 + 0.5 * d)) * np.exp(-0.5 * ((k - 0.68) / 0.16) ** 2) * np.exp(-0.5 * ((abs_u - 0.48) / 0.22) ** 2)
 
-    tdep_rel = y_vert + y_wrap + y_nose + y_lips + y_crease + chin_tip + y_eyes
+    tdep_rel = (
+        y_plane + y_wrap + nasion_dip + y_nose + philtrum
+        + y_upper_lip + y_lip_seam + y_lower_lip + y_crease + y_chin
+        + y_eyes + cheek_mound
+    )
     tdep = np.where(inside, (tdep_rel - float(np.min(tdep_rel[inside]))) * span_s, np.nan)
     return tdep, inside
 
@@ -170,7 +188,7 @@ def main() -> int:
     ap.add_argument("--iters", type=int, default=3)
     ap.add_argument("--off-face", type=float, default=0.4, help="cells already this far behind the target (span) are not face: left alone")
     ap.add_argument("--max-step", type=float, default=0.3, help="clamp |shift| per pass (span)")
-    ap.add_argument("--cell", type=float, default=0.07, help="grid cell (span units)")
+    ap.add_argument("--cell", type=float, default=0.042, help="grid cell (span units; 0.042 preserves fine nose/lip/chin E-line)")
     ap.add_argument("--hit-alpha", type=float, default=0.5)
     ap.add_argument("--min-opacity", type=float, default=0.3)
     ap.add_argument("--check-only", action="store_true", help="Measure nose/profile depth deviation without writing an edited PLY")
