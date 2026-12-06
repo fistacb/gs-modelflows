@@ -777,8 +777,8 @@ def main():
         },
         "bones": bones,
     }
-    if isinstance(s2.get("eye_style"), dict):
-        rig_skeleton["eye_style"] = s2["eye_style"]
+    if isinstance(skel_v2.get("eye_style"), dict):
+        rig_skeleton["eye_style"] = skel_v2["eye_style"]
     (ver_dir / "rig_skeleton.json").write_text(json.dumps(rig_skeleton, indent=2), encoding="utf-8")
     save_skeleton_audit_image(xyz, rgb, op, bones, ver_dir / "skeleton_audit_front_side.png")
 
@@ -931,7 +931,12 @@ def main():
             raise SystemExit("[SkinBin] harmonic weights are needed as the fallback for unmatched splats")
         snpz = skin_bin.with_suffix(".npz")
         if not snpz.exists():
-            raise SystemExit(f"[SkinBin] {snpz.name} (bone_names) not found next to {skin_bin.name}")
+            # Fallback to refine_skin_weights.py's default output name (skin_weights_refined.npz) beside the bin
+            alt_cands = [skin_bin.parent / "skin_weights_refined.npz"] + sorted(skin_bin.parent.glob("skin_weights*.npz"))
+            snpz_found = next((p for p in alt_cands if p.exists()), None)
+            if snpz_found is None:
+                raise SystemExit(f"[SkinBin] {snpz.name} (bone_names) not found next to {skin_bin.name}")
+            snpz = snpz_found
         sbones = [str(b) for b in np.load(snpz)["bone_names"]]
         if any(b.startswith("cage_") for b in sbones):
             raise SystemExit("[SkinBin] bin has cage bones; pass its <bin>_cages.json with --cages instead")
