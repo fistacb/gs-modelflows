@@ -40,17 +40,24 @@ def quat_mul_wxyz(q1: np.ndarray, q2: np.ndarray) -> np.ndarray:
 
 
 def remove_tiny_clusters(xyz: np.ndarray, link_radius: float = 0.018, min_comp_ratio: float = 0.02) -> np.ndarray:
-    """Return bool keep mask dropping small disconnected floater clusters (e.g. background pockets)."""
+    """Return bool keep mask dropping small disconnected floater clusters (e.g. background pockets).
+
+    Uses bounded k-NN (k=8) within `link_radius` instead of all-pairs radius search so dense 262k+
+    Idol clouds never explode memory (O(8N) edges instead of O(350N)).
+    """
     n = len(xyz)
     if n < 100 or min_comp_ratio <= 0.0:
         return np.ones(n, dtype=bool)
     tree = cKDTree(xyz)
-    pairs = tree.query_pairs(r=link_radius, output_type="ndarray")
-    if len(pairs) == 0:
+    k = min(8, n)
+    dists, idxs = tree.query(xyz, k=k, workers=-1)
+    src = np.repeat(np.arange(n, dtype=np.int32), k - 1)
+    dst = idxs[:, 1:].reshape(-1).astype(np.int32)
+    valid_e = dists[:, 1:].reshape(-1) <= link_radius
+    src, dst = src[valid_e], dst[valid_e]
+    if len(src) == 0:
         return np.ones(n, dtype=bool)
-    rows = np.concatenate([pairs[:, 0], pairs[:, 1]])
-    cols = np.concatenate([pairs[:, 1], pairs[:, 0]])
-    graph = csr_matrix((np.ones(len(rows), dtype=np.int8), (rows, cols)), shape=(n, n))
+    graph = csr_matrix((np.ones(len(src), dtype=np.int8), (src, dst)), shape=(n, n))
     n_comp, labels = connected_components(graph, directed=False)
     if n_comp <= 1:
         return np.ones(n, dtype=bool)

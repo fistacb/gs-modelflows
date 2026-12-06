@@ -181,7 +181,11 @@ def _build_stage4_composite(
     eR = eye_R_loc.copy(); eR["x"] += pR[0]; eR["y"] += pR[1]; eR["z"] += pR[2]
 
     eye_geom = skel_v2.get("eye_geometry") or {}
-    mouth_z_hint = eye_geom.get("mouth_z") or cfg.get("proportions", {}).get("mouth_z")
+    m_ratio = cfg.get("proportions", {}).get("mouth_below_eye_over_deye")
+    if m_ratio is not None:
+        mouth_z_hint = z_eye - float(m_ratio) * D_eye
+    else:
+        mouth_z_hint = eye_geom.get("mouth_z") or cfg.get("proportions", {}).get("mouth_z")
     mouth_meta = detect_mouth_landmarks(
         head_pol, face_cx, z_eye, sy, D_eye, eyeball_r,
         mouth_z_hint=float(mouth_z_hint) if mouth_z_hint is not None else None,

@@ -174,25 +174,27 @@ def detect_mouth_landmarks(
         skin_lum = float(0.299 * skin_rgb[0] + 0.587 * skin_rgb[1] + 0.114 * skin_rgb[2])
         lip_rgb = np.clip(skin_rgb * 0.52, 0.06, 0.35).astype(np.float32)
 
-    # Fit frontmost skin surface y_surf(dx, dz) = y0 + ky * dx^2 + kz * dz
-    # Use the actual frontmost envelope (p15) so the mouth sits 100% flush on the 3D lip surface (never recessed/floating)
+    # Fit frontmost lip surface y_surf(dx, dz) = y0 + ky * dx^2 + kz * dz strictly on a tight window
+    # around (mx, mz) so the protruding nose tip above never pulls y0 forward off the lips!
     m_surf = (
         (op > 0.35)
-        & (np.abs(xyz[:, 0] - mx) < 0.34 * D_eye)
-        & (np.abs(xyz[:, 2] - mz) < 0.18 * D_eye)
+        & (np.abs(xyz[:, 0] - mx) < 0.24 * D_eye)
+        & (np.abs(xyz[:, 2] - mz) < 0.11 * D_eye)
         & (xyz[:, 1] < sy + 0.65 * r_eye)
     )
-    if int(m_surf.sum()) >= 20:
+    if int(m_surf.sum()) >= 15:
         ps = xyz[m_surf]
-        y_cut = float(np.percentile(ps[:, 1], 38))
+        y_cut = float(np.percentile(ps[:, 1], 45))
         pf = ps[ps[:, 1] <= y_cut]
-        if len(pf) < 10:
+        if len(pf) < 8:
             pf = ps
         dx = pf[:, 0] - mx
         dz = pf[:, 2] - mz
         A = np.column_stack([np.ones_like(dx), dx * dx, dz])
         coef, *_ = np.linalg.lstsq(A, pf[:, 1], rcond=None)
-        y0 = float(coef[0]) - 0.0002
+        # Never sit in front of the actual median front-surface right at (mx, mz)
+        y_loc_p25 = float(np.percentile(ps[:, 1], 25))
+        y0 = max(float(coef[0]), y_loc_p25)
         ky = float(np.clip(coef[1], 10.0, 120.0))
         kz = float(np.clip(coef[2], -0.45, 0.45))
     else:

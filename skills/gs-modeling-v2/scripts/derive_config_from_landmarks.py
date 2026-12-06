@@ -128,6 +128,7 @@ def derive_proportions(lm: dict, preset_name: str) -> dict:
     t_eye = 0.5 * (float(marks["eye_l"]["t"]) + float(marks["eye_r"]["t"]))
     t_chin = float(marks["chin"]["t"]) if "chin" in marks else max(0.0, t_eye - 1.45 * d_eye)
     t_mouth = float(marks["mouth"]["t"]) if "mouth" in marks else (t_chin + 0.38 * max(t_eye - t_chin, 0.01))
+    mouth_below_eye_over_deye = round(max(t_eye - t_mouth, 0.35 * d_eye) / max(d_eye, 1e-4), 4)
     t_neck = float(marks["neck_base"]["t"]) if "neck_base" in marks else max(0.0, t_chin - 1.05 * d_eye)
     t_sh = float(marks["shoulder"]["t"]) if "shoulder" in marks else max(0.0, t_neck - 0.80 * d_eye)
     t_waist = float(marks["waist"]["t"]) if "waist" in marks else max(0.35, t_sh - 0.16)
@@ -188,6 +189,7 @@ def derive_proportions(lm: dict, preset_name: str) -> dict:
         "legs_max_z": round(max(0.25, t_waist - 0.14), 3),
         "ankle_z": round(t_ankle, 4),
         "mouth_z": round(t_mouth, 4),
+        "mouth_below_eye_over_deye": mouth_below_eye_over_deye,
         "d_eye_2d": round(d_eye, 5),
         "eyeball_radius": r_eye,
         "socket_exclusion_radius": [excl_rx, excl_ry, excl_rz],

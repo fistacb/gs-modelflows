@@ -217,7 +217,7 @@ def main() -> int:
     S_target = d_eye * s_over_deye_2d
     z_ratio_err = abs(S_target / S_3d - 1.0)
     scale_z = 1.0
-    if not args.no_z_fix and z_ratio_err > 0.12:
+    if not args.no_z_fix and z_ratio_err > 0.04:
         scale_z = float(np.clip(1.0 + (args.strength * 0.65) * (S_target / S_3d - 1.0), 0.90, 1.10))
         # Compress/stretch smoothly below eye level (k in [0..0.75]), protecting eyes & avoiding neck-chin fusion
         dz_from_eye = z_cur - z_eye  # negative below eyes
