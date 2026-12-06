@@ -24,6 +24,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 from config_loader import load_config
 from ply_io import read_ply, write_ply
+from eye_presets import get_eye_preset
 from step4b_eyelid_shell_test import detect_lash_ceiling_dz, build_eyelid_shell
 from procedural_mouth import (
     MOUTH_PRESETS,
@@ -78,6 +79,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True)
     ap.add_argument("--spark-dir", required=True, help="Path to spark_demo directory containing capture.mjs")
+    ap.add_argument("--head-ply", default=None, help="Optional carved head PLY (auto-resolves 04_face/head_base.ply -> newest of step3_carved*.ply)")
+    ap.add_argument("--landmarks", default=None, help="Optional 01_input/landmarks.json for data-driven mouth Z anchoring")
     ap.add_argument("--skip-render", action="store_true")
     args = ap.parse_args()
 
@@ -97,7 +100,21 @@ def main():
     bones = add_forearm_twist_bones(skel_v1["bones"])
     order = build_fk_hierarchy(bones)
 
-    head_pol, _ = read_ply(work / "outputs" / "step3_carved_head_polished.ply")
+    # Resolve carved head PLY dynamically without hardcoding a stale filename
+    if args.head_ply:
+        head_ply_path = Path(args.head_ply)
+    else:
+        cands = [
+            work / "04_face" / "head_base.ply",
+            work / "outputs" / "step3_carved.ply",
+            work / "outputs" / "step3_carved_head_polished.ply",
+        ]
+        existing = [p for p in cands if p.exists()]
+        if not existing:
+            raise FileNotFoundError(f"No carved head PLY found among: {cands}")
+        head_ply_path = existing[0] if (work / "04_face" / "head_base.ply").exists() else max(existing, key=lambda p: p.stat().st_mtime)
+    print(f"[StandardQA-GPU] Using head PLY: {head_ply_path}", flush=True)
+    head_pol, _ = read_ply(head_ply_path)
     eye_L_loc, _ = read_ply(work / "outputs" / "step4_eye_L_local.ply")
     eye_R_loc, _ = read_ply(work / "outputs" / "step4_eye_R_local.ply")
 
@@ -114,8 +131,19 @@ def main():
     eL = eye_L_loc.copy(); eL["x"] += pL[0]; eL["y"] += pL[1]; eL["z"] += pL[2]
     eR = eye_R_loc.copy(); eR["x"] += pR[0]; eR["y"] += pR[1]; eR["z"] += pR[2]
 
-    # Detect & carve procedural mouth pocket (character-agnostic, relative luminance)
+    # Detect & carve procedural mouth pocket (character-agnostic, anchored to 2D landmarks & config palette when present)
     mouth_meta = detect_mouth_landmarks(head_pol, face_cx, z_eye, sy, D_eye, eyeball_r)
+    lm_path = Path(args.landmarks) if args.landmarks else (work / "01_input" / "landmarks.json")
+    if lm_path.exists():
+        try:
+            lm_marks = json.loads(lm_path.read_text(encoding="utf-8")).get("marks", {})
+            if "mouth" in lm_marks:
+                zmin_h, zmax_h = float(head_pol["z"].min()), float(head_pol["z"].max())
+                mouth_meta["center"][2] = zmin_h + float(lm_marks["mouth"]["t"]) * (zmax_h - zmin_h)
+        except Exception:
+            pass
+    if cfg.get("colors", {}).get("lip_line_rgb") is not None:
+        mouth_meta["lip_rgb"] = list(cfg["colors"]["lip_line_rgb"])
     head_pol_mouth = carve_mouth_pocket(head_pol, mouth_meta)
     mouth_rest_closed = build_procedural_mouth(mouth_meta, 0.0, head_pol.dtype, width_scale=MOUTH_PRESETS["closed"][1], smile=MOUTH_PRESETS["closed"][2], roundness=MOUTH_PRESETS["closed"][3])
 
@@ -183,13 +211,13 @@ def main():
     )
     skin_xyz = body_xyz[skin_mask]
     skin_fdc = body_fdc[skin_mask]
-    # Sample pure cheek skin strictly below eyes with warm R > B hue so white/pink bangs never contaminate eyelid color
+    # Sample pure cheek skin strictly below eyes using data-driven skin_rgb distance (works for any skin tone)
     pure_cheek = (
         (body_op > 0.30)
         & (np.abs(body_xyz[:, 0] - face_cx) < 0.65 * D_eye)
         & (body_xyz[:, 2] > z_eye - 0.55 * D_eye) & (body_xyz[:, 2] < z_eye - 0.14 * D_eye)
         & (body_xyz[:, 1] < sy + 0.025)
-        & (body_rgb[:, 0] > body_rgb[:, 2] + 0.07)
+        & (np.linalg.norm(body_rgb - skin_rgb[None, :], axis=1) < 0.14)
         & (lum > skin_lum * 0.85)
     )
     if pure_cheek.sum() >= 10:
@@ -215,6 +243,28 @@ def main():
     drop_delta = max(0.0, 62.0 - arm_drop_rest_deg)
     h_hd_rest = np.asarray(bones["head"]["head"], np.float32)
 
+    # Resolve character eye preset from config + skeleton (never falls back to hardcoded doll!)
+    eye_style = skel_v2.get("eye_style") or {}
+    eye_preset_name, eye_preset_params = get_eye_preset(cfg, eye_style)
+    print(f"[StandardQA-GPU] Eye preset: {eye_preset_name} (open_eyelid_mask={eye_preset_params.get('open_eyelid_mask')})", flush=True)
+
+    # Clear stray foreground skin splats inside the open eye slit for open-mask styles (e.g. anime_sharp)
+    if bool(eye_preset_params.get("open_eyelid_mask", False)):
+        sp_r_body = np.maximum(np.exp(head_pol_mouth["scale_0"]), np.exp(head_pol_mouth["scale_2"]))
+        for pos_e, sc_c in ((pL, surf_L), (pR, surf_R)):
+            dx_a = (body_xyz[:, 0] - sc_c[0]) / max(rx_e * 0.92, 1e-5)
+            dz_a = body_xyz[:, 2] - sc_c[2]
+            y_eye_front = float(pos_e[1]) - eyeball_r
+            in_slit_veil = (
+                (np.abs(dx_a) <= 1.0)
+                & (dz_a + sp_r_body * 1.6 >= lash_top_bot[1] * 0.90)
+                & (dz_a - sp_r_body * 1.2 <= lash_top_bot[0] * 0.90)
+                & (body_xyz[:, 1] <= y_eye_front + eyeball_r * 0.35)
+                & (body_xyz[:, 1] >= y_eye_front - max(eyeball_r * 1.20, 0.009))
+                & (skin_mask | (lum > 0.45))
+            )
+            head_pol_mouth["opacity"][in_slit_veil] = -12.0
+
     # Write GPU base body PLY ONCE + skin weights ONCE + resting eyes/lashes/mouth ONCE
     anim_tag = f"qa_suite_{asset_id}_anim"
     anim_dir = spark / "frames" / anim_tag
@@ -222,19 +272,20 @@ def main():
     write_ply(anim_dir / "body_base.ply", to_spark_ply(head_pol_mouth, body_xyz, body_rot))
     (anim_dir / "body_skin.bin").write_bytes(pack_spark_skin_weights(W).tobytes())
 
-    eye_style = skel_v2.get("eye_style")
     head_ref_xyz = body_xyz[body_op > 0.30]
     open_lash_L = build_eyelid_shell(
         pL, surf_L, skin_xyz, skin_fdc, skin_scale_med, 0.0, head_pol.dtype,
-        rx_rz=(rx_e, rz_e), lash_top_bot=lash_top_bot, dz_top_cap=dz_cap_L,
-        face_quad_coef=skel_v2["bones"]["eye_L"]["meta"].get("face_quad_coef"), always_draw_lash=True,
-        eye_style=eye_style, eye_radius=eyeball_r, ref_xyz=head_ref_xyz, side="eye_L",
+        rx_rz=(rx_e, rz_e), lash_top_bot=lash_top_bot, lash_rgb=cfg.get("colors", {}).get("lash_rgb"),
+        dz_top_cap=dz_cap_L, face_quad_coef=skel_v2["bones"]["eye_L"]["meta"].get("face_quad_coef"),
+        always_draw_lash=True, eye_style=eye_style, eye_radius=eyeball_r, ref_xyz=head_ref_xyz,
+        side="eye_L", preset_params=eye_preset_params,
     )
     open_lash_R = build_eyelid_shell(
         pR, surf_R, skin_xyz, skin_fdc, skin_scale_med, 0.0, head_pol.dtype,
-        rx_rz=(rx_e, rz_e), lash_top_bot=lash_top_bot, dz_top_cap=dz_cap_R,
-        face_quad_coef=skel_v2["bones"]["eye_R"]["meta"].get("face_quad_coef"), always_draw_lash=True,
-        eye_style=eye_style, eye_radius=eyeball_r, ref_xyz=head_ref_xyz, side="eye_R",
+        rx_rz=(rx_e, rz_e), lash_top_bot=lash_top_bot, lash_rgb=cfg.get("colors", {}).get("lash_rgb"),
+        dz_top_cap=dz_cap_R, face_quad_coef=skel_v2["bones"]["eye_R"]["meta"].get("face_quad_coef"),
+        always_draw_lash=True, eye_style=eye_style, eye_radius=eyeball_r, ref_xyz=head_ref_xyz,
+        side="eye_R", preset_params=eye_preset_params,
     )
     rest_eyes_mouth = np.concatenate([eL, eR, open_lash_L, open_lash_R, mouth_rest_closed], axis=0)
     rem_xyz = np.column_stack([rest_eyes_mouth["x"], rest_eyes_mouth["y"], rest_eyes_mouth["z"]]).astype(np.float32)
@@ -322,12 +373,13 @@ def main():
                 e_fd["opacity"] = e_fd["opacity"] * (1.0 - occ) - 14.0 * occ
             dyn_parts.append(e_fd); dyn_xyz_list.append(xyz_w); dyn_rot_list.append(rot_w)
 
-            # Always draw single-source upper eyelash (and skin curtain only when bv > 0.03) so open eyes stay crisp
+            # Always draw single-source upper eyelash (and skin curtain via eye_preset_params) so open eyes stay crisp
             lid = build_eyelid_shell(
                 c_e, sc, skin_xyz, skin_fdc, skin_scale_med, bv, head_pol.dtype,
-                rx_rz=(rx_e, rz_e), lash_top_bot=lash_top_bot, dz_top_cap=dz_cap,
-                face_quad_coef=q_coef, always_draw_lash=True,
-                eye_style=eye_style, eye_radius=eyeball_r, ref_xyz=head_ref_xyz, side=side_name,
+                rx_rz=(rx_e, rz_e), lash_top_bot=lash_top_bot, lash_rgb=cfg.get("colors", {}).get("lash_rgb"),
+                dz_top_cap=dz_cap, face_quad_coef=q_coef, always_draw_lash=True,
+                eye_style=eye_style, eye_radius=eyeball_r, ref_xyz=head_ref_xyz,
+                side=side_name, preset_params=eye_preset_params,
             )
             if len(lid) > 0:
                 l_xyz = np.column_stack([lid["x"], lid["y"], lid["z"]]).astype(np.float32)

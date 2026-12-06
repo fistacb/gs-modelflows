@@ -777,6 +777,8 @@ def main():
         },
         "bones": bones,
     }
+    if isinstance(s2.get("eye_style"), dict):
+        rig_skeleton["eye_style"] = s2["eye_style"]
     (ver_dir / "rig_skeleton.json").write_text(json.dumps(rig_skeleton, indent=2), encoding="utf-8")
     save_skeleton_audit_image(xyz, rgb, op, bones, ver_dir / "skeleton_audit_front_side.png")
 

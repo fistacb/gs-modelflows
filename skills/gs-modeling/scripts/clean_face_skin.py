@@ -80,16 +80,15 @@ def clean_face_skin(
     S = max(z_eye - z_chin, 0.02)
     half_w = max(d_eye * 1.15, S * 0.72)
 
-    # 1. Sample clean cheek skin reference (warm, bright, non-shadow cheek area below eyes)
+    # 1. Sample clean cheek skin reference (data-driven across any skin tone, excluding dark shadows/hair)
     m_cheek_seed = (
         (op > 0.30)
         & (np.abs(xyz[:, 0] - face_cx) < d_eye * 0.85)
         & (xyz[:, 2] >= z_chin + 0.25 * S)
         & (xyz[:, 2] <= z_eye - 0.22 * S)
         & (xyz[:, 1] <= face_y + 0.35 * S)
-        & (lum > 0.60)
+        & (lum > 0.32)
         & (lum < 0.96)
-        & (rgb[:, 0] >= rgb[:, 2] + 0.03)
     )
     if m_cheek_seed.sum() < 20:
         return out, {"changed": False, "reason": "insufficient cheek skin samples"}

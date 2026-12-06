@@ -156,14 +156,14 @@ def main() -> int:
     face_cx = xc_med + 0.5 * (float(lm_marks["eye_l"]["x"]) + float(lm_marks["eye_r"]["x"])) * H
     d_eye = max(abs(float(lm_marks["eye_r"]["x"]) - float(lm_marks["eye_l"]["x"])) * H, 0.015)
 
-    # Sample 3D front cheek skin color & front plane Y
+    # Sample 3D front cheek skin color & front plane Y (data-driven across any skin tone)
     m_seed = (
         (op > 0.30)
         & (np.abs(xyz[:, 0] - face_cx) < d_eye * 0.75)
         & (xyz[:, 2] >= z_chin_lm + 0.20 * S_lm)
         & (xyz[:, 2] <= z_eye - 0.18 * S_lm)
-        & (lum > 0.60)
-        & (rgb[:, 0] >= rgb[:, 2] + 0.03)
+        & (lum > 0.32)
+        & (lum < 0.96)
     )
     if int(m_seed.sum()) < 20:
         write_ply(args.out_ply, d)
