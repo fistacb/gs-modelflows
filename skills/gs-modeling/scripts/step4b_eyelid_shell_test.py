@@ -247,11 +247,11 @@ def build_eyelid_shell(
             # Support exists if inside eyeball disk OR within 0.35*rx of real head surface
             has_support = in_ball | (min_d < max(rx * 0.35, skin_scale_med * 3.0))
 
-            # Tight local trust weight: trust y_head_loc when real splats exist right at (x, z) (< 3.5 mm),
+            # Tight local trust weight: trust y_head_loc whenever real splats exist near (x, z),
             # and smoothly hand off to y_ball (or regularized y_quad) inside the carved socket opening.
-            r_trust = max(skin_scale_med * 2.8, 0.0038)
+            r_trust = max(skin_scale_med * 3.5, rx * 0.45, 0.0045)
             w_head = np.clip(1.0 - min_d / r_trust, 0.0, 1.0)
-            y_socket = np.where(in_ball, np.minimum(y_ball, y_quad_arr), y_quad_arr)
+            y_socket = np.where(in_ball, np.minimum(y_ball, y_quad_arr), y_head_loc)
             # Take frontmost of local head and eyeball when both are present
             y_head_eff = np.where(in_ball, np.minimum(y_head_loc, y_ball), y_head_loc)
             y_out = w_head * y_head_eff + (1.0 - w_head) * y_socket
@@ -300,49 +300,52 @@ def build_eyelid_shell(
             dx_k, dz_k, r_k = dx[keep], dz[keep], r_ell[keep]
             y_quad = coef[0] + coef[1] * dx_k + coef[2] * dz_k + coef[3] * dx_k * dx_k + coef[4] * dx_k * dz_k + coef[5] * dz_k * dz_k
             y_clamped, sup_k = _project_to_true_surface(cx + dx_k, cz + dz_k, y_quad)
-            # Uniform flush offset along surface normal (scale-invariant)
-            y_surf = y_clamped - max(skin_depth_thick * 0.85, 0.00035)
+            # Drop unsupported perimeter points so skin curtain corners never float into empty air
+            if np.any(sup_k):
+                dx_k, dz_k, r_k, y_clamped = dx_k[sup_k], dz_k[sup_k], r_k[sup_k], y_clamped[sup_k]
+                # Uniform flush offset along surface normal (scale-invariant)
+                y_surf = y_clamped - max(skin_depth_thick * 0.85, 0.00035)
 
-            dy_dx = coef[1] + 2.0 * coef[3] * dx_k + coef[4] * dz_k
-            dy_dz = coef[2] + coef[4] * dx_k + 2.0 * coef[5] * dz_k
-            normals = np.column_stack([dy_dx, -np.ones_like(dx_k), dy_dz]).astype(np.float32)
-            normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-8)
+                dy_dx = coef[1] + 2.0 * coef[3] * dx_k + coef[4] * dz_k
+                dy_dz = coef[2] + coef[4] * dx_k + 2.0 * coef[5] * dz_k
+                normals = np.column_stack([dy_dx, -np.ones_like(dx_k), dy_dz]).astype(np.float32)
+                normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-8)
 
-            xyz = np.column_stack([cx + dx_k, y_surf, cz + dz_k]).astype(np.float32)
-            rot = normal_to_quat_wxyz(normals)
+                xyz = np.column_stack([cx + dx_k, y_surf, cz + dz_k]).astype(np.float32)
+                rot = normal_to_quat_wxyz(normals)
 
-            # Match color strictly to surrounding cheek skin below the eye + local IDW (avoids pale/grey patch!)
-            skin_rgb_all = np.clip(0.5 + SH_C0 * skin_fdc, 0.0, 1.0)
-            cheek_m = (
-                (np.abs(skin_xyz[:, 0] - cx) < rx * 1.4)
-                & (skin_xyz[:, 2] < cz - rz_dn * 0.45)
-                & (skin_xyz[:, 2] > cz - rz_dn * 2.4)
-            )
-            cheek_rgb = np.median(skin_rgb_all[cheek_m], axis=0).astype(np.float32) if cheek_m.sum() >= 8 else np.median(skin_rgb_all, axis=0).astype(np.float32)
+                # Match color strictly to surrounding cheek skin below the eye + local IDW (avoids pale/grey patch!)
+                skin_rgb_all = np.clip(0.5 + SH_C0 * skin_fdc, 0.0, 1.0)
+                cheek_m = (
+                    (np.abs(skin_xyz[:, 0] - cx) < rx * 1.4)
+                    & (skin_xyz[:, 2] < cz - rz_dn * 0.45)
+                    & (skin_xyz[:, 2] > cz - rz_dn * 2.4)
+                )
+                cheek_rgb = np.median(skin_rgb_all[cheek_m], axis=0).astype(np.float32) if cheek_m.sum() >= 8 else np.median(skin_rgb_all, axis=0).astype(np.float32)
 
-            tree = cKDTree(skin_xyz)
-            dists, idx = tree.query(xyz, k=min(14, len(skin_xyz)))
-            w_idw = 1.0 / np.maximum(dists, 1e-4)
-            w_idw /= w_idw.sum(axis=1, keepdims=True)
-            idw_rgb = np.sum(w_idw[:, :, None] * skin_rgb_all[idx], axis=1).astype(np.float32)
-            rgb_skin = np.clip(0.55 * cheek_rgb[None, :] + 0.45 * idw_rgb, 0.0, 1.0)
-            fdc = (rgb_skin - 0.5) / SH_C0
+                tree = cKDTree(skin_xyz)
+                dists, idx = tree.query(xyz, k=min(14, len(skin_xyz)))
+                w_idw = 1.0 / np.maximum(dists, 1e-4)
+                w_idw /= w_idw.sum(axis=1, keepdims=True)
+                idw_rgb = np.sum(w_idw[:, :, None] * skin_rgb_all[idx], axis=1).astype(np.float32)
+                rgb_skin = np.clip(0.55 * cheek_rgb[None, :] + 0.45 * idw_rgb, 0.0, 1.0)
+                fdc = (rgb_skin - 0.5) / SH_C0
 
-            blink_vis = 1.0 if open_mask else float(smoothstep(0.03, 0.16, blink))
-            alpha_edge = (1.0 - smoothstep(0.76, 1.00, r_k)) * blink_vis * np.where(sup_k, 1.0, 0.15)
-            alpha_prob = np.clip(alpha_edge * 0.994, 0.02, 0.996)
-            opacity_logit = np.log(alpha_prob / (1.0 - alpha_prob)).astype(np.float32)
+                blink_vis = 1.0 if open_mask else float(smoothstep(0.03, 0.16, blink))
+                alpha_edge = (1.0 - smoothstep(0.76, 1.00, r_k)) * blink_vis
+                alpha_prob = np.clip(alpha_edge * 0.994, 0.02, 0.996)
+                opacity_logit = np.log(alpha_prob / (1.0 - alpha_prob)).astype(np.float32)
 
-            skin_out = np.zeros(len(dx_k), dtype=dtype)
-            skin_out["x"], skin_out["y"], skin_out["z"] = xyz[:, 0], xyz[:, 1], xyz[:, 2]
-            skin_out["f_dc_0"], skin_out["f_dc_1"], skin_out["f_dc_2"] = fdc[:, 0], fdc[:, 1], fdc[:, 2]
-            skin_out["opacity"] = opacity_logit
-            skin_out["scale_0"] = np.log(r_tan)
-            skin_out["scale_1"] = np.log(r_tan)
-            skin_out["scale_2"] = np.log(skin_depth_thick)
-            skin_out["rot_0"], skin_out["rot_1"], skin_out["rot_2"], skin_out["rot_3"] = rot[:, 0], rot[:, 1], rot[:, 2], rot[:, 3]
-            curtain_xyz = xyz.copy()
-            parts.append(skin_out)
+                skin_out = np.zeros(len(dx_k), dtype=dtype)
+                skin_out["x"], skin_out["y"], skin_out["z"] = xyz[:, 0], xyz[:, 1], xyz[:, 2]
+                skin_out["f_dc_0"], skin_out["f_dc_1"], skin_out["f_dc_2"] = fdc[:, 0], fdc[:, 1], fdc[:, 2]
+                skin_out["opacity"] = opacity_logit
+                skin_out["scale_0"] = np.log(r_tan)
+                skin_out["scale_1"] = np.log(r_tan)
+                skin_out["scale_2"] = np.log(skin_depth_thick)
+                skin_out["rot_0"], skin_out["rot_1"], skin_out["rot_2"], skin_out["rot_3"] = rot[:, 0], rot[:, 1], rot[:, 2], rot[:, 3]
+                curtain_xyz = xyz.copy()
+                parts.append(skin_out)
 
     # 2. Style-adaptive eyelash / eyeliner strokes (upper lash, optional lower liner & double-eyelid crease)
     sharpness = float(p_cfg.get("lash_sharpness", 0.35))
