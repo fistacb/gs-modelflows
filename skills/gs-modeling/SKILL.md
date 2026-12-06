@@ -15,17 +15,8 @@ description: >-
 **デザイン画に準拠した綺麗な 3D ガウススプラット（`.ply`）を作ること**、および **アニメーションで使いやすいリグ・スタイル可変の動的アイ（ドールアイ／切れ長アニメ目／リアル目等のプリセット対応、瞬き・ウインク・視線移動）・動的プロシージャル口（開閉・あいうえおリップシンク）の仕組みを組み込むこと** が本スキルの目的である。
 ガウススプラット生成および各修正の節目では、個別の数値や一部パーツだけでなく、**デザイン画の印象・バランス・クリーンさを総合的に満たせているか（全体確認）** を必ず確認する。
 
-### 🚀 トークン節約：ワンショット静音ランナー（Claude Code / Codex 推奨）
-Stage 1〜7 ＋ 目・顔・口元ポリッシュ ＋ 最終 5 方向 QA シート 1 枚生成までを **1 コマンド（ログ静音・約 15 行出力）** で一括実行できます。ステップごとに何度もツールを呼ばず、まずこれを通して最終 QA 画像 1 枚だけを確認することで、トークン消費を大幅に抑えられます：
-
-```bash
-python skills/gs-modeling/scripts/run_character_pipeline.py \
-  --config work/<asset-id>/config.json \
-  --raw-ply work/<asset-id>/outputs/step0_raw.ply \
-  --render-qa
-```
-- 途中再開：`--from-step <1..9>` / `--to-step <1..9>`
-- 詳細ログ：`<work_dir>/logs/pipeline_run.log` に分離出力（失敗時のみ末尾 25 行を表示）
+> [!IMPORTANT]
+> **旧ワンショットランナー（`scripts/run_character_pipeline.py`）の扱い**: `run_character_pipeline.py` は Gate 1〜4・顔造形/肌クリーン・目元デザイン比較・4b/4c/4d/4e（リウェイト＆ケージ）をすべて素通りする**簡易プロトタイプ専用**であり、本番キャラクター制作の標準手順として使ってはならない。本番は必ず下記の 5 段階フローを順に実行する。
 
 ---
 
@@ -78,9 +69,12 @@ python skills/gs-modeling/scripts/run_character_pipeline.py \
 - **該当するキャラ条件があれば追加手順を読む**: 顔のアクセサリー / 長い髪・マント / 背面資料あり / 細密キャラ（262k 点）→ [character_conditions.md](./references/character_conditions.md)
 - 全身生成で頭部・手・装飾などの解像度・形状精度が不足する場合（目安: 全身 1024px 換算で顔幅 `< 120 px` 等）は、段階 1 で原画を差し替えるか、**同一原画からの個別パーツ別生成・移設**（[part_swap.md](./references/part_swap.md)：構造境界切り出し・`--no-pitch` 正規化・ランドマーク姿勢合わせ・形状確定後の色馴染ませ・可動テスト）を適用する。
 
-### 作業フォルダ
+### 作業フォルダ（SSoT の統一ルール）
 
 キャラ固有の設定は [character_config.template.json](./resources/character_config.template.json) を `character_config.json` としてコピーして使う。環境パスと `v1/` パッケージの仕様は [package_v1_spec.md](./references/package_v1_spec.md)。
+
+- **確定ファイル（SSoT）**: `01_input/`・`02_gen/chosen.ply`・`03_body/body.ply`・`04_face/head_base.ply`・`05_rig/v1/`・`05_rig/check.mp4`。各段階の確定時に必ずここへ書き出す（古い `outputs/` の残骸を読まない）。
+- **スクリプト中間出力**: `outputs/`（`step2_skeleton.json`, `step3_carved.ply`, `step5_merged.ply` 等）および `packages/<asset>/v1/` は段階内の作業領域。段階 4 確定時に `04_face/head_base.ply` を更新し、段階 5 凍結時に `packages/<asset>/v1/` → `05_rig/v1/` を同期する。
 
 ```
 <work>/
@@ -88,10 +82,24 @@ python skills/gs-modeling/scripts/run_character_pipeline.py \
   01_input/   front_raw.png, front_rgba.png, landmarks.json
   02_gen/     seeds/seed_<n>.ply, seeds_sheet.png, chosen.ply, choice.md
   03_body/    body.ply（確定）, work/（途中の候補）
-  04_face/    head_base.ply, eyes/, mouth/, face_states.json
-  05_rig/     v1/（パッケージ）, check.mp4
-  qa/         views/<段階>/, attempt_log.md, <段階>_qa.md, gate_<n>.json, stage_<n>_handoff.md
+  04_face/    head_base.ply（確定）, eyes/, mouth/, face_states.json
+  05_rig/     v1/（凍結パッケージ）, check.mp4（確定ウェイト＆ケージで撮影）
+  outputs/    段階内の中間ファイル（step2_skeleton.json, step5_merged.ply 等）
+  qa/         views/<段階>/, face_design_compare.png, standard_qa_suite_meta.json, attempt_log.md, gate_<n>.json, stage_<n>_handoff.md
 ```
+
+### 標準実行チャート（`mode: humanoid` の 1 本道）
+1. **Stage 1（Gate 0）**: `01_input/front_rgba.png`・`landmarks.json` → `gate0_check_input.py`
+2. **Stage 2**: 生成・正規化 → `02_gen/chosen.ply`
+3. **Stage 3（Gate 1）**: 姿勢・輪郭（`correct_face_contour.py`）・横顔 E ライン（`correct_face_depth.py`）・肌クリーン（`clean_face_skin.py`）→ `03_body/body.ply` → `verify_gate.py --gate 1`
+4. **Stage 4（Gate 2）**: `step2` → `step3`（`04_face/head_base.ply` 更新）→ `step4` → `step4b` → `step5` → **`render_face_design_compare.py`（原画 1:1 目元超拡大比較）** → `validate_rig_qa.py`（まぶた 5 項目）→ `verify_gate.py --gate 2`
+5. **Stage 5（Gate 3 → 4b/4d/4c/4e → 最終撮影 → Gate 4 → 凍結）**:
+   1. 初期パッケージ作成（`step7_build_v1_package.py`）＋ X 線 3 面図・Gate 3
+   2. GPU ベース出力（`render_standard_qa_video.py --prepare-only`）
+   3. 19 動作診断（`render_basic_motion_set.py`）
+   4. **条件該当時は必須**: 装飾品・垂れ物あり → **4d (`rigidify_accessories.py`) → 4c (`refine_skin_weights.py --lock-labels`) → 4e (`rigidify_accessories.py` ケージ骨)** ／ 装飾品なしで `torn > 2000` または `p99 > 3.0` → **4c (`refine_skin_weights.py`)**
+   5. **確定ウェイト＆ケージで最終動画を両方撮影**: `render_basic_motion_set.py --skin-bin <確定bin> [--cages <cages.json>]` ＋ `render_standard_qa_video.py --skin-bin <確定bin> [--cages <cages.json>]`（`05_rig/check.mp4` と `qa/standard_qa_suite_meta.json` を自動出力）
+   6. `verify_gate.py --gate 4` ＋ `.mp4` 本体の人間/独立 QA 確認 → `step7_build_v1_package.py --cages <cages.json>`（または `--skin-bin <確定bin>`）で `05_rig/v1/` 凍結
 
 ---
 
