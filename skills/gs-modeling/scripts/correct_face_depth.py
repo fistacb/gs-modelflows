@@ -67,6 +67,18 @@ def despeckle(front, tol):
     return out
 
 
+def normal_to_quat_wxyz(normals: np.ndarray) -> np.ndarray:
+    n = normals / np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-8)
+    q = np.zeros((len(n), 4), dtype=np.float32)
+    q[:, 0] = 1.0 + n[:, 2]
+    q[:, 1] = -n[:, 1]
+    q[:, 2] = n[:, 0]
+    anti = n[:, 2] < -0.9999
+    q[anti] = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32)
+    q /= np.maximum(np.linalg.norm(q, axis=1, keepdims=True), 1e-8)
+    return q
+
+
 def smoothstep(e0, e1, v):
     t = np.clip((v - e0) / (e1 - e0), 0, 1)
     return t * t * (3 - 2 * t)
@@ -188,7 +200,7 @@ def main() -> int:
     ap.add_argument("--iters", type=int, default=3)
     ap.add_argument("--off-face", type=float, default=0.4, help="cells already this far behind the target (span) are not face: left alone")
     ap.add_argument("--max-step", type=float, default=0.3, help="clamp |shift| per pass (span)")
-    ap.add_argument("--cell", type=float, default=0.042, help="grid cell (span units; 0.042 preserves fine nose/lip/chin E-line)")
+    ap.add_argument("--cell", type=float, default=0.052, help="grid cell (span units; balances smooth continuity and E-line detail)")
     ap.add_argument("--hit-alpha", type=float, default=0.5)
     ap.add_argument("--min-opacity", type=float, default=0.3)
     ap.add_argument("--check-only", action="store_true", help="Measure nose/profile depth deviation without writing an edited PLY")
@@ -302,11 +314,12 @@ def main() -> int:
     print(json.dumps({"face_cells": int(face.sum()), "inside_cells": int(inside.sum())}), flush=True)
     log = []
     if not a.check_only:
+        gf_sig = 0.85
         for it in range(a.iters):
             front = measure(y)
             ok = face & np.isfinite(front)
             sh = np.where(ok, np.clip(goal - front, -a.max_step * S, a.max_step * S), 0.0)
-            sh = gaussian_filter(sh, 0.6) / np.maximum(gaussian_filter(ok.astype(float), 0.6), 1e-3) * w_in
+            sh = gaussian_filter(sh, gf_sig) / np.maximum(gaussian_filter(ok.astype(float), gf_sig), 1e-3) * w_in
             fr = np.where(np.isfinite(front), front, np.nanmedian(front))
             sh_i = RegularGridInterpolator(grid, sh[::-1], bounds_error=False, fill_value=0.0)(pts)
             fr_i = RegularGridInterpolator(grid, fr[::-1], bounds_error=False, fill_value=None)(pts)

@@ -12,6 +12,10 @@
   python scripts/correct_face_depth.py --ply 03_body/body.ply --design-landmarks 01_input/landmarks.json --profile-style auto --strength 0.85 --out-ply 04_face/body_facedepth.ply --out-json qa/face_depth_correction.json
   ```
   - 計測だけ先に見る場合は `--check-only` を付ける。X/Z 輪郭は変えず Y の凹凸だけを整えるため、正面の原画一致を保ったまま `+60° / +90°` の鼻・E ラインを綺麗にできる。
+- **肌の色ムラ・顎ラインの汚れ帯クリーンアップ（[clean_face_skin.py](../scripts/clean_face_skin.py)）**: 2D 原画の顎輪郭線が斜め・横顔に茶黒いヒゲ状のシミとして焼き付いたり、頬・鼻・口周りにまだらな色ムラが残っている場合は、目・眉・髪を保護したまま肌面だけを均一化する：
+  ```powershell
+  python scripts/clean_face_skin.py --ply 04_face/body_facedepth.ply --design-landmarks 01_input/landmarks.json --skeleton outputs/step2_skeleton.json --out-ply 04_face/body_clean_skin.ply
+  ```
 - **旧部品を残さない**: 対象範囲の旧まつ毛・旧虹彩・旧口線・ぼやけた影を先に除去する。残して上から重ねると、閉眼時の二重線や斜めの浮きになる。再構成した肌（まぶた・目の下・口元）の色は、境界のすぐ外側の肌から取る。
 - **顔の肌の色の外れ値**: 目の下・頬・鼻の横に原画にない赤い点・青紫のしみがあれば、周りの肌色（近傍の中央値）へ色で直す（色の問題なので形は触らない）。
 - **まつ毛の色**: 原画のまつ毛の色（黒に近いなど）に合わせる。生成の茶色が残っていれば、まつ毛帯の暗い点だけ色を替える。
