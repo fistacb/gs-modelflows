@@ -39,6 +39,8 @@ def clean_face_skin(
     *,
     skin_smooth_strength: float = 0.72,
     jaw_stain_strength: float = 0.88,
+    nose_shade_strength: float = 0.42,
+    defringe_face: bool = True,
 ) -> tuple[np.ndarray, dict]:
     """Return a copy of structured PLY array `d` with cleaned facial skin & jawline stains."""
     out = d.copy()
@@ -194,6 +196,46 @@ def clean_face_skin(
         rgb_new[pol_idx] = cur_rgb * (1.0 - w_pol[:, None]) + clean_target * w_pol[:, None]
         n_mottle_cleaned = int(len(pol_idx))
 
+    # 4. Restore subtle, crisp anime nose shading (bridge side shade + small under-tip shadow)
+    #    so the front face keeps clean 3D nose definition instead of looking flat after skin smoothing.
+    n_nose_shaded = 0
+    if nose_shade_strength > 0.01 and len(pol_idx) > 0:
+        px_n = dx[pol_idx] / max(half_w, 1e-4)
+        pk_n = k[pol_idx]
+        py_n = xyz[pol_idx, 1]
+        # Frontmost nose surface only (exclude deep interior splats)
+        is_front_nose = py_n <= (face_y + 0.20 * S)
+        # Subtle side-of-bridge shadow (gentle warm shading along one side of the nose bridge)
+        w_bridge = (
+            np.exp(-0.5 * ((px_n - 0.065) / 0.048) ** 2)
+            * np.exp(-0.5 * ((pk_n - 0.70) / 0.14) ** 2)
+            * 0.50
+        )
+        # Crisp little shadow right under the nose tip (gives clear frontal nose anchor!)
+        w_tip_sh = (
+            np.exp(-0.5 * (px_n / 0.075) ** 2)
+            * np.exp(-0.5 * ((pk_n - 0.51) / 0.038) ** 2)
+            * 1.00
+        )
+        w_nose = np.where(is_front_nose, np.clip((w_bridge + w_tip_sh) * nose_shade_strength, 0.0, 0.52), 0.0)
+        m_ns = w_nose > 0.005
+        if np.any(m_ns):
+            # Warm anime skin shadow tint (clearly readable frontal nose definition without muddy grey)
+            shadow_tint = np.array([0.80, 0.60, 0.52], dtype=np.float32)
+            sh_col = np.clip(skin_ref * shadow_tint, 0.0, 1.0)
+            t_idx = pol_idx[m_ns]
+            wn = w_nose[m_ns][:, None]
+            rgb_new[t_idx] = rgb_new[t_idx] * (1.0 - wn) + sh_col[None, :] * wn
+            n_nose_shaded = int(m_ns.sum())
+
+    # 5. Lightly suppress low-opacity edge dust around the lower face/jawline to eliminate side-profile stippling
+    n_defringed = 0
+    if defringe_face:
+        m_fringe = in_face & (~in_eye_or_brow) & (k < 0.85) & (op < 0.18) & (op > 0.01)
+        if np.any(m_fringe):
+            out["opacity"][m_fringe] = -12.0
+            n_defringed = int(m_fringe.sum())
+
     fdc_new = (np.clip(rgb_new, 0.0, 1.0) - 0.5) / SH_C0
     out["f_dc_0"], out["f_dc_1"], out["f_dc_2"] = fdc_new[:, 0], fdc_new[:, 1], fdc_new[:, 2]
     report = {
@@ -201,6 +243,8 @@ def clean_face_skin(
         "skin_ref_rgb": [round(float(v), 4) for v in skin_ref],
         "jaw_stain_cleaned": n_jaw_cleaned,
         "skin_splats_polished": n_mottle_cleaned,
+        "nose_shaded": n_nose_shaded,
+        "edge_fringe_removed": n_defringed,
     }
     return out, report
 
@@ -212,6 +256,8 @@ def main() -> int:
     ap.add_argument("--skeleton", default=None, help="Optional step2_skeleton.json for exact eye protection")
     ap.add_argument("--skin-strength", type=float, default=0.72, help="Face skin mottle smoothing strength (0..1)")
     ap.add_argument("--jaw-strength", type=float, default=0.88, help="Jawline/cheek dark-stain cleanup strength (0..1)")
+    ap.add_argument("--nose-shade", type=float, default=0.42, help="Subtle anime nose bridge/under-tip shading strength (0..0.6)")
+    ap.add_argument("--no-defringe", action="store_true", help="Disable low-opacity jawline dust suppression")
     ap.add_argument("--out-ply", required=True)
     args = ap.parse_args()
 
@@ -223,6 +269,8 @@ def main() -> int:
         d, lm_marks, skel,
         skin_smooth_strength=args.skin_strength,
         jaw_stain_strength=args.jaw_strength,
+        nose_shade_strength=args.nose_shade,
+        defringe_face=not args.no_defringe,
     )
     write_ply(args.out_ply, out)
     print(json.dumps(rep, indent=2))

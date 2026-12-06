@@ -7,12 +7,15 @@
 
 ## 1. 顔ディテールの整理
 
-- **鼻ライン・横顔の奥行きチェック＆デフォルメ度連動補正（人間系・目を入れる前）**: 団子鼻の突き出し・鼻筋の凹み・口元〜顎の段差・左右頬の非対称があるときは、目を入れる前に [measure_face_depth.py](../scripts/measure_face_depth.py) と [correct_face_depth.py](../scripts/correct_face_depth.py) で顔面奥行き（Y 軸）を整える。人間系の顔は共通の基本構造（額→眼窩→鼻筋/鼻先→人中→唇→顎先→頬の回り込み）を持つため、`--profile-style auto`（頭身からデフォルメ度 `deform` を `0.0` リアル 〜 `0.4` アニメ 〜 `1.0` チビ/ドールで自動推定、または `--deform <0..1>` で手動指定）で MediaPipe なしの単体実行ができる：
+- **正面輪郭（X/Z）＋横顔・鼻 E ライン（Y）のチェック＆補正（人間系・目を入れる前）**:
+  - 正面から見て頬こけ・細顎・面長があるときは [correct_face_contour.py](../scripts/correct_face_contour.py) で原画の頬〜顎幅比へ滑らかに寄せる（最大 `0.88〜1.18x` の安全クランプ付き）。
+  - 団子鼻の突き出し・鼻筋の凹み・口元〜顎の段差・左右頬の非対称があるときは、目を入れる前に [measure_face_depth.py](../scripts/measure_face_depth.py) と [correct_face_depth.py](../scripts/correct_face_depth.py) で顔面奥行き（Y 軸）を整える。人間系の顔は共通の基本構造（額→眼窩→鼻筋/鼻先→人中→唇→顎先→頬の回り込み）を持つため、`--profile-style auto`（頭身からデフォルメ度 `deform` を `0.0` リアル 〜 `0.4` アニメ 〜 `1.0` チビ/ドールで自動推定、または `--deform <0..1>` で手動指定）で MediaPipe なしの単体実行ができる：
   ```powershell
-  python scripts/correct_face_depth.py --ply 03_body/body.ply --design-landmarks 01_input/landmarks.json --profile-style auto --strength 0.85 --out-ply 04_face/body_facedepth.ply --out-json qa/face_depth_correction.json
+  python scripts/correct_face_contour.py --ply 03_body/body.ply --design 01_input/front_raw.png --design-landmarks 01_input/landmarks.json --out-ply 04_face/body_contour.ply
+  python scripts/correct_face_depth.py --ply 04_face/body_contour.ply --design-landmarks 01_input/landmarks.json --profile-style auto --strength 0.90 --out-ply 04_face/body_facedepth.ply --out-json qa/face_depth_correction.json
   ```
   - 計測だけ先に見る場合は `--check-only` を付ける。X/Z 輪郭は変えず Y の凹凸だけを整えるため、正面の原画一致を保ったまま `+60° / +90°` の鼻・E ラインを綺麗にできる。
-- **肌の色ムラ・顎ラインの汚れ帯クリーンアップ（[clean_face_skin.py](../scripts/clean_face_skin.py)）**: 2D 原画の顎輪郭線が斜め・横顔に茶黒いヒゲ状のシミとして焼き付いたり、頬・鼻・口周りにまだらな色ムラが残っている場合は、目・眉・髪を保護したまま肌面だけを均一化する：
+- **肌の色ムラ・顎ライン汚れ＆鼻影・エッジ整理（[clean_face_skin.py](../scripts/clean_face_skin.py)）**: 2D 原画の顎輪郭線が斜め・横顔に茶黒いヒゲ状のシミとして焼き付いたり、頬・鼻・口周りにまだらな色ムラが残っている場合は、目・眉・髪を保護したまま肌面を均一化し、繊細なアニメ鼻影（`--nose-shade`）の復活と低不透明度フリンジ抑制を行う：
   ```powershell
   python scripts/clean_face_skin.py --ply 04_face/body_facedepth.ply --design-landmarks 01_input/landmarks.json --skeleton outputs/step2_skeleton.json --out-ply 04_face/body_clean_skin.ply
   ```

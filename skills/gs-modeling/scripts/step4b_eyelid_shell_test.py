@@ -374,6 +374,9 @@ def build_eyelid_shell(
         dx_s = u_arr * rx
         y_q = coef[0] + coef[1] * dx_s + coef[2] * dz_arr + coef[3] * dx_s * dx_s + coef[4] * dx_s * dz_arr + coef[5] * dz_arr * dz_arr
         y_sf, sup = _project_to_true_surface(cx + dx_s, cz + dz_arr, y_q, is_1d_curve=True)
+        # Keep the central eye span continuous (the eyelid skin curtain / eyeball backs it up during blinks),
+        # only clipping extreme outer tips (|u| > 0.85) that lack cheek support!
+        sup = sup | (np.abs(u_arr) <= 0.85)
         if not sup.any():
             return None
         dx_k, dz_k, u_k = dx_s[sup], dz_arr[sup], u_arr[sup]
@@ -381,7 +384,9 @@ def build_eyelid_shell(
         u_mid_s = 0.5 * (u_lo_s + u_hi_s)
         u_half_s = max(0.5 * (u_hi_s - u_lo_s), 1e-5)
         u_norm = np.abs(u_k - u_mid_s) / u_half_s
-        proud_taper = 1.0 - 0.82 * smoothstep(0.45, 0.98, u_norm)
+        # During blinks keep proud clearance >= 0.65 so the closed lash never sinks behind the eyelid skin curtain
+        taper_drop = 0.82 * (1.0 - 0.55 * blink)
+        proud_taper = 1.0 - taper_drop * smoothstep(0.45, 0.98, u_norm)
         y_l = y_sf[sup] - (lash_proud * proud_scale) * proud_taper
 
         dy_dx_l = coef[1] + 2.0 * coef[3] * dx_k + coef[4] * dz_k
