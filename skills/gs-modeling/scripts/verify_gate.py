@@ -294,18 +294,22 @@ def check_gate1_face_sculpt(
         & (np.abs(xyz[:, 0] - face_cx) < S * 0.95)
     )
 
-    # 1. Frontal contour width vs 2D design + L/R symmetry across lower/mid face bands (jaw -> cheek)
+    # 1. Frontal contour width vs 2D design + L/R symmetry + vertical aspect across lower/mid face bands (jaw -> cheek)
     ks = np.array([0.18, 0.32, 0.48, 0.65], dtype=np.float64)
-    w2d, _ = measure_2d_skin_width_profile(design_path, lm_full, ks)
+    w2d, s_over_deye_2d = measure_2d_skin_width_profile(design_path, lm_full, ks)
+    m_chin_pts = is_sk3 & (np.abs(xyz[:, 0] - face_cx) < d_eye * 0.55) & (xyz[:, 2] <= z_eye - 0.30 * S) & (xyz[:, 2] >= z_chin - 0.35 * S)
+    z_chin_3d = float(np.percentile(xyz[m_chin_pts, 2], 1.5)) if int(m_chin_pts.sum()) >= 15 else z_chin
+    S_3d = max(z_eye - z_chin_3d, 0.015)
+    z_aspect_err_pct = ((S_3d / d_eye) - s_over_deye_2d) / max(s_over_deye_2d, 0.1) * 100.0
     w3d, lr_asyms = [], []
     for kv in ks:
-        zk = z_chin + float(kv) * S
-        m_row = is_sk3 & (np.abs(xyz[:, 2] - zk) <= 0.07 * S)
+        zk = z_chin_3d + float(kv) * S_3d
+        m_row = is_sk3 & (np.abs(xyz[:, 2] - zk) <= 0.07 * S_3d)
         if int(m_row.sum()) >= 10:
             dx_r = xyz[m_row, 0] - face_cx
             x_hi = float(np.percentile(dx_r, 96))
             x_lo = float(np.percentile(dx_r, 4))
-            w3d.append((x_hi - x_lo) / S)
+            w3d.append((x_hi - x_lo) / S_3d)
             if x_hi > 0.005 and (-x_lo) > 0.005:
                 lr_asyms.append(abs(x_hi - (-x_lo)) / max(0.5 * (x_hi - x_lo), 1e-4) * 100.0)
         else:
@@ -363,6 +367,7 @@ def check_gate1_face_sculpt(
 
     stats = {
         "deform_inferred": round(deform, 3),
+        "face_z_aspect_err_pct": round(z_aspect_err_pct, 1),
         "contour_ks": [round(float(v), 2) for v in ks],
         "contour_err_pct_per_band": [None if not np.isfinite(v) else round(float(v), 1) for v in band_errs],
         "max_contour_width_err_pct": round(max_contour_err, 1),

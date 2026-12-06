@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Gently correct frontal face contour width/aspect (X-only cheek/jaw taper) on a 3DGS PLY to match 2D design art.
+"""Correct frontal face contour (both vertical eye-to-chin length Z and independent L/R cheek/jaw edges X)
+on a 3DGS PLY to match 2D design art.
 
 Complements `correct_face_depth.py` (which adjusts Y-depth only):
-  - Measures the 2D design face skin width-to-height profile w_2d(k) / S_2d from `front_raw.png` + `landmarks.json`
-    at multiple vertical bands between chin (k=0) and eyes (k=1).
-  - Measures the 3DGS front skin width profile w_3d(k) / S_3d on the PLY.
-  - Applies a smooth, clamped horizontal scale field `scale_x(k)` (default clamp [0.88, 1.18]) across the
-    lower/mid face (below eyes down to chin, tapering cleanly into the neck and side hair) so overly narrow
-    or pinched jaws recover the character's true design-art proportions without distorting the eyes or body.
+  1. Measures 2D design face L/R skin edges across the entire row (immune to mouth lines / nose shadow
+     interrupting center-out scans, and guarded against foreground bangs pinching k > 0.70).
+  2. Measures actual 3D chin Z vs 2D `(eye-to-chin) / D_eye` aspect ratio and smoothly adjusts Z below
+     eye level to eliminate overly long/stretched faces (面長).
+  3. Independently fits left (+X) and right (-X) cheek/jaw half-widths to the 2D target edges so both
+     narrow/pinched jaws AND left-right facial asymmetry are corrected together.
 
 Usage:
     python scripts/correct_face_contour.py --ply 03_body/body.ply \
@@ -36,9 +37,12 @@ def smoothstep(e0: float, e1: float, x):
 
 
 def measure_2d_skin_width_profile(design_path: Path, lm_full: dict, ks: np.ndarray) -> tuple[np.ndarray, float]:
-    """Measure 2D face skin width / (eye-to-chin span) at each vertical fraction k in [0..1]."""
+    """Measure 2D face skin width / (eye-to-chin span) at each vertical fraction k in [0..1].
+
+    Scans the full face window per row (jumping across mouth lines / nose shadows) and enforces
+    upper-cheek monotonicity so hair locks overhanging the temples (k > 0.70) never shrink the width.
+    """
     lm_marks = lm_full["marks"]
-    # Prefer the exact source image referenced by landmarks.json if dimensions mismatch --design
     im_pil = Image.open(design_path).convert("RGB")
     H_im, W_im = im_pil.height, im_pil.width
     src_w = float(lm_full.get("image_w") or lm_full.get("width") or 0)
@@ -61,50 +65,62 @@ def measure_2d_skin_width_profile(design_path: Path, lm_full: dict, ks: np.ndarr
     y_eye_px = 0.5 * (el_y + er_y)
     y_chin_px = float(lm_marks["chin"]["y_px"]) * sy_im
     S_px = max(y_chin_px - y_eye_px, 12.0)
+    d_eye_px = max(abs(er_x - el_x), 8.0)
 
-    # Sample seed skin color on nose/mid-cheek
-    sy0, sy1 = max(0, int(y_eye_px + 0.30 * S_px)), min(H_im, int(y_eye_px + 0.60 * S_px))
-    sx0, sx1 = max(0, int(cx_px - 0.25 * S_px)), min(W_im, int(cx_px + 0.25 * S_px))
+    # Sample seed skin color on mid-cheek / nose bridge
+    sy0, sy1 = max(0, int(y_eye_px + 0.25 * S_px)), min(H_im, int(y_eye_px + 0.58 * S_px))
+    sx0, sx1 = max(0, int(cx_px - 0.35 * S_px)), min(W_im, int(cx_px + 0.35 * S_px))
     patch = im[sy0:sy1, sx0:sx1]
     lum_p = 0.299 * patch[..., 0] + 0.587 * patch[..., 1] + 0.114 * patch[..., 2]
     ok_p = lum_p > 0.55
     skin_2d = np.median(patch[ok_p], axis=0) if ok_p.any() else np.median(patch.reshape(-1, 3), axis=0)
 
     widths = []
-    max_scan = int(max(S_px * 0.95, 16))
+    max_half = max(S_px * 0.78, d_eye_px * 1.15)
     for kv in ks:
         yy = int(round(y_chin_px - float(kv) * S_px))
         if yy < 0 or yy >= H_im:
             widths.append(np.nan)
             continue
-        row = im[max(0, yy - 1):min(H_im, yy + 2)].mean(axis=0)
-        dist = np.linalg.norm(row - skin_2d[None, :], axis=1)
-        is_sk = dist < 0.19
+        row_rgb = im[max(0, yy - 1):min(H_im, yy + 2)].mean(axis=0)
+        dist = np.linalg.norm(row_rgb - skin_2d[None, :], axis=1)
+        lum_row = 0.299 * row_rgb[:, 0] + 0.587 * row_rgb[:, 1] + 0.114 * row_rgb[:, 2]
+        # Skin pixels strictly distinct from dark jaw outline & white/neutral background
+        is_sk = (dist < 0.19) & (row_rgb[:, 0] > row_rgb[:, 2] + 0.03)
+        # On the mouth row (k ~ 0.25..0.42), start scan slightly off-center (past the mouth corners) if center hits lip line
         cx_i = int(round(cx_px))
-        # Walk outward left & right from center until leaving skin for >=2 consecutive pixels
-        lx = cx_i
-        miss = 0
-        for x in range(cx_i, max(0, cx_i - max_scan), -1):
-            if is_sk[x]:
-                lx = x
-                miss = 0
-            else:
-                miss += 1
-                if miss >= 2:
+        scan_lim = int(round(max_half))
+        # Walk left & right from center: allow crossing a thin mouth line near center (|x - cx| < 0.28*S_px),
+        # but stop immediately at the dark jaw outline / background / hair border outside!
+        def _walk(step: int) -> int:
+            last_sk = cx_i
+            miss = 0
+            for d_px in range(1, scan_lim):
+                x = cx_i + step * d_px
+                if x < 0 or x >= W_im:
                     break
-        rx = cx_i
-        miss = 0
-        for x in range(cx_i, min(W_im - 1, cx_i + max_scan)):
-            if is_sk[x]:
-                rx = x
-                miss = 0
-            else:
-                miss += 1
-                if miss >= 2:
-                    break
-        w = max(rx - lx, 0)
-        widths.append(w / S_px if w > 4 else np.nan)
-    return np.asarray(widths, dtype=np.float64), float(S_px)
+                if is_sk[x]:
+                    last_sk = x
+                    miss = 0
+                else:
+                    # Near center (mouth/nose line), tolerate thin dark strokes up to 4px; at jaw edge stop at 2px
+                    tol = 4 if (d_px < int(0.24 * S_px) and lum_row[x] > 0.25) else 2
+                    miss += 1
+                    if miss >= tol:
+                        break
+            return last_sk
+        lx = _walk(-1)
+        rx = _walk(+1)
+        w = float(rx - lx)
+        widths.append(w / S_px if w > 4.0 else np.nan)
+
+    w_arr = np.asarray(widths, dtype=np.float64)
+    # Guard upper-cheek/temple bands (k >= 0.72) against side bangs artificially shrinking the width
+    for i in range(1, len(ks)):
+        if ks[i] >= 0.72 and np.isfinite(w_arr[i]) and np.isfinite(w_arr[i - 1]):
+            if w_arr[i] < w_arr[i - 1] * 0.92:
+                w_arr[i] = w_arr[i - 1]
+    return w_arr, float(S_px / d_eye_px)
 
 
 def main() -> int:
@@ -112,9 +128,10 @@ def main() -> int:
     ap.add_argument("--ply", required=True)
     ap.add_argument("--design", required=True, help="2D front design image (front_raw.png / front_rgba.png)")
     ap.add_argument("--design-landmarks", required=True)
-    ap.add_argument("--strength", type=float, default=0.75, help="Blend toward 2D face width profile (0..1)")
-    ap.add_argument("--max-scale", type=float, default=1.18, help="Safety upper clamp on horizontal width scale")
-    ap.add_argument("--min-scale", type=float, default=0.88, help="Safety lower clamp on horizontal width scale")
+    ap.add_argument("--strength", type=float, default=0.75, help="Blend toward 2D face contour profile (0..1)")
+    ap.add_argument("--max-scale", type=float, default=1.15, help="Safety upper clamp on horizontal width scale")
+    ap.add_argument("--min-scale", type=float, default=0.90, help="Safety lower clamp on horizontal width scale")
+    ap.add_argument("--no-z-fix", action="store_true", help="Disable vertical eye-to-chin length (Z) correction")
     ap.add_argument("--out-ply", required=True)
     ap.add_argument("--out-json", default=None)
     args = ap.parse_args()
@@ -134,8 +151,8 @@ def main() -> int:
     t_eye = 0.5 * (float(lm_marks["eye_l"]["t"]) + float(lm_marks["eye_r"]["t"]))
     t_chin = float(lm_marks["chin"]["t"])
     z_eye = zmin + t_eye * H
-    z_chin = zmin + t_chin * H
-    S = max(z_eye - z_chin, 0.02)
+    z_chin_lm = zmin + t_chin * H
+    S_lm = max(z_eye - z_chin_lm, 0.02)
     face_cx = xc_med + 0.5 * (float(lm_marks["eye_l"]["x"]) + float(lm_marks["eye_r"]["x"])) * H
     d_eye = max(abs(float(lm_marks["eye_r"]["x"]) - float(lm_marks["eye_l"]["x"])) * H, 0.015)
 
@@ -143,12 +160,12 @@ def main() -> int:
     m_seed = (
         (op > 0.30)
         & (np.abs(xyz[:, 0] - face_cx) < d_eye * 0.75)
-        & (xyz[:, 2] >= z_chin + 0.25 * S)
-        & (xyz[:, 2] <= z_eye - 0.20 * S)
+        & (xyz[:, 2] >= z_chin_lm + 0.20 * S_lm)
+        & (xyz[:, 2] <= z_eye - 0.18 * S_lm)
         & (lum > 0.60)
         & (rgb[:, 0] >= rgb[:, 2] + 0.03)
     )
-    if m_seed.sum() < 20:
+    if int(m_seed.sum()) < 20:
         write_ply(args.out_ply, d)
         print(json.dumps({"changed": False, "reason": "insufficient 3D skin samples"}))
         return 0
@@ -158,61 +175,101 @@ def main() -> int:
     is_sk3 = (
         (op > 0.25)
         & (np.linalg.norm(rgb - skin_3d[None, :], axis=1) < 0.18)
-        & (xyz[:, 1] <= face_y + 0.55 * S)
-        & (np.abs(xyz[:, 0] - face_cx) < S * 0.95)
+        & (xyz[:, 1] <= face_y + 0.55 * S_lm)
+        & (np.abs(xyz[:, 0] - face_cx) < S_lm * 0.95)
     )
 
-    ks = np.array([0.18, 0.32, 0.48, 0.65, 0.82], dtype=np.float64)
-    w2d, _ = measure_2d_skin_width_profile(Path(args.design), lm_full, ks)
-
-    w3d = []
-    for kv in ks:
-        zk = z_chin + float(kv) * S
-        m_row = is_sk3 & (np.abs(xyz[:, 2] - zk) <= 0.07 * S)
-        if m_row.sum() >= 10:
-            xs = xyz[m_row, 0]
-            w3d.append(float(np.percentile(xs, 96) - np.percentile(xs, 4)) / S)
-        else:
-            w3d.append(np.nan)
-    w3d = np.asarray(w3d, dtype=np.float64)
-
-    ok = np.isfinite(w2d) & np.isfinite(w3d) & (w3d > 0.15)
-    if ok.sum() < 2:
-        write_ply(args.out_ply, d)
-        print(json.dumps({"changed": False, "reason": "insufficient width bands"}))
-        return 0
-
-    raw_ratios = np.where(ok, w2d / np.maximum(w3d, 1e-4), 1.0)
-    target_ratios = np.clip(1.0 + args.strength * (raw_ratios - 1.0), args.min_scale, args.max_scale)
-    # Fill any missing band by nearest valid
-    valid_ks, valid_rs = ks[ok], target_ratios[ok]
-    band_scales = np.interp(ks, valid_ks, valid_rs)
-
-    # Apply smooth X-scaling strictly to the face/jaw volume (fading cleanly to 1.0 above eyes, below chin, and behind ears)
-    k_all = (xyz[:, 2] - z_chin) / S
-    dx_all = xyz[:, 0] - face_cx
-    scale_k = np.interp(k_all, ks, band_scales, left=band_scales[0], right=1.0)
-    # Vertical envelope: full on jaw/cheeks (k in [0.05..0.75]), fades smoothly to 1.0 at eyes (k=0.95) and neck (k=-0.15)
-    w_z = smoothstep(-0.15, 0.12, k_all) * (1.0 - smoothstep(0.72, 0.96, k_all))
-    # Depth envelope: front face & cheeks (fades smoothly behind ears so rear hair/neck stay untouched)
-    w_y = 1.0 - smoothstep(face_y + 0.55 * S, face_y + 1.05 * S, xyz[:, 1])
-    # Horizontal envelope: inside head width
-    w_x = 1.0 - smoothstep(S * 0.85, S * 1.35, np.abs(dx_all))
-
-    w_tot = w_z * w_y * w_x
-    eff_scale = 1.0 + (scale_k - 1.0) * w_tot
+    ks = np.array([0.16, 0.32, 0.48, 0.65, 0.80], dtype=np.float64)
+    w2d, s_over_deye_2d = measure_2d_skin_width_profile(Path(args.design), lm_full, ks)
 
     out = d.copy()
-    out["x"] = (face_cx + dx_all * eff_scale).astype(d["x"].dtype)
+    z_cur = xyz[:, 2].astype(np.float64).copy()
+
+    # 1. Vertical (Z) eye-to-chin length correction (fixes overly long faces / 面長)
+    m_chin_pts = is_sk3 & (np.abs(xyz[:, 0] - face_cx) < d_eye * 0.55) & (xyz[:, 2] <= z_eye - 0.30 * S_lm) & (xyz[:, 2] >= z_chin_lm - 0.35 * S_lm)
+    z_chin_3d = float(np.percentile(xyz[m_chin_pts, 2], 1.5)) if int(m_chin_pts.sum()) >= 15 else z_chin_lm
+    S_3d = max(z_eye - z_chin_3d, 0.015)
+    S_target = d_eye * s_over_deye_2d
+    scale_z = 1.0
+    if not args.no_z_fix and abs(S_target / S_3d - 1.0) > 0.025:
+        scale_z = float(np.clip(1.0 + (args.strength * 0.65) * (S_target / S_3d - 1.0), 0.92, 1.08))
+        # Compress/stretch smoothly below eye level (k in [0..0.75]), protecting eyes & avoiding neck-chin fusion
+        dz_from_eye = z_cur - z_eye  # negative below eyes
+        w_below_eye = smoothstep(-0.18 * S_3d, -0.40 * S_3d, dz_from_eye)
+        w_above_neck = 1.0 - smoothstep(-1.02 * S_3d, -1.25 * S_3d, dz_from_eye)
+        w_front_z = 1.0 - smoothstep(face_y + 0.45 * S_3d, face_y + 0.85 * S_3d, xyz[:, 1])
+        w_lat_z = 1.0 - smoothstep(S_3d * 0.78, S_3d * 1.20, np.abs(xyz[:, 0] - face_cx))
+        wz_tot = w_below_eye * w_above_neck * w_front_z * w_lat_z
+        z_shift = dz_from_eye * (scale_z - 1.0) * wz_tot
+        z_cur = z_cur + z_shift
+        out["z"] = z_cur.astype(d["z"].dtype)
+
+    # Recompute effective chin Z & span S after Z adjustment
+    z_chin_eff = z_eye - S_3d * scale_z
+    S = max(z_eye - z_chin_eff, 0.015)
+
+    # 2. Measure independent Left (+X) and Right (-X) 3D cheek/jaw half-widths at each band k
+    l3d, r3d = [], []
+    for kv in ks:
+        zk = z_chin_eff + float(kv) * S
+        m_row = is_sk3 & (np.abs(z_cur - zk) <= 0.07 * S)
+        if int(m_row.sum()) >= 10:
+            dx_r = xyz[m_row, 0] - face_cx
+            x_hi = float(np.percentile(dx_r, 96))
+            x_lo = float(-np.percentile(dx_r, 4))
+            l3d.append(x_hi / S if x_hi > 0.004 else np.nan)
+            r3d.append(x_lo / S if x_lo > 0.004 else np.nan)
+        else:
+            l3d.append(np.nan)
+            r3d.append(np.nan)
+    l3d_arr = np.asarray(l3d, dtype=np.float64)
+    r3d_arr = np.asarray(r3d, dtype=np.float64)
+    half_2d = 0.5 * w2d
+
+    ok_l = np.isfinite(half_2d) & np.isfinite(l3d_arr) & (l3d_arr > 0.08)
+    ok_r = np.isfinite(half_2d) & np.isfinite(r3d_arr) & (r3d_arr > 0.08)
+    if int(ok_l.sum()) < 2 or int(ok_r.sum()) < 2:
+        write_ply(args.out_ply, out)
+        print(json.dumps({"changed": scale_z != 1.0, "scale_z": round(scale_z, 3), "reason": "insufficient L/R width bands"}))
+        return 0
+
+    raw_l = np.where(ok_l, half_2d / np.maximum(l3d_arr, 1e-4), 1.0)
+    raw_r = np.where(ok_r, half_2d / np.maximum(r3d_arr, 1e-4), 1.0)
+    tgt_l = np.clip(1.0 + args.strength * (raw_l - 1.0), args.min_scale, args.max_scale)
+    tgt_r = np.clip(1.0 + args.strength * (raw_r - 1.0), args.min_scale, args.max_scale)
+    scales_l = np.interp(ks, ks[ok_l], tgt_l[ok_l])
+    scales_r = np.interp(ks, ks[ok_r], tgt_r[ok_r])
+
+    # Apply independent Left (+X) and Right (-X) smooth horizontal scaling to fix width AND L/R asymmetry
+    k_all = (z_cur - z_chin_eff) / S
+    dx_all = xyz[:, 0].astype(np.float64) - face_cx
+    sc_l_all = np.interp(k_all, ks, scales_l, left=scales_l[0], right=1.0)
+    sc_r_all = np.interp(k_all, ks, scales_r, left=scales_r[0], right=1.0)
+    # Smooth blend across midline x=0 so there is zero seam at the nose/chin center
+    w_side = smoothstep(-0.08 * S, 0.08 * S, dx_all)
+    scale_x_k = sc_r_all * (1.0 - w_side) + sc_l_all * w_side
+
+    w_z = smoothstep(-0.15, 0.08, k_all) * (1.0 - smoothstep(0.74, 0.96, k_all))
+    w_y = 1.0 - smoothstep(face_y + 0.55 * S, face_y + 1.05 * S, xyz[:, 1])
+    w_x = 1.0 - smoothstep(S * 0.85, S * 1.35, np.abs(dx_all))
+    w_tot = w_z * w_y * w_x
+
+    eff_scale_x = 1.0 + (scale_x_k - 1.0) * w_tot
+    out["x"] = (face_cx + dx_all * eff_scale_x).astype(d["x"].dtype)
     write_ply(args.out_ply, out)
 
     rep = {
         "changed": True,
+        "s_over_deye_2d": round(s_over_deye_2d, 3),
+        "s_over_deye_3d_before": round(S_3d / d_eye, 3),
+        "scale_z": round(scale_z, 3),
         "ks": [round(float(v), 2) for v in ks],
         "w2d_over_S": [None if not np.isfinite(v) else round(float(v), 3) for v in w2d],
-        "w3d_over_S": [None if not np.isfinite(v) else round(float(v), 3) for v in w3d],
-        "applied_scale_x": [round(float(v), 3) for v in band_scales],
-        "moved_splats": int((np.abs(eff_scale - 1.0) > 1e-4).sum()),
+        "l3d_over_S": [None if not np.isfinite(v) else round(float(v), 3) for v in l3d_arr],
+        "r3d_over_S": [None if not np.isfinite(v) else round(float(v), 3) for v in r3d_arr],
+        "applied_scale_L": [round(float(v), 3) for v in scales_l],
+        "applied_scale_R": [round(float(v), 3) for v in scales_r],
+        "moved_splats_x": int((np.abs(eff_scale_x - 1.0) > 1e-4).sum()),
     }
     if args.out_json:
         Path(args.out_json).parent.mkdir(parents=True, exist_ok=True)
