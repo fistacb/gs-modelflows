@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 from ply_io import read_ply
 from config_loader import load_config
+from eye_presets import get_eye_preset
 
 SH_C0 = 0.28209479177387814
 
@@ -280,6 +281,7 @@ def extract_eye_style_from_2d(
     skin: np.ndarray,
     eye_L: dict,
     eye_R: dict,
+    cfg: dict | None = None,
 ) -> dict:
     """Extract character-specific eyelash color, span, thickness & arch directly from 2D design art.
 
@@ -325,7 +327,9 @@ def extract_eye_style_from_2d(
         if m_l3.sum() >= 8
         else np.array([0.28, 0.16, 0.14], dtype=np.float32)
     )
+    preset_name, preset_params = get_eye_preset(cfg)
     style = {
+        "preset": preset_name,
         "source": "3d_fallback",
         "lash_rgb": [round(float(v), 4) for v in np.clip(fallback_lash_rgb, 0.06, 0.70)],
         "skin_rgb_3d": [round(float(v), 4) for v in skin_rgb_3d],
@@ -334,6 +338,14 @@ def extract_eye_style_from_2d(
         "lash_arch_ratio": 0.34,
         "d_eye_3d": round(float(d_eye_3d), 5),
     }
+    if isinstance(cfg, dict):
+        ov = {}
+        if isinstance(cfg.get("eye_style"), dict):
+            ov.update({k: v for k, v in cfg["eye_style"].items() if k != "preset"})
+        if isinstance(cfg.get("eye_style_overrides"), dict):
+            ov.update(cfg["eye_style_overrides"])
+        if ov:
+            style["overrides"] = ov
 
     if lm is None or "marks" not in lm:
         return style
@@ -505,9 +517,13 @@ def extract_eye_style_from_2d(
             r_ball_est = float(eye_L.get("eyeball_radius", d_eye_3d * 0.26))
             rx_world = 0.5 * float(np.median(iris_w_ratios)) * d_eye_3d
             rz_world = 0.5 * float(np.median(iris_h_ratios)) * d_eye_3d
-            # Ensure vertical iris radius >= horizontal so anime eyes stay softly oval/tall (never squished wide!)
-            rx_deg = float(np.clip(np.degrees(np.arcsin(np.clip(rx_world / max(r_ball_est, 1e-4), 0.35, 0.85))) * 1.05, 42.0, 52.0))
-            rz_deg = float(np.clip(np.degrees(np.arcsin(np.clip(rz_world / max(r_ball_est, 1e-4), 0.40, 0.90))) * 1.12, max(rx_deg + 2.0, 48.0), 58.0))
+            cx_lo, cx_hi = [float(v) for v in preset_params.get("iris_deg_clamp_x", (40.0, 54.0))]
+            cz_lo, cz_hi = [float(v) for v in preset_params.get("iris_deg_clamp_z", (46.0, 60.0))]
+            rx_deg = float(np.clip(np.degrees(np.arcsin(np.clip(rx_world / max(r_ball_est, 1e-4), 0.20, 0.88))) * 1.05, cx_lo, cx_hi))
+            if preset_name == "doll":
+                rz_deg = float(np.clip(np.degrees(np.arcsin(np.clip(rz_world / max(r_ball_est, 1e-4), 0.30, 0.90))) * 1.12, max(rx_deg + 2.0, cz_lo), cz_hi))
+            else:
+                rz_deg = float(np.clip(np.degrees(np.arcsin(np.clip(rz_world / max(r_ball_est, 1e-4), 0.20, 0.88))) * 1.05, cz_lo, cz_hi))
             style["iris_rx_rz_deg"] = [round(rx_deg, 1), round(rz_deg, 1)]
 
     if lash_colors:
@@ -761,7 +777,7 @@ def main():
                 eye["carve_center"][1] = float(eye["carve_center"][1]) + dy_shift
             print(f"[SymDepth] Aligned L/R eyeball Y ({yL:.4f}, {yR:.4f}) -> {y_avg:.4f} (kept per-eye face_quad_coef flush)")
 
-    eye_style = extract_eye_style_from_2d(lm_path if lm_path.exists() else None, lm_data, xyz, rgb, skin, eye_L, eye_R)
+    eye_style = extract_eye_style_from_2d(lm_path if lm_path.exists() else None, lm_data, xyz, rgb, skin, eye_L, eye_R, cfg=cfg)
 
     fz0, fz1 = float(prop["face_z_range"][0]), float(prop["face_z_range"][1])
     neck_z0 = float(prop["neck_z_range"][0])

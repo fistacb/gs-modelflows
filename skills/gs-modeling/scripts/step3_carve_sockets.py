@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 import numpy as np
 from ply_io import read_ply, write_ply
+from eye_presets import get_eye_preset
 
 
 def main():
@@ -21,12 +22,19 @@ def main():
     lum = 0.299 * rgb[:, 0] + 0.587 * rgb[:, 1] + 0.114 * rgb[:, 2]
     is_reddish_dark = (lum < 0.60) & ((rgb[:, 0] - rgb[:, 2]) > 0.07)
 
+    _, preset_params = get_eye_preset(None, skel.get("eye_style", {}))
+    opening_aspect_z = float(preset_params.get("opening_aspect_z", 1.0))
+    open_mask_preset = bool(preset_params.get("open_eyelid_mask", False))
+
     exclude = np.zeros(len(data), dtype=bool)
     counts = {}
     for eye_name in ("eye_L", "eye_R"):
         meta = skel["bones"][eye_name]["meta"]
         c = np.array(meta["carve_center"], dtype=np.float32)
-        r = np.array(meta["exclusion_radius"], dtype=np.float32)
+        r = np.array(meta["exclusion_radius"], dtype=np.float32).copy()
+        # Avoid over-carving vertically on sleek/narrow eye styles when exclusion_radius wasn't already narrowed
+        if opening_aspect_z < 0.99 and r[2] > r[0] * 0.65:
+            r[2] = max(r[2] * opening_aspect_z, r[0] * 0.42)
         norm_dist2 = np.sum(((xyz - c[None, :]) / r[None, :]) ** 2, axis=1)
         # Protect original thick upper eyelashes (z_top) and lower eyelid cheek rim (z_bot)
         z_top_protect = c[2] + r[2] * 0.72
@@ -137,7 +145,10 @@ def main():
             for v in vs:
                 for u in us:
                     dx_p = side_sgn * u * rx_c
-                    z_top = sz - rz_c * 0.60 - rz_c * 0.10 * (1.0 - u ** 2) + rz_c * 0.06 * u
+                    # When open_eyelid_mask is active, keep the cheek cushion strictly below the lower aperture rim
+                    # so it never veils the lower iris/sclera with a fuzzy skin haze.
+                    cush_top_k = 0.92 if open_mask_preset else 0.60
+                    z_top = sz - rz_c * cush_top_k - rz_c * 0.10 * (1.0 - u ** 2) + rz_c * 0.06 * u
                     z_bot = z_top - rz_c * 0.45
                     dz_p = (z_bot + v * (z_top - z_bot)) - sz
                     y_fit = float(coef[0] + coef[1] * dx_p + coef[2] * dz_p + coef[3] * (dx_p ** 2) + coef[4] * (dz_p ** 2))

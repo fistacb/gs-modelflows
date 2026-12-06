@@ -14,7 +14,12 @@
 
 ## 2. 動く目
 
-- スクリプト: [step2_fit_skeleton.py](../scripts/step2_fit_skeleton.py) → [step3_carve_sockets.py](../scripts/step3_carve_sockets.py) → [step5b_polish_splats.py](../scripts/step5b_polish_splats.py) → [step4_generate_eyeballs.py](../scripts/step4_generate_eyeballs.py) → [step4b_eyelid_shell_test.py](../scripts/step4b_eyelid_shell_test.py)
+- スクリプト: [eye_presets.py](../scripts/eye_presets.py) ＋ [step2_fit_skeleton.py](../scripts/step2_fit_skeleton.py) → [step3_carve_sockets.py](../scripts/step3_carve_sockets.py) → [step5b_polish_splats.py](../scripts/step5b_polish_splats.py) → [step4_generate_eyeballs.py](../scripts/step4_generate_eyeballs.py) → [step4b_eyelid_shell_test.py](../scripts/step4b_eyelid_shell_test.py)
+- **目のスタイルプリセット＆新規パターン作成（`eye_style`）**: `character_config.json` の `eye_style.preset`（未指定時は等身 `face_z_range[0]` から自動判定）で目のパターンを切り替える。眼球シェーディング・ソケットくり抜き比率・非対称アーモンド開口・開眼時スキンマスク・上下アイライン・二重線が [eye_presets.py](../scripts/eye_presets.py) から一括連動する：
+  - `doll`: チビ／ドール向けの大きく丸い目（強い下部発光・大小 2 点ハイライト・対称ドーム上まつ毛）。
+  - `anime_sharp`: 切れ長・鋭いアニメ目（武侠・青年・クール系など）。つり目非対称アーモンド開口、開眼時上下スキンマスク（丸い白目の露出を防止）、シャープな上アイライン＋目尻跳ね、細い下アイライン、上まぶたの二重線、パキッとしたセル塗り高密度虹彩＆控えめ 1 点ハイライト。
+  - `realistic`: リアル寄りの自然な目（小さめ虹彩・柔らかな上下ライン）。
+  - **既存プリセットに当てはまらない目の場合**: 無理に既存プリセットへ寄せず、[eye_style_guide.md](./eye_style_guide.md) に従って `character_config.json` に `preset: "custom"` ＋ `base_preset` ＋ 差分パラメータで新規作成するか、汎用的な新パターン（たれ目・ジト目・猫目・三白眼等）なら `eye_presets.py` の `EYE_STYLE_PRESETS` に新プリセットとして追加登録してから使用する（`python scripts/eye_presets.py --list` / `--schema` で確認可能）。
 - **相対スケール**: 眼球半径・くり抜き・まぶたシェルの幅と高さ・上まつ毛ラインは、眼間距離 `D_eye`・顔幅 `W_face`・顔面の曲率 `y_surf(dx, dz)` の実測値から算出する。
 - **眼球を入れる前に固定の目の縁と顔面曲面を確認する**: 正面と斜めで、目尻・まつ毛が肌から浮いていないかを見る。`step2_fit_skeleton.py` は左右別に開口周囲の肌点からロバスト 2 次曲面 $y_{\text{face}}(x, z)$ をフィットし、`depth_fit`（`skin_surface_y`, `normal`, `fit_rmse_mm`, `rim_flush_err_mm`）と `face_quad_coef` を記録する。`skin_surface_y` が `null`、または `fit_rmse_mm > 1.5`・`rim_flush_err_mm > 2.0` のときは、眼球中心が局所法線からずれて出っ張り・くぼみが出やすいため、断面と `+60°` で確認してから進む。
 - **元の頬肌・チークを壊さない（手前貼り肌フレーム禁止）**: 眼球の縁を隠す目的で頬の上に平たい肌リングを手前貼りすると、チークのグラデーションが潰れて目の下に楕円の段差が出る。くり抜き範囲を虹彩＋狭い白目の最小限に絞り、眼球を局所法線方向へ均一に収めて元の頬肌をそのまま活かす。

@@ -228,13 +228,13 @@ def main():
         pL, surf_L, skin_xyz, skin_fdc, skin_scale_med, 0.0, head_pol.dtype,
         rx_rz=(rx_e, rz_e), lash_top_bot=lash_top_bot, dz_top_cap=dz_cap_L,
         face_quad_coef=skel_v2["bones"]["eye_L"]["meta"].get("face_quad_coef"), always_draw_lash=True,
-        eye_style=eye_style, eye_radius=eyeball_r, ref_xyz=head_ref_xyz,
+        eye_style=eye_style, eye_radius=eyeball_r, ref_xyz=head_ref_xyz, side="eye_L",
     )
     open_lash_R = build_eyelid_shell(
         pR, surf_R, skin_xyz, skin_fdc, skin_scale_med, 0.0, head_pol.dtype,
         rx_rz=(rx_e, rz_e), lash_top_bot=lash_top_bot, dz_top_cap=dz_cap_R,
         face_quad_coef=skel_v2["bones"]["eye_R"]["meta"].get("face_quad_coef"), always_draw_lash=True,
-        eye_style=eye_style, eye_radius=eyeball_r, ref_xyz=head_ref_xyz,
+        eye_style=eye_style, eye_radius=eyeball_r, ref_xyz=head_ref_xyz, side="eye_R",
     )
     rest_eyes_mouth = np.concatenate([eL, eR, open_lash_L, open_lash_R, mouth_rest_closed], axis=0)
     rem_xyz = np.column_stack([rest_eyes_mouth["x"], rest_eyes_mouth["y"], rest_eyes_mouth["z"]]).astype(np.float32)
@@ -303,9 +303,9 @@ def main():
         R_hd, h_hd, _ = world["head"]
 
         dyn_parts, dyn_xyz_list, dyn_rot_list = [], [], []
-        for bv, e_raw, e_xyz, e_rot, c_e, sc, dz_cap, q_coef in (
-            (bL, eL, eL_xyz0, eL_rot0, pL, surf_L, dz_cap_L, skel_v2["bones"]["eye_L"]["meta"].get("face_quad_coef")),
-            (bR, eR, eR_xyz0, eR_rot0, pR, surf_R, dz_cap_R, skel_v2["bones"]["eye_R"]["meta"].get("face_quad_coef")),
+        for side_name, bv, e_raw, e_xyz, e_rot, c_e, sc, dz_cap, q_coef in (
+            ("eye_L", bL, eL, eL_xyz0, eL_rot0, pL, surf_L, dz_cap_L, skel_v2["bones"]["eye_L"]["meta"].get("face_quad_coef")),
+            ("eye_R", bR, eR, eR_xyz0, eR_rot0, pR, surf_R, dz_cap_R, skel_v2["bones"]["eye_R"]["meta"].get("face_quad_coef")),
         ):
             c_w = h_hd + R_hd @ (c_e - h_hd_rest)
             if locked:
@@ -327,7 +327,7 @@ def main():
                 c_e, sc, skin_xyz, skin_fdc, skin_scale_med, bv, head_pol.dtype,
                 rx_rz=(rx_e, rz_e), lash_top_bot=lash_top_bot, dz_top_cap=dz_cap,
                 face_quad_coef=q_coef, always_draw_lash=True,
-                eye_style=eye_style, eye_radius=eyeball_r, ref_xyz=head_ref_xyz,
+                eye_style=eye_style, eye_radius=eyeball_r, ref_xyz=head_ref_xyz, side=side_name,
             )
             if len(lid) > 0:
                 l_xyz = np.column_stack([lid["x"], lid["y"], lid["z"]]).astype(np.float32)

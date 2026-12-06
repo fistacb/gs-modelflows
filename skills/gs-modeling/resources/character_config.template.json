@@ -55,6 +55,11 @@
     "eyelid_shell_rx_rz": [0.0385, 0.0315],
     "eyelid_lash_top_bottom_z": [0.0115, -0.0195]
   },
+  "eye_style": {
+    "preset": "auto",
+    "base_preset": "anime_sharp",
+    "note": "Presets in scripts/eye_presets.py: 'auto', 'doll', 'anime_sharp', 'realistic', or 'custom' (inherits base_preset + any overrides in this object; see references/eye_style_guide.md or run `python scripts/eye_presets.py --schema`)."
+  },
   "colors": {
     "preset_note": "Example fallback palette (warm red iris). When auto_sample_iris_from_source is true, iris/skin colors are sampled automatically from the input character.",
     "auto_sample_iris_from_source": true,
