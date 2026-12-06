@@ -7,6 +7,11 @@
 
 ## 1. 顔ディテールの整理
 
+- **鼻ライン・横顔の奥行きチェック＆デフォルメ度連動補正（人間系・目を入れる前）**: 団子鼻の突き出し・鼻筋の凹み・口元〜顎の段差・左右頬の非対称があるときは、目を入れる前に [measure_face_depth.py](../scripts/measure_face_depth.py) と [correct_face_depth.py](../scripts/correct_face_depth.py) で顔面奥行き（Y 軸）を整える。人間系の顔は共通の基本構造（額→眼窩→鼻筋/鼻先→人中→唇→顎先→頬の回り込み）を持つため、`--profile-style auto`（頭身からデフォルメ度 `deform` を `0.0` リアル 〜 `0.4` アニメ 〜 `1.0` チビ/ドールで自動推定、または `--deform <0..1>` で手動指定）で MediaPipe なしの単体実行ができる：
+  ```powershell
+  python scripts/correct_face_depth.py --ply 03_body/body.ply --design-landmarks 01_input/landmarks.json --profile-style auto --strength 0.85 --out-ply 04_face/body_facedepth.ply --out-json qa/face_depth_correction.json
+  ```
+  - 計測だけ先に見る場合は `--check-only` を付ける。X/Z 輪郭は変えず Y の凹凸だけを整えるため、正面の原画一致を保ったまま `+60° / +90°` の鼻・E ラインを綺麗にできる。
 - **旧部品を残さない**: 対象範囲の旧まつ毛・旧虹彩・旧口線・ぼやけた影を先に除去する。残して上から重ねると、閉眼時の二重線や斜めの浮きになる。再構成した肌（まぶた・目の下・口元）の色は、境界のすぐ外側の肌から取る。
 - **顔の肌の色の外れ値**: 目の下・頬・鼻の横に原画にない赤い点・青紫のしみがあれば、周りの肌色（近傍の中央値）へ色で直す（色の問題なので形は触らない）。
 - **まつ毛の色**: 原画のまつ毛の色（黒に近いなど）に合わせる。生成の茶色が残っていれば、まつ毛帯の暗い点だけ色を替える。
