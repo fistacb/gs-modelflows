@@ -1,0 +1,62 @@
+{
+  "_doc": "optimize_head_3dgs.py defaults. Override any key from character_config.json under \"head_optimize\". Learning rates, SSIM weight and densification schedule are gsplat's own defaults (gsplat 1.5 examples/simple_trainer.py, DefaultStrategy) unless noted.",
+  "alignment": {
+    "_doc": "Design camera fit: silhouette (alpha) L1 between the original model and front_rgba.png, optimizing scale + pixel offset.",
+    "alpha_threshold": 0.5,
+    "steps": 300,
+    "lr_log_scale": 0.001,
+    "lr_offset_px": 0.5
+  },
+  "region": {
+    "_doc": "Head = above the design 'shoulder' landmark row, minus the arms (proportions.arm_cut_abs_x / arm_z_range when present). seam_band_frac: how far below the cut (fraction of head height) the side-view loss still looks, so the neck seam is optimized together with the frozen body. The front (design) loss stops at the cut, because below it the design is compared with the frozen body. The bottom of the seam band is also the head region's lower limit: head gaussians below it are removed at every refine step.",
+    "mode": "head",
+    "cut_landmark": "shoulder",
+    "seam_band_frac": 0.15,
+    "crop_margin_frac": 0.1
+  },
+  "views": {
+    "_doc": "Front = design image (the only real reference). Other yaws = renders of the original model, as shape reference. front_probability: share of steps that use the design. front_zoom: multi-scale front supervision as in Mip-Splatting (Yu et al. CVPR 2024) / Mip-NeRF 360 multi-scale training: at zoom k the front is rendered with focal f*k against the design upsampled k times (bicubic), so detail between design pixels is constrained as well; zoom levels are sampled equally often. The finest zoom also sets the Mip-Splatting 3D filter size (maximal sampling rate).",
+    "side_yaws_deg": [35, -35, 60, -60, 90, -90, 135, -135, 180],
+    "front_probability": 0.5,
+    "front_zoom": [1, 2]
+  },
+  "init": {
+    "_doc": "Standard 3DGS point-cloud init (simple_trainer): isotropic scale = mean distance to 3 nearest neighbours, opacity 0.1, identity rotation. Seed points = original head splat centres averaged on a voxel grid of voxel_px render pixels.",
+    "voxel_px": 1.0,
+    "opacity": 0.1,
+    "scale_mult": 1.0
+  },
+  "train": {
+    "steps": 7000,
+    "ssim_lambda": 0.2,
+    "random_background": true,
+    "lr": {
+      "means": 0.00016,
+      "scales": 0.005,
+      "quats": 0.001,
+      "opacities": 0.05,
+      "sh0": 0.0025
+    },
+    "means_lr_final_mult": 0.01
+  },
+  "strategy": {
+    "_doc": "gsplat DefaultStrategy. Schedule scaled to train.steps (gsplat: 30000 steps, refine 500..15000, reset every 3000).",
+    "refine_start_iter": 500,
+    "refine_stop_iter": 5000,
+    "reset_every": 3000,
+    "refine_every": 100
+  },
+  "regularization": {
+    "_doc": "Applied to the new gaussians only. mip_filter_3d: Mip-Splatting (Yu et al. CVPR 2024) 3D smoothing filter, std in units of the training pixel (1/f; ortho, so every view shares it); paper value 0.2. Baked into the written PLY. antialiased: gsplat rasterize_mode='antialiased' (Mip-Splatting 2D filter) during training; off by default: it is not baked into the PLY, and measured with classic rasterization (what viewers do) the front PSNR fell ~15 dB on 3 test characters. max_scale_ratio / scale_ratio_weight / scale_ratio_every: anisotropy regularizer from PhysGaussian (Xie et al. CVPR 2024) as used by nerfstudio splatfacto use_scale_regularization (r=10, weight 0.1, every 10 steps).",
+    "mip_filter_3d": 0.2,
+    "antialiased": false,
+    "max_scale_ratio": 10.0,
+    "scale_ratio_weight": 0.1,
+    "scale_ratio_every": 10
+  },
+  "eval": {
+    "_doc": "hole = teacher alpha above threshold but render alpha below it.",
+    "alpha_threshold": 0.5,
+    "background_rgb": [0.5, 0.5, 0.5]
+  }
+}
