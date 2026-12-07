@@ -146,11 +146,12 @@ def build_parametric_face_depth(
     # 2a. Nasion (bridge dip between eyes, k~0.97): creates clean transition from forehead into nose bridge
     nasion_dip = (0.042 * relief_scale) * np.exp(-0.5 * ((k - 0.97) / 0.075) ** 2) * np.exp(-0.5 * (abs_u / 0.22) ** 2)
 
-    # 2b. Nose bridge & tip (clean straight anime bridge rising from nasion to nose_tip_k, sharp drop underneath)
+    # 2b. Nose bridge & tip (clean straight slender anime bridge rising from nasion to nose_tip_k,
+    #     crisp drop underneath without a bulbous tip flare)
     nose_rise = smoothstep(0.99, nose_tip_k + 0.01, k)
-    nose_under = smoothstep(nose_tip_k - 0.10, nose_tip_k - 0.01, k)
+    nose_under = smoothstep(nose_tip_k - 0.08, nose_tip_k - 0.01, k)
     nose_z = (nose_rise ** 1.15) * nose_under
-    nose_w = (0.115 + 0.025 * d) + 0.048 * np.exp(-((k - (nose_tip_k - 0.01)) / 0.075) ** 2)
+    nose_w = (0.090 + 0.018 * d) + 0.014 * np.exp(-((k - (nose_tip_k - 0.01)) / 0.065) ** 2)
     nose_x = np.exp(-0.5 * (abs_u / nose_w) ** 2)
     y_nose = -(0.145 * relief_scale) * nose_z * nose_x
 
@@ -315,12 +316,18 @@ def main() -> int:
     print(json.dumps({"face_cells": int(face.sum()), "inside_cells": int(inside.sum())}), flush=True)
     init_res = (front0 - target)[face & (w_in > 0.5)]
     init_mean_pct = round(100 * float(np.nanmean(np.abs(init_res))) / S, 2) if init_res.size else 0.0
-    # Health guard: if the 3D face depth is already well-formed (e.g. Idol output), skip warping
-    # unless --force is explicitly passed so healthy nose/jaw profiles are never overwritten.
-    skip_warp = (not a.force) and (init_mean_pct <= 18.0)
+    # Also check midline nose-bridge/tip error specifically so a drooping/bulbous nose is never skipped
+    GX_m, GZ_m = np.meshgrid(gx, gz)
+    k_m = (GZ_m - (zmin + t_chin * H)) / max(S, 1e-6)
+    u_m = np.abs(GX_m - eye_x) / max(half_w, 1e-6)
+    nose_zone = face & (k_m >= 0.40) & (k_m <= 0.85) & (u_m <= 0.22)
+    nose_res = (front0 - target)[nose_zone]
+    nose_mean_pct = round(100 * float(np.nanmean(np.abs(nose_res))) / S, 2) if nose_res.size else 0.0
+    # Health guard: only skip when BOTH overall face AND midline nose profile are already within tolerance
+    skip_warp = (not a.force) and (init_mean_pct <= 18.0) and (nose_mean_pct <= 10.0)
     log = []
     if (not a.check_only) and (not skip_warp):
-        gf_sig = 0.85
+        gf_sig = 0.45
         for it in range(a.iters):
             front = measure(y)
             ok = face & np.isfinite(front)
