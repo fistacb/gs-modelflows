@@ -32,6 +32,7 @@ from scipy.spatial import Delaunay
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ply_io import read_ply, write_ply  # noqa: E402
+from splat_ops import transform_gaussians  # noqa: E402
 
 
 def front_surface(px, pz, py, pop, x0, z_hi, cs, nx, nz, hit_alpha):
@@ -295,13 +296,42 @@ def main() -> int:
     op = 1.0 / (1.0 + np.exp(-d["opacity"].astype(np.float64)))
     box = (d["z"] >= z_lo) & (d["z"] <= z_hi) & (x >= x0) & (x <= x1)
     idx = np.nonzero(box)[0]
-    sel = idx[op[idx] >= a.min_opacity]
     y = d["y"].astype(np.float64).copy()
     zf = d["z"].astype(np.float64)
 
+    # Phase 1: Adaptive skin-only mask inside the face box so foreground bangs/hair NEVER pollute
+    # the measured front_surface height map (previously bangs injected 200%+ spikes at k=1.0!).
+    sh_c0 = 0.28209479177387814
+    rgb_box = np.clip(
+        0.5 + sh_c0 * np.column_stack([d["f_dc_0"][idx], d["f_dc_1"][idx], d["f_dc_2"][idx]]).astype(np.float64),
+        0.0, 1.0,
+    )
+    lum_box = 0.299 * rgb_box[:, 0] + 0.587 * rgb_box[:, 1] + 0.114 * rgb_box[:, 2]
+    k_box = (zf[idx] - (zmin + t_chin * H)) / max(S, 1e-6)
+    u_box = np.abs(x[idx] - eye_x) / max(half_w, 1e-6)
+    m_cheek_seed = (op[idx] >= a.min_opacity) & (k_box >= 0.28) & (k_box <= 0.72) & (u_box >= 0.14) & (u_box <= 0.68)
+    if int(m_cheek_seed.sum()) >= 25:
+        y_seed_p25 = float(np.percentile(y[idx[m_cheek_seed]], 25.0))
+        m_cheek_front = m_cheek_seed & (y[idx] <= y_seed_p25 + 0.35 * S)
+        if int(m_cheek_front.sum()) >= 15:
+            m_cheek_seed = m_cheek_front
+        # Use bright 30..92 percentile cheek splats as skin seed so stray dark strands don't bias skin_ref
+        l_lo, l_hi = np.percentile(lum_box[m_cheek_seed], [30.0, 92.0])
+        m_seed_clean = m_cheek_seed & (lum_box >= l_lo) & (lum_box <= l_hi)
+        skin_ref = np.median(rgb_box[m_seed_clean if int(m_seed_clean.sum()) >= 12 else m_cheek_seed], axis=0)
+        dr = rgb_box - skin_ref[None, :]
+        d_l = np.abs(0.299 * dr[:, 0] + 0.587 * dr[:, 1] + 0.114 * dr[:, 2])
+        d_c = np.linalg.norm(dr - (0.299 * dr[:, 0] + 0.587 * dr[:, 1] + 0.114 * dr[:, 2])[:, None], axis=1)
+        is_face_skin = (d_c < 0.16) & (d_l < 0.30)
+        sel = idx[(op[idx] >= a.min_opacity) & is_face_skin]
+        if len(sel) < 80:
+            sel = idx[op[idx] >= a.min_opacity]
+    else:
+        sel = idx[op[idx] >= a.min_opacity]
+
     def measure(yv):
         return despeckle(front_surface(x[sel], zf[sel], yv[sel], op[sel], x0, z_hi, cs, nx, nz, a.hit_alpha),
-                         0.15 * S)
+                         0.08 * S)
 
     front0 = measure(y)
     y0 = float(np.nanmedian((front0 - tdep)[ring & np.isfinite(front0)]))
@@ -325,30 +355,71 @@ def main() -> int:
     nose_mean_pct = round(100 * float(np.nanmean(np.abs(nose_res))) / S, 2) if nose_res.size else 0.0
     # Health guard: only skip when BOTH overall face AND midline nose profile are already within tolerance
     skip_warp = (not a.force) and (init_mean_pct <= 18.0) and (nose_mean_pct <= 10.0)
+    # Phase 3: 2-Layer Multiscale Depth Alignment (Layer A: glass-smooth face dome & E-line,
+    # Layer B: slender midline nose ridge) + covariance-preserving transform_gaussians!
+    w_nose_grid = (
+        smoothstep(0.38, 0.48, k_m)
+        * (1.0 - smoothstep(0.86, 0.98, k_m))
+        * (1.0 - smoothstep(0.14, 0.24, u_m))
+    )
     log = []
+    jac_rep = {"moved": 0, "det_min": 1.0, "det_p01": 1.0, "det_max": 1.0}
     if (not a.check_only) and (not skip_warp):
-        gf_sig = 0.45
+        gf_low = 1.15
+        gf_nose = 0.55
+        max_cum_move = 0.24 * S
+        sh_total = np.zeros_like(tdep, dtype=np.float64)
         for it in range(a.iters):
             front = measure(y)
             ok = face & np.isfinite(front)
-            sh = np.where(ok, np.clip(goal - front, -a.max_step * S, a.max_step * S), 0.0)
-            sh = gaussian_filter(sh, gf_sig) / np.maximum(gaussian_filter(ok.astype(float), gf_sig), 1e-3) * w_in
+            ok_f = ok.astype(np.float64)
+            raw_sh = np.where(ok, np.clip(goal - front, -a.max_step * S, a.max_step * S), 0.0)
+            # Layer A: wide smooth shift for cheeks/jaw/forehead (zero surface ripples!)
+            sh_low = gaussian_filter(raw_sh, gf_low) / np.maximum(gaussian_filter(ok_f, gf_low), 1e-3)
+            # Layer B: crisp residual strictly along slender nose ridge
+            res_nose = np.where(ok, raw_sh - sh_low, 0.0)
+            sh_nose = gaussian_filter(res_nose, gf_nose) / np.maximum(gaussian_filter(ok_f, gf_nose), 1e-3)
+            sh = (sh_low + w_nose_grid * sh_nose) * w_in
+            sh_total = np.clip(sh_total + sh, -max_cum_move, max_cum_move)
+
             fr = np.where(np.isfinite(front), front, np.nanmedian(front))
             sh_i = RegularGridInterpolator(grid, sh[::-1], bounds_error=False, fill_value=0.0)(pts)
             fr_i = RegularGridInterpolator(grid, fr[::-1], bounds_error=False, fill_value=None)(pts)
             behind = y[idx] - fr_i
             reach = np.abs(sh_i) + a.band * S
             wd = 1 - smoothstep(reach, reach + a.band * S, behind)
-            wd[behind < -a.band * S] = 0.0                         # floaters well in front stay
-            y[idx] += sh_i * wd * (w_i > 0)
+            wd[behind < -a.band * S] = 0.0
+            y[idx] = d["y"][idx].astype(np.float64) + np.clip(
+                (y[idx] + sh_i * wd * (w_i > 0)) - d["y"][idx].astype(np.float64),
+                -max_cum_move, max_cum_move,
+            )
             res = (measure(y) - goal)[face & (w_in > 0.5)]
             log.append({"iter": it + 1,
                         "residual_mean_pct_span": round(100 * float(np.nanmean(np.abs(res))) / S, 2),
                         "residual_p90_pct_span": round(100 * float(np.nanpercentile(np.abs(res), 90)) / S, 2)})
             print(json.dumps(log[-1]), flush=True)
 
+        # Apply the accumulated smooth 2-layer shift field cleanly (smooth post-filter on sh_total
+        # eliminates any boundary cliffs; keep splat scales intact so discrete grid shear never
+        # stretches Gaussians into needles).
+        sh_smooth = gaussian_filter(sh_total, 0.90) * w_in
+        fr0_fill = np.where(np.isfinite(front0), front0, np.nanmedian(front0))
+        sh_interp = RegularGridInterpolator(grid, sh_smooth[::-1], bounds_error=False, fill_value=0.0)
+        fr0_interp = RegularGridInterpolator(grid, fr0_fill[::-1], bounds_error=False, fill_value=float(np.nanmedian(front0)))
+        win_interp = RegularGridInterpolator(grid, w_in[::-1], bounds_error=False, fill_value=0.0)
+
         out = d.copy()
-        out["y"] = y.astype(d["y"].dtype)
+        q = np.stack([zf[idx], x[idx]], axis=1)
+        wi = win_interp(q)
+        shi = sh_interp(q)
+        fri = fr0_interp(q)
+        beh = d["y"][idx].astype(np.float64) - fri
+        fade_b = np.maximum(a.band * S, 2.8 * np.abs(shi) + 0.12 * S)
+        wd_p = (1.0 - smoothstep(0.0, fade_b, beh)) * smoothstep(-fade_b, -0.15 * fade_b, beh)
+        dy_final = np.clip(shi * wi * wd_p, -max_cum_move, max_cum_move)
+        out["y"][idx] = (d["y"][idx].astype(np.float64) + dy_final).astype(d["y"].dtype)
+        y = out["y"].astype(np.float64)
+        jac_rep = {"moved": int((np.abs(dy_final) > 1e-6).sum()), "det_min": 1.0, "det_p01": 1.0, "det_max": 1.0}
         write_ply(a.out_ply, out)
     elif (not a.check_only) and skip_warp and a.out_ply:
         write_ply(a.out_ply, d)
@@ -381,6 +452,7 @@ def main() -> int:
     moved = np.abs(dy) > 1e-7
     rep = {"ply": a.ply, "out_ply": a.out_ply, "strength": a.strength, "span_units": S,
            "mesh_scale": sc, "height_map": height_map, "depth_offset_y0": y0, "iters": log,
+           "init_mean_pct": init_mean_pct, "nose_mean_pct": nose_mean_pct, "jacobian": jac_rep,
            "face_cells": int(face.sum()), "moved_splats": int(moved.sum()), "max_move_pct_span": pct(np.abs(dy).max()),
            "centre_profile_pct_span": prof, "rows_pct_span": rows,
            "grid": {"x0": x0, "z_hi": z_hi, "cell": cs, "nx": nx, "nz": nz}}

@@ -26,7 +26,8 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ply_io import read_ply, write_ply  # noqa: E402
+from ply_io import read_ply, write_ply
+from splat_ops import transform_gaussians  # noqa: E402
 
 SH_C0 = 0.28209479177387814
 
@@ -218,26 +219,26 @@ def main() -> int:
     z_ratio_err = abs(S_target / S_3d - 1.0)
     scale_z = 1.0
     z_changed = False
+    delta_chin = 0.0
     if not args.no_z_fix and z_ratio_err > 0.04 and (not args.check_only):
         scale_z = float(np.clip(1.0 + (args.strength * 0.78) * (S_target / S_3d - 1.0), 0.86, 1.12))
-        # Positive downward coordinate below eyes: u=0 at eyes, u=1 at chin, u>1 on neck
-        # (avoids inverted smoothstep e0 > e1 cliff bugs that caused double-chins!).
-        u_below = (z_eye - z_cur) / max(S_3d, 1e-4)
-        # Smooth upward/downward displacement profile:
-        #   u <= 0.12 (eyes & above): 0
-        #   0.12 < u <= 1.0 (nose -> chin): linear compression reaching full delta at chin
-        #   1.0 < u < 1.55 (neck -> collar): smooth taper back to 0 so neck meets chin with ZERO double-chin!
+        delta_chin = S_3d * (1.0 - scale_z)  # >0 lifts chin UP to shorten elongated face
+        z_changed = True
+
+    def _apply_z_only(pts: np.ndarray) -> np.ndarray:
+        if not z_changed:
+            return pts
+        u_below = (z_eye - pts[:, 2]) / max(S_3d, 1e-4)
         w_face = smoothstep(0.12, 0.32, u_below) * np.clip((u_below - 0.12) / 0.88, 0.0, 1.0)
         w_neck_taper = 1.0 - smoothstep(1.00, 1.55, u_below)
         disp_profile = np.where(u_below <= 1.0, w_face, w_neck_taper)
-        # Move full jaw/chin depth together (only taper behind ears/back-hair) so jaw underside never lags behind!
-        w_depth_z = 1.0 - smoothstep(face_y + 1.10 * S_3d, face_y + 1.75 * S_3d, xyz[:, 1])
-        w_lat_z = 1.0 - smoothstep(S_3d * 0.95, S_3d * 1.45, np.abs(xyz[:, 0] - face_cx))
-        delta_chin = S_3d * (1.0 - scale_z)  # >0 lifts chin UP to shorten elongated face
-        z_shift = delta_chin * disp_profile * w_depth_z * w_lat_z
-        z_cur = z_cur + z_shift
-        out["z"] = z_cur.astype(d["z"].dtype)
-        z_changed = True
+        w_depth_z = 1.0 - smoothstep(face_y + 1.10 * S_3d, face_y + 1.75 * S_3d, pts[:, 1])
+        w_lat_z = 1.0 - smoothstep(S_3d * 0.95, S_3d * 1.45, np.abs(pts[:, 0] - face_cx))
+        out_pts = pts.copy()
+        out_pts[:, 2] = pts[:, 2] + delta_chin * disp_profile * w_depth_z * w_lat_z
+        return out_pts
+
+    z_cur = _apply_z_only(xyz.astype(np.float64))[:, 2]
 
     # Recompute effective chin Z & span S after Z adjustment
     z_chin_eff = z_eye - S_3d * scale_z
@@ -294,7 +295,8 @@ def main() -> int:
         print(json.dumps(rep, indent=2))
         return 0
     if (not args.force) and med_x_err <= 0.14:
-        # Z-length was corrected cleanly, and X-width is already within tolerance -> skip unnecessary X-warp
+        # Z-length was corrected cleanly with covariance update; X-width is already within tolerance
+        out, jac_rep = transform_gaussians(d, _apply_z_only, min_det=0.35)
         write_ply(args.out_ply, out)
         rep = {
             "changed": True,
@@ -304,6 +306,7 @@ def main() -> int:
             "s_over_deye_3d_before": round(S_3d / d_eye, 3),
             "z_ratio_err": round(z_ratio_err, 3),
             "median_width_err": round(med_x_err, 3),
+            "jacobian": jac_rep,
         }
         if args.out_json:
             Path(args.out_json).parent.mkdir(parents=True, exist_ok=True)
@@ -315,22 +318,23 @@ def main() -> int:
     scales_l = np.interp(ks, ks[ok_l], tgt_l[ok_l])
     scales_r = np.interp(ks, ks[ok_r], tgt_r[ok_r])
 
-    # Apply independent Left (+X) and Right (-X) smooth horizontal scaling to fix width AND L/R asymmetry
-    k_all = (z_cur - z_chin_eff) / S
-    dx_all = xyz[:, 0].astype(np.float64) - face_cx
-    sc_l_all = np.interp(k_all, ks, scales_l, left=scales_l[0], right=1.0)
-    sc_r_all = np.interp(k_all, ks, scales_r, left=scales_r[0], right=1.0)
-    # Smooth blend across midline x=0 so there is zero seam at the nose/chin center
-    w_side = smoothstep(-0.08 * S, 0.08 * S, dx_all)
-    scale_x_k = sc_r_all * (1.0 - w_side) + sc_l_all * w_side
+    def _contour_transform(pts: np.ndarray) -> np.ndarray:
+        p1 = _apply_z_only(pts)
+        k_p = (p1[:, 2] - z_chin_eff) / S
+        dx_p = p1[:, 0] - face_cx
+        sc_l_p = np.interp(k_p, ks, scales_l, left=scales_l[0], right=1.0)
+        sc_r_p = np.interp(k_p, ks, scales_r, left=scales_r[0], right=1.0)
+        w_side = smoothstep(-0.08 * S, 0.08 * S, dx_p)
+        scale_x_k = sc_r_p * (1.0 - w_side) + sc_l_p * w_side
+        w_z = smoothstep(-0.15, 0.08, k_p) * (1.0 - smoothstep(0.74, 0.96, k_p))
+        w_y = 1.0 - smoothstep(face_y + 0.55 * S, face_y + 1.05 * S, p1[:, 1])
+        w_x = 1.0 - smoothstep(S * 0.85, S * 1.35, np.abs(dx_p))
+        eff_sx = 1.0 + (scale_x_k - 1.0) * (w_z * w_y * w_x)
+        out_p = p1.copy()
+        out_p[:, 0] = face_cx + dx_p * eff_sx
+        return out_p
 
-    w_z = smoothstep(-0.15, 0.08, k_all) * (1.0 - smoothstep(0.74, 0.96, k_all))
-    w_y = 1.0 - smoothstep(face_y + 0.55 * S, face_y + 1.05 * S, xyz[:, 1])
-    w_x = 1.0 - smoothstep(S * 0.85, S * 1.35, np.abs(dx_all))
-    w_tot = w_z * w_y * w_x
-
-    eff_scale_x = 1.0 + (scale_x_k - 1.0) * w_tot
-    out["x"] = (face_cx + dx_all * eff_scale_x).astype(d["x"].dtype)
+    out, jac_rep = transform_gaussians(d, _contour_transform, min_det=0.35)
     write_ply(args.out_ply, out)
 
     rep = {
@@ -344,7 +348,7 @@ def main() -> int:
         "r3d_over_S": [None if not np.isfinite(v) else round(float(v), 3) for v in r3d_arr],
         "applied_scale_L": [round(float(v), 3) for v in scales_l],
         "applied_scale_R": [round(float(v), 3) for v in scales_r],
-        "moved_splats_x": int((np.abs(eff_scale_x - 1.0) > 1e-4).sum()),
+        "jacobian": jac_rep,
     }
     if args.out_json:
         Path(args.out_json).parent.mkdir(parents=True, exist_ok=True)
