@@ -314,7 +314,9 @@ def main() -> int:
     w_skin_protect = np.where(is_skin, 1.0, 0.25 * smoothstep(0.0, 0.08 * S, beh))
     dy_final = dy_surf * w_depth * w_skin_protect
 
-    skip_warp = (not a.force) and (nose_err_pct <= 4.0)
+    # Generic parametric face-depth template is opt-in (--force) only, so healthy IDOL/doll/beast
+    # faces are never crushed or inverted by a one-size-fits-all template.
+    skip_warp = not a.force
     out = d.copy()
     if (not a.check_only) and (not skip_warp):
         out["y"][idx] = (y_all[idx] + dy_final).astype(d["y"].dtype)
