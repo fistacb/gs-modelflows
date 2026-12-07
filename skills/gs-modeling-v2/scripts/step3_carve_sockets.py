@@ -106,12 +106,12 @@ def main():
             d_skin = np.linalg.norm(rgb_n - sk_rgb[None, :], axis=1)
             is_lash_tone = (d_lash < d_skin * 1.15) | (lum_n < sk_lum - max(0.24 * sk_lum, 3.0 * sk_std))
 
-            # Inner band (direct upper lash arch, z/rz in [0.35, 1.32]): neutralize old lash smudge completely,
-            # while keeping real eyebrows above z/rz > 1.36 untouched!
+            # Inner band (direct upper lash arch, z/rz in [0.35, 0.95]): neutralize ONLY old lash smudge
+            # right on the upper socket rim, strictly protecting eyebrows & bangs above z/rz > 0.95!
             in_depth = (xyz_n[:, 1] >= y_face - max(3.2 * sk_scale, r[0] * 0.65)) & (xyz_n[:, 1] <= y_face + r[1] * 1.15)
             m_old_lash = (
-                (np.abs(dx_q) < r[0] * 1.24)
-                & (dz_q >= r[2] * 0.35) & (dz_q <= r[2] * 1.32)
+                (np.abs(dx_q) < r[0] * 1.05)
+                & (dz_q >= r[2] * 0.35) & (dz_q <= r[2] * 0.95)
                 & in_depth
                 & (is_lash_tone | (lum_n < sk_lum * 0.80))
             )
@@ -131,7 +131,7 @@ def main():
     rgb_c = np.clip(0.5 + 0.28209479177387814 * fdc_c, 0.0, 1.0)
     lum_c = 0.299 * rgb_c[:, 0] + 0.587 * rgb_c[:, 1] + 0.114 * rgb_c[:, 2]
     cushions = []
-    for eye_name, side_sgn in ((("eye_L", +1.0), ("eye_R", -1.0)) if preset_name != "realistic" else ()):
+    for eye_name, side_sgn in ((("eye_L", +1.0), ("eye_R", -1.0)) if preset_name not in ("realistic", "beast") else ()):
         meta = skel["bones"][eye_name]["meta"]
         sc = np.array(meta["surface_center"], dtype=np.float32)
         r = np.array(meta["exclusion_radius"], dtype=np.float32)

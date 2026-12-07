@@ -217,18 +217,27 @@ def main() -> int:
     S_target = d_eye * s_over_deye_2d
     z_ratio_err = abs(S_target / S_3d - 1.0)
     scale_z = 1.0
-    if not args.no_z_fix and z_ratio_err > 0.04:
-        scale_z = float(np.clip(1.0 + (args.strength * 0.65) * (S_target / S_3d - 1.0), 0.90, 1.10))
-        # Compress/stretch smoothly below eye level (k in [0..0.75]), protecting eyes & avoiding neck-chin fusion
-        dz_from_eye = z_cur - z_eye  # negative below eyes
-        w_below_eye = smoothstep(-0.18 * S_3d, -0.40 * S_3d, dz_from_eye)
-        w_above_neck = 1.0 - smoothstep(-1.02 * S_3d, -1.25 * S_3d, dz_from_eye)
-        w_front_z = 1.0 - smoothstep(face_y + 0.45 * S_3d, face_y + 0.85 * S_3d, xyz[:, 1])
-        w_lat_z = 1.0 - smoothstep(S_3d * 0.78, S_3d * 1.20, np.abs(xyz[:, 0] - face_cx))
-        wz_tot = w_below_eye * w_above_neck * w_front_z * w_lat_z
-        z_shift = dz_from_eye * (scale_z - 1.0) * wz_tot
+    z_changed = False
+    if not args.no_z_fix and z_ratio_err > 0.04 and (not args.check_only):
+        scale_z = float(np.clip(1.0 + (args.strength * 0.78) * (S_target / S_3d - 1.0), 0.86, 1.12))
+        # Positive downward coordinate below eyes: u=0 at eyes, u=1 at chin, u>1 on neck
+        # (avoids inverted smoothstep e0 > e1 cliff bugs that caused double-chins!).
+        u_below = (z_eye - z_cur) / max(S_3d, 1e-4)
+        # Smooth upward/downward displacement profile:
+        #   u <= 0.12 (eyes & above): 0
+        #   0.12 < u <= 1.0 (nose -> chin): linear compression reaching full delta at chin
+        #   1.0 < u < 1.55 (neck -> collar): smooth taper back to 0 so neck meets chin with ZERO double-chin!
+        w_face = smoothstep(0.12, 0.32, u_below) * np.clip((u_below - 0.12) / 0.88, 0.0, 1.0)
+        w_neck_taper = 1.0 - smoothstep(1.00, 1.55, u_below)
+        disp_profile = np.where(u_below <= 1.0, w_face, w_neck_taper)
+        # Move full jaw/chin depth together (only taper behind ears/back-hair) so jaw underside never lags behind!
+        w_depth_z = 1.0 - smoothstep(face_y + 1.10 * S_3d, face_y + 1.75 * S_3d, xyz[:, 1])
+        w_lat_z = 1.0 - smoothstep(S_3d * 0.95, S_3d * 1.45, np.abs(xyz[:, 0] - face_cx))
+        delta_chin = S_3d * (1.0 - scale_z)  # >0 lifts chin UP to shorten elongated face
+        z_shift = delta_chin * disp_profile * w_depth_z * w_lat_z
         z_cur = z_cur + z_shift
         out["z"] = z_cur.astype(d["z"].dtype)
+        z_changed = True
 
     # Recompute effective chin Z & span S after Z adjustment
     z_chin_eff = z_eye - S_3d * scale_z
@@ -263,12 +272,13 @@ def main() -> int:
     raw_l = np.where(ok_l, half_2d / np.maximum(l3d_arr, 1e-4), 1.0)
     raw_r = np.where(ok_r, half_2d / np.maximum(r3d_arr, 1e-4), 1.0)
     med_x_err = float(np.median(np.concatenate([np.abs(raw_l[ok_l] - 1.0), np.abs(raw_r[ok_r] - 1.0)])))
-    if args.check_only or ((not args.force) and z_ratio_err <= 0.12 and med_x_err <= 0.20):
+    if args.check_only or ((not args.force) and (not z_changed) and z_ratio_err <= 0.05 and med_x_err <= 0.14):
         if not args.check_only:
-            write_ply(args.out_ply, d)
+            write_ply(args.out_ply, out if z_changed else d)
         rep = {
-            "changed": False,
+            "changed": bool(z_changed) and (not args.check_only),
             "reason": "check_only" if args.check_only else "contour already within tolerance (no warp needed)",
+            "scale_z": round(scale_z, 3),
             "s_over_deye_2d": round(s_over_deye_2d, 3),
             "s_over_deye_3d_before": round(S_3d / d_eye, 3),
             "z_ratio_err": round(z_ratio_err, 3),
@@ -277,6 +287,23 @@ def main() -> int:
             "w2d_over_S": [None if not np.isfinite(v) else round(float(v), 3) for v in w2d],
             "l3d_over_S": [None if not np.isfinite(v) else round(float(v), 3) for v in l3d_arr],
             "r3d_over_S": [None if not np.isfinite(v) else round(float(v), 3) for v in r3d_arr],
+        }
+        if args.out_json:
+            Path(args.out_json).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.out_json).write_text(json.dumps(rep, indent=2), encoding="utf-8")
+        print(json.dumps(rep, indent=2))
+        return 0
+    if (not args.force) and med_x_err <= 0.14:
+        # Z-length was corrected cleanly, and X-width is already within tolerance -> skip unnecessary X-warp
+        write_ply(args.out_ply, out)
+        rep = {
+            "changed": True,
+            "reason": "z_length_corrected_only (x_width within tolerance)",
+            "scale_z": round(scale_z, 3),
+            "s_over_deye_2d": round(s_over_deye_2d, 3),
+            "s_over_deye_3d_before": round(S_3d / d_eye, 3),
+            "z_ratio_err": round(z_ratio_err, 3),
+            "median_width_err": round(med_x_err, 3),
         }
         if args.out_json:
             Path(args.out_json).parent.mkdir(parents=True, exist_ok=True)
