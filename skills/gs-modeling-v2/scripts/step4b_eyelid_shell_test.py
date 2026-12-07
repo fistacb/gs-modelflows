@@ -657,16 +657,35 @@ def apply_blink_to_master(
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=None)
+    ap.add_argument("--master", default=None, help="Input merged PLY (default: outputs/step5_merged.ply, fallback v1/master.ply)")
+    ap.add_argument("--skeleton", default=None, help="Input skeleton JSON (default: outputs/step2_skeleton.json, fallback v1/rig_skeleton.json)")
+    ap.add_argument("--out-dir", default=None, help="Optional Z-up output directory (default: 04_face/eyes)")
     args = ap.parse_args()
     cfg = load_config(args.config)
-    work_dir = Path(cfg["work_dir"])
+    work_dir = Path(args.config).resolve().parent if args.config else Path(cfg["work_dir"])
     ver_dir = work_dir / "packages" / cfg["asset_id"] / cfg["version"]
+    out_zup_dir = Path(args.out_dir) if args.out_dir else (work_dir / "04_face" / "eyes")
+    out_zup_dir.mkdir(parents=True, exist_ok=True)
     frames_dir = resolve_spark_dir(work_dir) / "frames"
     frames_dir.mkdir(parents=True, exist_ok=True)
     prop, cols = cfg["proportions"], cfg["colors"]
 
-    master, _ = read_ply(ver_dir / "master.ply")
-    skel = json.loads((ver_dir / "rig_skeleton.json").read_text(encoding="utf-8"))
+    if args.master:
+        master_p = Path(args.master)
+    elif (work_dir / "outputs" / "step5_merged.ply").exists():
+        master_p = work_dir / "outputs" / "step5_merged.ply"
+    else:
+        master_p = ver_dir / "master.ply"
+
+    if args.skeleton:
+        skel_p = Path(args.skeleton)
+    elif (work_dir / "outputs" / "step2_skeleton.json").exists():
+        skel_p = work_dir / "outputs" / "step2_skeleton.json"
+    else:
+        skel_p = ver_dir / "rig_skeleton.json"
+
+    master, _ = read_ply(master_p)
+    skel = json.loads(skel_p.read_text(encoding="utf-8"))
     bones = skel["bones"]
     prop = dict(prop)
     prop.update({k: v for k, v in (skel.get("eye_geometry") or {}).items() if v is not None})
@@ -690,8 +709,9 @@ def main():
 
     for fn, bL, bR in [("shell_open.ply", 0.0, 0.0), ("shell_closed.ply", 1.0, 1.0), ("shell_wink.ply", 1.0, 0.0)]:
         merged = apply_blink_to_master(master, bones, prop, cols, bL, bR, eye_style=skel.get("eye_style"), cfg=cfg)
+        write_ply(out_zup_dir / fn, merged)
         write_ply(frames_dir / fn, to_spark(merged))
-        print(f"Wrote {fn}: total={len(merged)}")
+        print(f"Wrote {fn}: total={len(merged)} -> {out_zup_dir / fn}")
 
 
 if __name__ == "__main__":

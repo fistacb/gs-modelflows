@@ -429,3 +429,60 @@ def build_procedural_mouth(
     parts.append(sp_sh)
 
     return np.concatenate(parts, axis=0)
+
+
+def main() -> int:
+    import argparse
+    import json
+    from pathlib import Path
+    from ply_io import read_ply, write_ply
+
+    ap = argparse.ArgumentParser(description="Generate procedural 3DGS mouth state PLYs for Stage 4.")
+    ap.add_argument("--head", required=True, help="Input head/body PLY (e.g. 04_face/head_base.ply)")
+    ap.add_argument("--skeleton", required=True, help="outputs/step2_skeleton.json")
+    ap.add_argument("--config", default=None, help="Optional character_config.json")
+    ap.add_argument("--out-dir", required=True, help="Output directory for mouth_<state>.ply (e.g. 04_face/mouth)")
+    ap.add_argument("--out-head", default=None, help="Optional output path for mouth-carved head PLY")
+    ap.add_argument("--states", default="closed,smile,A,I,U,E,O", help="Comma-separated mouth presets to generate")
+    args = ap.parse_args()
+
+    head, _ = read_ply(args.head)
+    skel = json.loads(Path(args.skeleton).read_text(encoding="utf-8"))
+    cfg = json.loads(Path(args.config).read_text(encoding="utf-8")) if args.config and Path(args.config).exists() else {}
+    bones = skel["bones"]
+    scL = np.asarray(bones["eye_L"]["meta"]["surface_center"], dtype=np.float32)
+    scR = np.asarray(bones["eye_R"]["meta"]["surface_center"], dtype=np.float32)
+    face_cx = float(0.5 * (scL[0] + scR[0]))
+    sy = float(0.5 * (scL[1] + scR[1]))
+    z_eye = float(0.5 * (scL[2] + scR[2]))
+    D_eye = max(float(abs(scL[0] - scR[0])), 0.015)
+    r_eye = float(bones["eye_L"]["meta"].get("eyeball_radius", D_eye * 0.25))
+    mouth_z_hint = cfg.get("proportions", {}).get("mouth_z")
+
+    minfo = detect_mouth_landmarks(head, face_cx, z_eye, sy, D_eye, r_eye, mouth_z_hint=mouth_z_hint)
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if args.out_head:
+        carved = carve_mouth_pocket(head, minfo)
+        write_ply(args.out_head, carved)
+
+    written = {}
+    for st in [s.strip() for s in args.states.split(",") if s.strip()]:
+        if st not in MOUTH_PRESETS:
+            continue
+        open_a, w_sc, smile, rnd = MOUTH_PRESETS[st]
+        m_ply = build_procedural_mouth(minfo, open_a, head.dtype, width_scale=w_sc, smile=smile, roundness=rnd)
+        p = out_dir / f"mouth_{st}.ply"
+        write_ply(p, m_ply)
+        written[st] = int(len(m_ply))
+
+    (out_dir / "mouth_info.json").write_text(
+        json.dumps({k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in minfo.items()}, indent=2),
+        encoding="utf-8",
+    )
+    print(json.dumps({"mouth_center": [round(float(x), 4) for x in minfo["center"]], "states": written}, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

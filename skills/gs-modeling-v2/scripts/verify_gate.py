@@ -236,146 +236,27 @@ def check_gate1_face_sculpt(
     data: np.ndarray,
     design_path: Path,
     landmarks_path: Path,
-    max_contour_err_pct: float = 14.0,
-    max_depth_err_pct: float = 12.0,
+    cfg: dict | None = None,
+    render_front_path: Path | None = None,
+    max_contour_err_pct: float = 16.0,
+    min_cheek_wrap_pct: float = 3.0,
+    min_depth_span_pct: float = 15.0,
 ) -> tuple[dict, list[str]]:
-    """Gate 1 face-sculpt check (Stage 3): verifies frontal cheek/jaw contour width & symmetry
-    against 2D design art AND side-profile nose/mouth/chin depth against deformation-adaptive
-    humanoid E-line BEFORE Stage 4 adds dynamic eyes/mouth."""
-    from correct_face_contour import measure_2d_skin_width_profile
-    from correct_face_depth import (
-        build_parametric_face_depth,
-        despeckle,
-        front_surface,
-        infer_deform_from_head_ratio,
+    """Gate 1 face-geometry diagnostic (Stage 3, measurement-only): verifies 3D facial convexity/depth
+    sanity AND (when render_front_path is given) 2D-design vs 2D-render frontal cheek/jaw contour
+    using the unified CIE Lab skin model (`face_metrics.py`) BEFORE Stage 4 adds dynamic eyes/mouth."""
+    from face_metrics import evaluate_face_geometry
+
+    return evaluate_face_geometry(
+        data,
+        design_path,
+        landmarks_path,
+        cfg=cfg,
+        render_front_path=render_front_path,
+        max_contour_err_pct=max_contour_err_pct,
+        min_cheek_wrap_pct=min_cheek_wrap_pct,
+        min_depth_span_pct=min_depth_span_pct,
     )
-
-    lm_full = json.loads(landmarks_path.read_text(encoding="utf-8"))
-    lm_marks = lm_full.get("marks", {})
-    if not all(k in lm_marks for k in ("eye_l", "eye_r", "chin")):
-        return {"skipped": "landmarks missing eye_l/eye_r/chin"}, []
-
-    SH_C0 = 0.28209479177387814
-    xyz = np.column_stack([data["x"], data["y"], data["z"]]).astype(np.float32)
-    fdc = np.column_stack([data["f_dc_0"], data["f_dc_1"], data["f_dc_2"]]).astype(np.float32)
-    rgb = np.clip(0.5 + SH_C0 * fdc, 0.0, 1.0)
-    lum = 0.299 * rgb[:, 0] + 0.587 * rgb[:, 1] + 0.114 * rgb[:, 2]
-    op = 1.0 / (1.0 + np.exp(-np.clip(data["opacity"].astype(np.float32), -20.0, 20.0)))
-
-    zmin, zmax = float(xyz[:, 2].min()), float(xyz[:, 2].max())
-    H = max(zmax - zmin, 1e-4)
-    xc_med = float(np.median(xyz[:, 0]))
-    t_eye = 0.5 * (float(lm_marks["eye_l"]["t"]) + float(lm_marks["eye_r"]["t"]))
-    t_chin = float(lm_marks["chin"]["t"])
-    z_eye = zmin + t_eye * H
-    z_chin = zmin + t_chin * H
-    S = max(z_eye - z_chin, 0.02)
-    eye_x = 0.5 * (float(lm_marks["eye_l"]["x"]) + float(lm_marks["eye_r"]["x"])) * H
-    face_cx = xc_med + eye_x
-    d_eye = max(abs(float(lm_marks["eye_r"]["x"]) - float(lm_marks["eye_l"]["x"])) * H, 0.015)
-
-    m_seed = (
-        (op > 0.30)
-        & (np.abs(xyz[:, 0] - face_cx) < d_eye * 0.75)
-        & (xyz[:, 2] >= z_chin + 0.25 * S)
-        & (xyz[:, 2] <= z_eye - 0.20 * S)
-        & (lum > 0.60)
-        & (rgb[:, 0] >= rgb[:, 2] + 0.03)
-    )
-    if int(m_seed.sum()) < 20:
-        return {"skipped": "insufficient 3D facial skin samples"}, []
-
-    skin_3d = np.median(rgb[m_seed], axis=0).astype(np.float32)
-    face_y = float(np.percentile(xyz[m_seed, 1], 15))
-    is_sk3 = (
-        (op > 0.25)
-        & (np.linalg.norm(rgb - skin_3d[None, :], axis=1) < 0.18)
-        & (xyz[:, 1] <= face_y + 0.55 * S)
-        & (np.abs(xyz[:, 0] - face_cx) < S * 0.95)
-    )
-
-    # 1. Frontal contour width vs 2D design + L/R symmetry + vertical aspect across lower/mid face bands (jaw -> cheek)
-    ks = np.array([0.18, 0.32, 0.48, 0.65], dtype=np.float64)
-    w2d, s_over_deye_2d = measure_2d_skin_width_profile(design_path, lm_full, ks)
-    m_chin_pts = is_sk3 & (np.abs(xyz[:, 0] - face_cx) < d_eye * 0.55) & (xyz[:, 2] <= z_eye - 0.30 * S) & (xyz[:, 2] >= z_chin - 0.35 * S)
-    z_chin_3d = float(np.percentile(xyz[m_chin_pts, 2], 1.5)) if int(m_chin_pts.sum()) >= 15 else z_chin
-    S_3d = max(z_eye - z_chin_3d, 0.015)
-    z_aspect_err_pct = ((S_3d / d_eye) - s_over_deye_2d) / max(s_over_deye_2d, 0.1) * 100.0
-    w3d, lr_asyms = [], []
-    for kv in ks:
-        zk = z_chin_3d + float(kv) * S_3d
-        m_row = is_sk3 & (np.abs(xyz[:, 2] - zk) <= 0.07 * S_3d)
-        if int(m_row.sum()) >= 10:
-            dx_r = xyz[m_row, 0] - face_cx
-            x_hi = float(np.percentile(dx_r, 96))
-            x_lo = float(np.percentile(dx_r, 4))
-            w3d.append((x_hi - x_lo) / S_3d)
-            if x_hi > 0.005 and (-x_lo) > 0.005:
-                lr_asyms.append(abs(x_hi - (-x_lo)) / max(0.5 * (x_hi - x_lo), 1e-4) * 100.0)
-        else:
-            w3d.append(np.nan)
-    w3d_arr = np.asarray(w3d, dtype=np.float64)
-    ok = np.isfinite(w2d) & np.isfinite(w3d_arr) & (w2d > 0.15)
-    band_errs = np.where(ok, (w3d_arr - w2d) / np.maximum(w2d, 1e-4) * 100.0, np.nan)
-    max_contour_err = float(np.nanmax(np.abs(band_errs))) if np.any(ok) else 0.0
-    max_lr_asym = float(max(lr_asyms)) if lr_asyms else 0.0
-
-    # 2. Side-profile nose/mouth/chin depth deviation vs deformation-adaptive humanoid E-line
-    deform = infer_deform_from_head_ratio(t_chin)
-    half_w = max(d_eye * 1.12, S * 0.68)
-    cs = 0.055 * S
-    x0, x1 = eye_x - half_w - 2 * cs, eye_x + half_w + 2 * cs
-    z_lo, z_hi = z_chin - 0.08 * S - 2 * cs, z_chin + 1.32 * S + 2 * cs
-    nx, nz = int(np.ceil((x1 - x0) / cs)), int(np.ceil((z_hi - z_lo) / cs))
-    gx = x0 + (np.arange(nx) + 0.5) * cs
-    gz = z_hi - (np.arange(nz) + 0.5) * cs
-    GX, _ = np.meshgrid(gx, gz)
-    tdep, inside = build_parametric_face_depth(gx, gz, eye_x, z_chin, S, half_w, deform=deform)
-    x_rel = xyz[:, 0].astype(np.float64) - xc_med
-    sel = (xyz[:, 2] >= z_lo) & (xyz[:, 2] <= z_hi) & (x_rel >= x0) & (x_rel <= x1) & (op >= 0.30)
-    front0 = despeckle(
-        front_surface(x_rel[sel], xyz[sel, 2].astype(np.float64), xyz[sel, 1].astype(np.float64), op[sel].astype(np.float64), x0, z_hi, cs, nx, nz, 0.5),
-        0.15 * S,
-    )
-    ring = inside & (np.abs(GX - eye_x) >= 0.6 * half_w) & np.isfinite(front0)
-    depth_mean_err_pct = 0.0
-    depth_p90_err_pct = 0.0
-    if int(ring.sum()) >= 5:
-        y0 = float(np.nanmedian((front0 - tdep)[ring]))
-        target = y0 + tdep
-        face_ok = inside & np.isfinite(front0) & (front0 - target < 0.4 * S)
-        if int(face_ok.sum()) >= 10:
-            err = np.abs(front0[face_ok] - target[face_ok]) / S * 100.0
-            depth_mean_err_pct = float(np.mean(err))
-            depth_p90_err_pct = float(np.percentile(err, 90))
-
-    face_failures = []
-    if max_contour_err > max_contour_err_pct:
-        face_failures.append(
-            f"Gate 1 frontal face contour width mismatch vs design: max={max_contour_err:.1f}% "
-            f"(limit <= {max_contour_err_pct:.1f}% — run correct_face_contour.py in Stage 3!)"
-        )
-    if max_lr_asym > 25.0:
-        face_failures.append(
-            f"Gate 1 face cheek/jaw L/R asymmetry: {max_lr_asym:.1f}% (limit <= 25.0%)"
-        )
-    if depth_mean_err_pct > max_depth_err_pct:
-        face_failures.append(
-            f"Gate 1 side-profile face/nose depth deviation: mean={depth_mean_err_pct:.1f}% of eye-chin span "
-            f"(limit <= {max_depth_err_pct:.1f}% — run correct_face_depth.py --profile-style auto in Stage 3!)"
-        )
-
-    stats = {
-        "deform_inferred": round(deform, 3),
-        "face_z_aspect_err_pct": round(z_aspect_err_pct, 1),
-        "contour_ks": [round(float(v), 2) for v in ks],
-        "contour_err_pct_per_band": [None if not np.isfinite(v) else round(float(v), 1) for v in band_errs],
-        "max_contour_width_err_pct": round(max_contour_err, 1),
-        "max_lr_asymmetry_pct": round(max_lr_asym, 1),
-        "profile_depth_mean_err_pct": round(depth_mean_err_pct, 1),
-        "profile_depth_p90_err_pct": round(depth_p90_err_pct, 1),
-    }
-    return stats, face_failures
 
 
 def run_gate1(args) -> int:
@@ -444,7 +325,7 @@ def run_gate1(args) -> int:
             is_bust=False,
         )
         if design_match.get("render_top_clipped"):
-            failures.append("Gate 2 render_front is top-clipped (hat/head cut off at y=0 — pull camera back for accurate 1:1 proportion check)")
+            failures.append("Gate 1 render_front is top-clipped (hat/head cut off at y=0 — pull camera back for accurate 1:1 proportion check)")
         max_stretch = float(args.max_stretch_pct)
         if abs(design_match["vertical_stretch_pct"]) > max_stretch:
             failures.append(
@@ -452,7 +333,7 @@ def run_gate1(args) -> int:
                 f"(exceeds +/-{max_stretch:.1f}% tolerance)"
             )
 
-    # Gate 1 Stage-3 face sculpt check (frontal cheek/jaw contour + side-profile nose/E-line depth)
+    # Gate 1 Stage-3 face geometry check (frontal cheek/jaw contour + 3D convexity/depth sanity)
     face_sculpt = None
     lm_path = Path(args.design_landmarks) if args.design_landmarks else (
         (Path(args.design).parent / "landmarks.json") if args.design else None
@@ -462,8 +343,10 @@ def run_gate1(args) -> int:
             data,
             Path(args.design),
             lm_path,
-            max_contour_err_pct=float(args.max_face_contour_err_pct),
-            max_depth_err_pct=float(args.max_face_depth_err_pct),
+            cfg=cfg,
+            render_front_path=Path(args.render_front) if (args.render_front and Path(args.render_front).exists()) else None,
+            max_contour_err_pct=float(qa_cfg.get("max_face_contour_err_pct", args.max_face_contour_err_pct)),
+            min_cheek_wrap_pct=float(qa_cfg.get("min_cheek_wrap_pct", args.min_cheek_wrap_pct)),
         )
         failures.extend(face_fails)
 
@@ -885,9 +768,10 @@ def main():
     # Shared / Gate 1 & 2 args
     ap.add_argument("--ply", default=None, help="PLY file to validate (Gate 1 normalized or Gate 2 master)")
     ap.add_argument("--design", default=None, help="Original 2D design reference image (front_raw.png)")
-    ap.add_argument("--design-landmarks", default=None, help="Optional 01_input/landmarks.json for Gate 1 face contour & profile depth check (auto-detected beside --design if omitted)")
-    ap.add_argument("--max-face-contour-err-pct", type=float, default=14.0, help="Gate 1 max allowed cheek/jaw width mismatch vs 2D design %% (default: 14.0)")
-    ap.add_argument("--max-face-depth-err-pct", type=float, default=12.0, help="Gate 1 max allowed side-profile nose/face depth deviation %% of eye-chin span (default: 12.0)")
+    ap.add_argument("--design-landmarks", default=None, help="Optional 01_input/landmarks.json for Gate 1 face contour & 3D convexity check (auto-detected beside --design if omitted)")
+    ap.add_argument("--max-face-contour-err-pct", type=float, default=16.0, help="Gate 1 max allowed cheek/jaw width mismatch vs 2D design %% (default: 16.0)")
+    ap.add_argument("--min-cheek-wrap-pct", type=float, default=3.0, help="Gate 1 min 3D cheek wrap convexity %% of eye-chin span (default: 3.0)")
+    ap.add_argument("--max-face-depth-err-pct", type=float, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--render-4view", default=None, help="Gate 1 4-view render image")
     ap.add_argument("--render-front", default=None, help="Front render (full-body for Gate 1, bust for Gate 2) for 1:1 design overlay & anti-stretch check")
     ap.add_argument("--max-stretch-pct", type=float, default=10.0, help="Max allowed vertical stretch/squash %% vs design (default: 10.0)")

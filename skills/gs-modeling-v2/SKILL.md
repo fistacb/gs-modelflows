@@ -36,7 +36,7 @@ description: >-
 | :--- | :--- | :--- | :--- | :--- |
 | **1. 入力の前処理＆比例自動算出** | 背景透過（エッジ除染）・ランドマーク計測・`proportions` & 肌色モデル自動算出 | `01_input/front_rgba.png`, `01_input/landmarks.json`, `character_config.json` | Gate 0 | [stage1_input.md](./references/stage1_input.md) |
 | **2. 生成＆v2 正規化** | Idol（既定）or TripoSplat で 2〜4 シード生成 → Idol 安全ピッチ・過大スプラット除去・孤立塊除去 | `02_gen/chosen.ply`, `02_gen/choice.md` | 数値（点数・NaN・高さ・健康指標） | [stage2_generate.md](./references/stage2_generate.md) |
-| **3. 全体の整理** | 姿勢 → 大きな面・輪郭（E ライン含む）→ 肌クリーン＆静止ディテール | `03_body/body.ply` | Gate 1 | [stage3_body.md](./references/stage3_body.md) |
+| **3. 全体の整理** | 計測診断（輪郭・3D 厚み）→ 姿勢（必要時のみ）→ ゴミ除去＆肌色クリーン（形不変） | `03_body/body.ply` | Gate 1 | [stage3_body.md](./references/stage3_body.md) |
 | **4. 顔の調整（必須）** | 適応 Lab 肌マスク＆ランドマーク基準対称フィット → 動く目・まぶた → 動く口 | `04_face/head_base.ply`, `04_face/eyes/`, `04_face/mouth/` | Gate 2 | [stage4_face.md](./references/stage4_face.md) |
 | **5. リグ付け（必須）** | ボーン・調和 DQS・19 動作診断・4d/4c/4e・最終動画・`v1/` 凍結 | `05_rig/v1/`, `05_rig/check.mp4` | Gate 3・Gate 4 | [stage5_rig.md](./references/stage5_rig.md) |
 
@@ -73,9 +73,10 @@ description: >-
    - `step0_generate_ply.py --config character_config.json --seeds 46,102`
    - `step1_normalize.py <raw.ply> 02_gen/seeds/seed_<n>.ply`（過大スプラット・孤立塊を同時クリーン）
    - `render_views.py` + `make_sheet.py` → `02_gen/chosen.ply`
-3. **Stage 3（Gate 1 — 計測先行・無条件ワープ禁止）**:
-   - まず `02_gen/chosen.ply` を `render_views.py` + `verify_gate.py --gate 1` + `--check-only` で確認
-   - 姿勢・輪郭・横顔が基準内なら変形（`correct_posture` / `correct_face_contour` / `correct_face_depth`）はスキップし、ゴミ除去＋`clean_face_skin.py` のみ実施 → `03_body/body.ply` → `verify_gate.py --gate 1`
+3. **Stage 3（Gate 1 — 3DGS ネイティブ整理・局所押し引き禁止）**:
+   - `render_views.py` + `face_metrics.py`（`character_config.json` の CIE Lab 肌モデル使用）+ `verify_gate.py --gate 1` で姿勢・輪郭・3D 厚み・ゴミを診断
+   - メッシュ的な局所押し引き（顔の輪郭・鼻の押し出し等）は行わず、造形が大きく破綻している場合は Stage 2 のシード選定へ戻す
+   - 姿勢傾きが閾値超のときだけ `correct_posture.py`（全体せん断 `det J = 1`）を実行し、浮遊片除去（`remove_detached.py`）＋色のみの肌クリーン（`clean_face_skin.py`）→ `03_body/body.ply` → `verify_gate.py --gate 1`
 4. **Stage 4（Gate 2）**:
    - `step2_fit_skeleton.py`（自動比例・適応 Lab 肌マスク・左右対称アンカー）→ `step3_carve_sockets.py`（`04_face/head_base.ply` 同期）→ `step4_generate_eyeballs.py` → `step4b_eyelid_shell_test.py` → `step5_merge_ply.py` → `procedural_mouth.py`
    - `render_face_design_compare.py` → `validate_rig_qa.py` → `verify_gate.py --gate 2`
