@@ -133,46 +133,40 @@ def clean_face_skin(
     n_jaw_cleaned = 0
     n_mottle_cleaned = 0
 
-    # 2. Clean dark 2D-lineart stains baked along jawline / chin / lower cheek edge
-    #    Targets dark/muddy splats below eye level that sit RIGHT ON the skin surface (close to clean skin),
-    #    while sparing genuine hair locks that hang further away from the cheek skin surface.
+    # 2. Gently clean muddy line-art stains on the cheek/jaw WITHOUT erasing the chin-to-neck shadow (k >= 0.06)
     in_lower_face = (
         in_face
         & (~in_eye_or_brow)
-        & (k >= -0.08)
-        & (k <= 0.72)
-        & (xyz[:, 1] <= face_y + 0.98 * S)
+        & (k >= 0.06)
+        & (k <= 0.70)
+        & (xyz[:, 1] <= face_y + 0.85 * S)
     )
-    cand_jaw = np.where(in_lower_face & ((lum < skin_lum * 0.80) | (col_dist_all > 0.14)))[0]
+    cand_jaw = np.where(in_lower_face & ((lum < skin_lum * 0.72) | (col_dist_all > 0.16)))[0]
     if len(cand_jaw) > 0:
         dists_j, idx_j = skin_tree.query(xyz[cand_jaw], k=min(8, len(skin_pts_rgb)))
         if dists_j.ndim == 1:
             dists_j = dists_j[:, None]
             idx_j = idx_j[:, None]
         d_nearest = dists_j[:, 0]
-        # Must sit right on/adjacent to the cheek/jaw skin shell (within 0.19*S)
-        on_skin_shell = d_nearest < (0.19 * S)
+        on_skin_shell = d_nearest < (0.16 * S)
         c_idx = cand_jaw[on_skin_shell]
         if len(c_idx) > 0:
             k_c = k[c_idx]
             u_c = np.abs(dx[c_idx]) / np.maximum(half_w * u_lim[c_idx], 1e-4)
-            shade = np.clip(1.0 - 0.08 * np.clip(u_c - 0.55, 0.0, 1.0) - 0.06 * np.clip(0.25 - k_c, 0.0, 1.0), 0.86, 1.0)
+            shade = np.clip(1.0 - 0.12 * np.clip(u_c - 0.50, 0.0, 1.0) - 0.10 * np.clip(0.28 - k_c, 0.0, 1.0), 0.78, 1.0)
             target_col = np.clip(skin_ref[None, :] * shade[:, None], 0.0, 1.0)
-            w_prox = 1.0 - np.clip(d_nearest[on_skin_shell] / (0.19 * S), 0.0, 1.0)
-            w_blend = np.clip(jaw_stain_strength * (0.72 + 0.28 * w_prox), 0.0, 0.97)
+            w_prox = 1.0 - np.clip(d_nearest[on_skin_shell] / (0.16 * S), 0.0, 1.0)
+            w_blend = np.clip(jaw_stain_strength * (0.50 + 0.35 * w_prox), 0.0, 0.70)
             rgb_new[c_idx] = rgb_new[c_idx] * (1.0 - w_blend[:, None]) + target_col * w_blend[:, None]
             n_jaw_cleaned = int(len(c_idx))
 
-    # 3. Homogenize mottled / speckled skin noise across the entire face (cheeks, nose, forehead, chin)
-    #    Uses soft local skin averaging + gentle pull toward clean skin_ref while preserving subtle 3D shading.
+    # 3. Luminance-preserving chromatic mottle cleanup:
+    #    Removes reddish/greyish speckles while preserving natural 3D nose, cheek & jaw shading!
     in_skin_polish = (
         in_face
         & (~in_eye_or_brow)
-        & (
-            (col_dist_all < 0.24)
-            | ((k < 0.80) & (lum > skin_lum * 0.55))
-        )
-        & (lum > skin_lum * 0.45)
+        & (col_dist_all < 0.22)
+        & (lum > skin_lum * 0.52)
     )
     pol_idx = np.where(in_skin_polish)[0]
     if len(pol_idx) > 0:
@@ -184,17 +178,16 @@ def clean_face_skin(
         w_idw /= w_idw.sum(axis=1, keepdims=True)
         local_skin = np.sum(w_idw[:, :, None] * skin_pts_rgb[idx_p], axis=1).astype(np.float32)
 
-        # Preserve a tiny fraction of natural luminance variation so the nose/cheeks keep gentle 3D form,
-        # while eliminating chromatic blotches (reddish/greyish/muddy speckles).
         cur_rgb = rgb_new[pol_idx]
         cur_lum = (0.299 * cur_rgb[:, 0] + 0.587 * cur_rgb[:, 1] + 0.114 * cur_rgb[:, 2])[:, None]
         loc_lum = np.maximum((0.299 * local_skin[:, 0] + 0.587 * local_skin[:, 1] + 0.114 * local_skin[:, 2])[:, None], 1e-4)
-        lum_ratio = np.clip(cur_lum / loc_lum, 0.92, 1.04)
-        clean_target = np.clip((0.55 * skin_ref[None, :] + 0.45 * local_skin) * (0.65 + 0.35 * lum_ratio), 0.0, 1.0)
+        # Keep 82% of natural luminance variation so 3D nose/cheek shading is NOT flattened into a mannequin!
+        lum_ratio = np.clip(cur_lum / loc_lum, 0.78, 1.12)
+        clean_target = np.clip((0.30 * skin_ref[None, :] + 0.70 * local_skin) * (0.18 + 0.82 * lum_ratio), 0.0, 1.0)
 
-        # Stronger cleanup where color deviates noticeably from clean skin
+        # Only blend noticeably where chromaticity deviates from local clean skin
         dev = np.linalg.norm(cur_rgb - clean_target, axis=1)
-        w_pol = np.clip(skin_smooth_strength * (0.55 + 0.45 * np.clip(dev / 0.08, 0.0, 1.0)), 0.0, 0.92)
+        w_pol = np.clip(skin_smooth_strength * np.clip(dev / 0.09, 0.0, 1.0), 0.0, 0.65)
         rgb_new[pol_idx] = cur_rgb * (1.0 - w_pol[:, None]) + clean_target * w_pol[:, None]
         n_mottle_cleaned = int(len(pol_idx))
 

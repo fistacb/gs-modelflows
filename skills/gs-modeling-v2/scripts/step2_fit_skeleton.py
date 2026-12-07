@@ -833,6 +833,7 @@ def main():
     lm_path = Path(args.landmarks) if args.landmarks else (work_dir / "01_input" / "landmarks.json")
 
     lm_data = None
+    preset_name = get_eye_preset(cfg)[0]
     skin_2d = cfg.get("derived_skin_2d")
     if lm_path.exists():
         try:
@@ -977,6 +978,16 @@ def main():
         r_eye = float(eye["eyeball_radius"])
         recess = r_eye * recess_frac
 
+        # Deep-set orbital socket seating for realistic/heavy-brow faces:
+        # Never pull a recessed eye forward onto the protruding brow ridge / cheekbone plane!
+        quad_coef_eff = list(fit["quad_coef"])
+        if preset_name == "realistic" and detected_y > fitted_y + 0.15 * r_eye:
+            deep_y = 0.30 * fitted_y + 0.70 * detected_y
+            dy_socket = deep_y - fitted_y
+            fitted_y = deep_y
+            quad_coef_eff[0] = float(quad_coef_eff[0]) + dy_socket
+            print(f"[DeepSocket] {name}: seated +{dy_socket * 1000.0:.1f}mm into recessed orbit (detected_y={detected_y:.4f})")
+
         surface[1] = fitted_y
         # Keep eyeball center X & Z strictly locked to surface_center[0, 2] so the front iris pole
         # sits dead-center on the eye opening (never shifted inward/upward by steep cheek normals!).
@@ -1006,7 +1017,7 @@ def main():
         eye["eyeball_center"] = [float(ctr[0]), float(ctr[1]), float(ctr[2])]
         eye["cheek_yaw_deg"] = fit["cheek_yaw_deg"]
         eye["cheek_pitch_deg"] = fit["cheek_pitch_deg"]
-        eye["face_quad_coef"] = fit["quad_coef"]
+        eye["face_quad_coef"] = quad_coef_eff
         eye["carve_center"] = [float(surface[0]), float(fitted_y + r_eye * 0.12), float(surface[2])]
 
         # Measure rim flush error (distance between eyeball front cap and fitted face surface at 4 rim points)
