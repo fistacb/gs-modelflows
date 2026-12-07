@@ -19,13 +19,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
+from PIL import Image, ImageDraw
+from scipy.ndimage import gaussian_filter1d
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ply_io import read_ply, write_ply  # noqa: E402
+from vork_render import render_batch_vork  # noqa: E402
 
 SH_C0 = 0.28209479177387814
 
@@ -108,6 +114,188 @@ def eval_parametric_face_relief(u: np.ndarray, k: np.ndarray, deform: float = 0.
     return y_rel, inside
 
 
+def _render_ortho_side(
+    ply_path: Path, face_cx: float, y_face: float, z_mid: float, view_h: float, size: int = 512, yaw_deg: float = -90.0
+) -> np.ndarray:
+    """Render a telephoto (3 deg FOV) side profile RGBA of the face via vork.
+
+    yaw_deg = -90.0 views the character facing RIGHT (matching standard side_raw.png facing right).
+    """
+    fov_deg = 3.0
+    dist = view_h / (2.0 * math.tan(math.radians(fov_deg * 0.5)))
+    target_yup = [float(face_cx), float(z_mid), float(-y_face)]
+    tmp_dir = Path(tempfile.mkdtemp(prefix="gs_side_vork_"))
+    try:
+        shots = [{
+            "name": "side_profile",
+            "plys": [str(ply_path)],
+            "target": target_yup,
+            "distance": float(dist),
+            "yaw": float(yaw_deg),
+            "pitch": 0.0,
+            "fov": fov_deg,
+        }]
+        out_paths = render_batch_vork(
+            tmp_dir, shots, width=size, height=size, background="transparent", profile="std/draft",
+        )
+        res0 = out_paths[0]
+        img_p = res0["color"] if isinstance(res0, dict) else res0
+        im = Image.open(img_p).convert("RGBA")
+        return np.asarray(im, dtype=np.float32) / 255.0
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _extract_side_profile_curve(rgba: np.ndarray, ey_px: float, cy_px: float, ks: np.ndarray, face_right: bool = True) -> np.ndarray:
+    """Extract the front-most face silhouette X pixel at each height band k (k=0 chin, k=1 eye)."""
+    H_im, W_im, _ = rgba.shape
+    alpha = rgba[:, :, 3]
+    rgb = rgba[:, :, 0:3]
+    # Foreground mask: either alpha > 0.45 (transparent PNG) or non-background color (opaque side_raw.png)
+    if float(np.mean(alpha < 0.1)) > 0.05:
+        fg = alpha > 0.45
+    else:
+        # Opaque background: sample strictly from the empty corner on the FACING side
+        # (opposite corner contains hair/ponytail!)
+        bg_patch = rgb[:12, -16:] if face_right else rgb[:12, :16]
+        bg = np.median(bg_patch.reshape(-1, 3), axis=0)
+        fg = np.linalg.norm(rgb - bg[None, None, :], axis=2) > 0.08
+
+    S_px = max(cy_px - ey_px, 10.0)
+    x_front = np.full(len(ks), np.nan, dtype=np.float64)
+    for i, kv in enumerate(ks):
+        yi = int(np.clip(round(cy_px - float(kv) * S_px), 0, H_im - 1))
+        xs = np.where(fg[yi])[0]
+        if len(xs) < 4:
+            continue
+        x_front[i] = float(xs[-1]) if face_right else float(xs[0])
+    return x_front
+
+
+def _register_side_ref(side_path: Path, lm_full: dict, view_h_world: float, S_lm: float, size: int = 512) -> tuple[np.ndarray, bool]:
+    """Crop & resample side_raw.png 1:1 onto the same 512x512 grid by body height & eye/chin t."""
+    im = Image.open(side_path).convert("RGBA")
+    arr = np.asarray(im, dtype=np.float32) / 255.0
+    H_img, W_img, _ = arr.shape
+    alpha = arr[:, :, 3]
+    rgb = arr[:, :, :3]
+    if float(np.mean(alpha < 0.1)) > 0.05:
+        fg = alpha > 0.45
+    else:
+        corners = np.concatenate([rgb[:10, :10].reshape(-1, 3), rgb[:10, -10:].reshape(-1, 3)], axis=0)
+        bg = np.median(corners, axis=0)
+        fg = np.linalg.norm(rgb - bg[None, None, :], axis=2) > 0.07
+
+    ys_fg = np.where(fg.any(axis=1))[0]
+    y_top, y_bot = float(ys_fg[0]), float(ys_fg[-1])
+    H_body_px = max(y_bot - y_top, 50.0)
+    marks = lm_full["marks"]
+    t_eye = 0.5 * (float(marks["eye_l"]["t"]) + float(marks["eye_r"]["t"]))
+    t_chin = float(marks["chin"]["t"])
+    ey_px = y_bot - t_eye * H_body_px
+    cy_px = y_bot - t_chin * H_body_px
+    S_px = max(cy_px - ey_px, 8.0)
+
+    # Detect whether character faces right (+x) or left (-x) using the head/face bounding box
+    # (character's nose/face is on the side OPPOSITE the back hair/ponytail, which extends further!).
+    y_face_lo = int(np.clip(round(ey_px - 0.1 * S_px), 0, H_img - 1))
+    y_face_hi = int(np.clip(round(cy_px + 0.1 * S_px), 0, H_img - 1))
+    xs_face_band = np.where(fg[y_face_lo:y_face_hi + 1].any(axis=0))[0]
+    y_chin_band = int(np.clip(round(cy_px), 0, H_img - 1))
+    xs_c = np.where(fg[y_chin_band])[0]
+    if len(xs_face_band) >= 4 and len(xs_c) >= 4:
+        # Compare front-most edge at nose height vs chin height (and check skin color on each edge!)
+        y_n = int(np.clip(round(ey_px + 0.42 * S_px), 0, H_img - 1))
+        xs_n = np.where(fg[y_n])[0]
+        # Skin is bright/warm (R > 0.65, R > B + 0.08); hair at back is dark
+        is_sk_row = (rgb[y_n, :, 0] > 0.65) & (rgb[y_n, :, 0] > rgb[y_n, :, 2] + 0.06) & fg[y_n]
+        xs_sk = np.where(is_sk_row)[0]
+        if len(xs_sk) >= 3 and len(xs_n) >= 4:
+            # Whichever edge (right vs left) is closer to the skin pixels is the facing side!
+            dist_right = abs(int(xs_n[-1]) - int(xs_sk[-1]))
+            dist_left = abs(int(xs_sk[0]) - int(xs_n[0]))
+            face_right = bool(dist_right <= dist_left)
+            x_center = float(xs_sk[-1] - 0.30 * S_px) if face_right else float(xs_sk[0] + 0.30 * S_px)
+        else:
+            face_right = True
+            x_center = float(xs_n[-1] - 0.30 * S_px) if len(xs_n) >= 4 else 0.5 * W_img
+    else:
+        face_right = True
+        x_center = 0.5 * W_img
+
+    z_mid_y_px = 0.5 * (ey_px + cy_px)
+    view_h_px = S_px * (view_h_world / max(S_lm, 1e-6))
+    half_px = 0.5 * view_h_px
+    scale = view_h_px / float(size)
+    reg = im.transform(
+        (size, size),
+        Image.Transform.AFFINE,
+        (scale, 0.0, x_center - half_px, 0.0, scale, z_mid_y_px - half_px),
+        resample=Image.Resampling.BICUBIC,
+    )
+    return np.asarray(reg, dtype=np.float32) / 255.0, face_right
+
+
+def _draw_side_qa(
+    img_ref: np.ndarray,
+    img_bef: np.ndarray,
+    img_aft: np.ndarray,
+    ey_px: float,
+    cy_px: float,
+    ks: np.ndarray,
+    x_ref: np.ndarray,
+    x_bef: np.ndarray,
+    x_aft: np.ndarray,
+    x_shift_ref_to_3d: float,
+    out_path: Path,
+):
+    """Save 4-panel +90 deg side profile 1:1 QA sheet."""
+    def to_rgb_pil(arr: np.ndarray) -> Image.Image:
+        bg = np.array([0.11, 0.11, 0.13], dtype=np.float32)
+        comp = arr[:, :, :3] * arr[:, :, 3:4] + bg[None, None, :] * (1.0 - arr[:, :, 3:4])
+        return Image.fromarray(np.clip(comp * 255.0, 0, 255).astype(np.uint8), mode="RGB")
+
+    p_ref = to_rgb_pil(img_ref)
+    p_bef = to_rgb_pil(img_bef)
+    p_aft = to_rgb_pil(img_aft)
+    # Shift ref horizontally by x_shift_ref_to_3d for 1:1 overlay
+    p_ref_aligned = p_ref.transform(
+        p_ref.size, Image.Transform.AFFINE, (1.0, 0.0, -x_shift_ref_to_3d, 0.0, 1.0, 0.0),
+        resample=Image.Resampling.BICUBIC,
+    )
+    ov_arr = 0.5 * np.asarray(p_ref_aligned, dtype=np.float32) + 0.5 * np.asarray(p_aft, dtype=np.float32)
+    p_ov = Image.fromarray(np.clip(ov_arr, 0, 255).astype(np.uint8), mode="RGB")
+
+    S_px = max(cy_px - ey_px, 10.0)
+    def plot_prof(im: Image.Image, xs: np.ndarray, color: tuple[int, int, int], dx: float = 0.0):
+        dr = ImageDraw.Draw(im)
+        pts = [(float(xs[i]) + dx, cy_px - float(ks[i]) * S_px) for i in range(len(ks)) if np.isfinite(xs[i])]
+        if len(pts) >= 2:
+            dr.line(pts, fill=color, width=2)
+
+    plot_prof(p_ref, x_ref, (60, 240, 120))
+    plot_prof(p_bef, x_ref, (60, 240, 120), dx=x_shift_ref_to_3d)
+    plot_prof(p_bef, x_bef, (255, 80, 80))
+    plot_prof(p_aft, x_ref, (60, 240, 120), dx=x_shift_ref_to_3d)
+    plot_prof(p_aft, x_aft, (80, 220, 255))
+
+    tw, th, pad, hdr = 360, 360, 10, 28
+    panels = [
+        ("1. SIDE REF (Green=Target)", p_ref),
+        ("2. BEFORE +90 (Red=3D, Green=Ref)", p_bef),
+        ("3. AFTER +90 (Cyan=3D, Green=Ref)", p_aft),
+        ("4. 50/50 OVERLAY (Ref vs After)", p_ov),
+    ]
+    canvas = Image.new("RGB", (pad + len(panels) * (tw + pad), pad + hdr + th + pad), (24, 24, 28))
+    draw = ImageDraw.Draw(canvas)
+    for i, (title, im) in enumerate(panels):
+        x0 = pad + i * (tw + pad)
+        draw.text((x0 + 4, pad + 6), title, fill=(235, 235, 240))
+        canvas.paste(im.resize((tw, th), Image.Resampling.LANCZOS), (x0, pad + hdr))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(out_path)
+
+
 def _cheek_basis(u: np.ndarray, k: np.ndarray) -> np.ndarray:
     """Smooth low-order polynomial basis for the cheek dome (no high-frequency ripples)."""
     return np.column_stack([
@@ -127,6 +315,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--ply", required=True)
     ap.add_argument("--design-landmarks", required=True, help="eye_l, eye_r, chin marks")
+    ap.add_argument("--side-ref", default=None, help="Optional side_raw.png for exact same-space +90 deg nose/E-line alignment")
+    ap.add_argument("--out-qa", default=None, help="Optional 4-panel +90 deg side profile QA overlay PNG")
     ap.add_argument("--prior", default=None, help="(Accepted for CLI compatibility; analytic mode is default)")
     ap.add_argument("--profile-style", choices=["auto", "anime", "doll", "realistic"], default="auto")
     ap.add_argument("--deform", type=float, default=None, help="Override stylization in [0.0..1.0]")
@@ -233,6 +423,94 @@ def main() -> int:
         Path(a.out_json).parent.mkdir(parents=True, exist_ok=True)
         Path(a.out_json).write_text(json.dumps(rep, indent=2), encoding="utf-8")
         print(json.dumps(rep))
+        return 0
+
+    # --- Exact Same-Space +90 deg Side-Reference Nose & E-Line Alignment (--side-ref) ---
+    if a.side_ref and Path(a.side_ref).exists():
+        size = 512
+        z_mid = 0.5 * (z_eye + z_chin)
+        view_h = 3.2 * S
+        u_per_px = view_h / float(size)
+        ey_px = 0.5 * size - (z_eye - z_mid) / u_per_px
+        cy_px = 0.5 * size - (z_chin - z_mid) / u_per_px
+
+        img_ref, face_right = _register_side_ref(Path(a.side_ref), lm_full, view_h, S, size=size)
+        # In vork (Y-up, character faces +Z_yup), yaw=+90 deg places camera at +X looking toward origin -> character faces LEFT!
+        # So yaw=-90 deg makes character face RIGHT, and yaw=+90 deg makes character face LEFT.
+        yaw_vork = -90.0 if face_right else 90.0
+        img_bef = _render_ortho_side(Path(a.ply), float(eye_x + xc), float(y_seed_p20), z_mid, view_h, size=size, yaw_deg=yaw_vork)
+
+        ks_s = np.linspace(0.05, 0.92, 36)
+        x_ref = _extract_side_profile_curve(img_ref, ey_px, cy_px, ks_s, face_right=face_right)
+        x_bef = _extract_side_profile_curve(img_bef, ey_px, cy_px, ks_s, face_right=face_right)
+
+        # Align horizontal offset using chin+lip+brow anchor bands (k <= 0.35 or k >= 0.85)
+        ok_both = np.isfinite(x_ref) & np.isfinite(x_bef)
+        anc = ok_both & ((ks_s <= 0.35) | (ks_s >= 0.85))
+        if int(anc.sum()) < 4:
+            anc = ok_both
+        x_shift = float(np.median(x_bef[anc] - x_ref[anc])) if int(anc.sum()) >= 2 else 0.0
+        x_ref_aligned = x_ref + x_shift
+
+        # Delta in pixels (+dx_px = push forward toward camera -Y when face_right=True)
+        dx_px_raw = np.where(ok_both, (x_ref_aligned - x_bef) * (1.0 if face_right else -1.0), 0.0)
+        dx_px_smooth = gaussian_filter1d(dx_px_raw, sigma=1.4, mode="nearest")
+        # Convert pixel delta to world -Y shift (positive dx_px -> negative dy in Z-up where front is -Y)
+        dy_k_curve = -(dx_px_smooth * u_per_px) * a.strength
+        dy_k_curve = np.clip(dy_k_curve, -0.25 * S, 0.25 * S)
+
+        out = d.copy()
+        if not a.check_only:
+            # Apply smooth midline Y-profile correction to nose/lips/chin (tapered smoothly in X & depth)
+            dy_pts = np.interp(k_b, ks_s, dy_k_curve, left=0.0, right=0.0)
+            # Nose band (k in [0.42, 0.92]) uses slender nose width (0.19*half_w); lips/chin use 0.28*half_w
+            u_sig = np.where(k_b >= 0.40, 0.20, 0.30)
+            w_u_s = np.exp(-0.5 * (u_b / u_sig) ** 2)
+            w_k_s = smoothstep(0.02, 0.10, k_b) * (1.0 - smoothstep(0.86, 0.96, k_b))
+            # Fold-free depth fade behind front face (full weight on protruding nose tip itself!)
+            beh_s = y_all[idx] - y_seed_p20
+            w_d_s = 1.0 - smoothstep(0.08 * S, 0.48 * S, beh_s)
+            dy_apply = dy_pts * w_u_s * w_k_s * w_d_s * np.where(is_skin, 1.0, 0.0)
+            out["y"][idx] = (y_all[idx] + dy_apply).astype(d["y"].dtype)
+
+            # Neutralize dark/reddish nose-tip discoloration back to clean local cheek skin color
+            m_nose_col = is_skin & (np.abs(u_b) <= 0.16) & (k_b >= 0.40) & (k_b <= 0.85) & (y_all[idx] <= y_seed_p20 + 0.15 * S)
+            if int(m_nose_col.sum()) >= 5:
+                # Blend discolored nose-tip splats (darker/redder than cheek skin_ref) smoothly toward skin_ref
+                sk_lum = float(0.299 * skin_ref[0] + 0.587 * skin_ref[1] + 0.114 * skin_ref[2])
+                red_excess = (rgb_b[:, 0] - rgb_b[:, 1]) - float(skin_ref[0] - skin_ref[1])
+                dark_excess = sk_lum - lum_b
+                is_discol = m_nose_col & ((red_excess > 0.025) | (dark_excess > 0.04))
+                if int(is_discol.sum()) > 0:
+                    w_col = 0.80 * np.exp(-0.5 * (u_b[is_discol] / 0.14) ** 2)
+                    rgb_fixed = rgb_b[is_discol] * (1.0 - w_col[:, None]) + skin_ref[None, :] * w_col[:, None]
+                    fdc_fixed = (np.clip(rgb_fixed, 0.0, 1.0) - 0.5) / SH_C0
+                    idx_dc = idx[is_discol]
+                    out["f_dc_0"][idx_dc] = fdc_fixed[:, 0].astype(d["f_dc_0"].dtype)
+                    out["f_dc_1"][idx_dc] = fdc_fixed[:, 1].astype(d["f_dc_1"].dtype)
+                    out["f_dc_2"][idx_dc] = fdc_fixed[:, 2].astype(d["f_dc_2"].dtype)
+            write_ply(a.out_ply, out)
+
+        img_aft = _render_ortho_side(Path(a.out_ply) if not a.check_only else Path(a.ply), float(eye_x + xc), float(y_seed_p20), z_mid, view_h, size=size, yaw_deg=yaw_vork)
+        x_aft = _extract_side_profile_curve(img_aft, ey_px, cy_px, ks_s, face_right=face_right)
+        ok_aft = np.isfinite(x_ref_aligned) & np.isfinite(x_aft)
+        nose_b = (ks_s >= 0.42) & (ks_s <= 0.85)
+        err_bef_px = float(np.mean(np.abs(x_ref_aligned[ok_both & nose_b] - x_bef[ok_both & nose_b]))) if np.any(ok_both & nose_b) else 0.0
+        err_aft_px = float(np.mean(np.abs(x_ref_aligned[ok_aft & nose_b] - x_aft[ok_aft & nose_b]))) if np.any(ok_aft & nose_b) else err_bef_px
+        if a.out_qa:
+            _draw_side_qa(img_ref, img_bef, img_aft, ey_px, cy_px, ks_s, x_ref, x_bef, x_aft, x_shift, Path(a.out_qa))
+        rep = {
+            "mode": "same_space_side_ref",
+            "changed": not a.check_only,
+            "side_ref": str(a.side_ref),
+            "nose_err_before_px": round(err_bef_px, 2),
+            "nose_err_after_px": round(err_aft_px, 2),
+            "nose_err_before_mm": round(err_bef_px * u_per_px * 1000.0, 2),
+            "nose_err_after_mm": round(err_aft_px * u_per_px * 1000.0, 2),
+        }
+        Path(a.out_json).parent.mkdir(parents=True, exist_ok=True)
+        Path(a.out_json).write_text(json.dumps(rep, indent=2, ensure_ascii=False), encoding="utf-8")
+        print(json.dumps(rep, indent=2))
         return 0
 
     # Phase 2: Fit smooth analytic cheek dome y_cheek_base(u, k) EXCLUDING the narrow nose strip
