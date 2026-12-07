@@ -1019,8 +1019,10 @@ def main():
         if m_cheek_ring.sum() >= 10:
             cheek_ring_y = float(np.percentile(xyz[m_cheek_ring, 1], 25.0))
             eye_front_y = float(ctr[1] - r_eye)
-            if eye_front_y < cheek_ring_y + min_cheek_recess_m:
-                push_y = min((cheek_ring_y + min_cheek_recess_m) - eye_front_y, 0.0028)
+            max_push = 0.0028 if preset_name in ("realistic", "beast") else 0.0006
+            eff_recess = min_cheek_recess_m if preset_name in ("realistic", "beast") else 0.0
+            if eye_front_y < cheek_ring_y + eff_recess:
+                push_y = min((cheek_ring_y + eff_recess) - eye_front_y, max_push)
                 ctr[1] += push_y
                 surface[1] += push_y
                 print(f"[EyeSeating] {name}: clamped +{push_y * 1000.0:.1f}mm into socket (cheek_ring_y={cheek_ring_y:.4f})")
