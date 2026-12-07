@@ -151,12 +151,12 @@ def derive_proportions(lm: dict, preset_name: str) -> dict:
         shell_rz = round(excl_rz * 1.25, 5)
         lash_top_ratio, lash_bot_ratio = 0.72, -0.64
     else:  # anime_sharp (and other sharp/slender styles)
-        excl_rx = round(d_eye * 0.283, 5)
-        excl_rz = round(d_eye * 0.117, 5)
-        r_eye = round(d_eye * 0.210, 5)
-        shell_rx = round(excl_rx * 1.11, 5)
-        shell_rz = round(excl_rz * 1.26, 5)
-        lash_top_ratio, lash_bot_ratio = 0.68, -0.63
+        excl_rx = round(d_eye * 0.285, 5)
+        excl_rz = round(d_eye * 0.150, 5)
+        r_eye = round(d_eye * 0.228, 5)
+        shell_rx = round(excl_rx * 1.12, 5)
+        shell_rz = round(excl_rz * 1.24, 5)
+        lash_top_ratio, lash_bot_ratio = 0.72, -0.66
 
     excl_ry = round(max(r_eye * 2.05, 0.012), 5)
     lash_top = round(excl_rz * lash_top_ratio, 5)

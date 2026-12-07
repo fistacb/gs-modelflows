@@ -311,6 +311,16 @@ def calibrate_3d_face_and_eye_band(
     z_eye_3d_est = float(np.sum(w_arr * z_arr) / max(float(np.sum(w_arr)), 1e-6))
     z_eye_2d_mid = 0.5 * (ez0 + ez1)
     shift = z_eye_3d_est - z_eye_2d_mid
+
+    # Guard: if the current [ez0, ez1] band already contains a strong bilateral dark socket
+    # (e.g. deep-set eyes on bearded/realistic faces where bright lower cheeks trigger a false
+    # downward shift), keep the current eye_z_range rather than dragging it down onto the cheeks.
+    in_range_socks = [sock_bi[i] for i, zc in enumerate(zs) if ez0 <= zc <= ez1]
+    max_in_range = max(in_range_socks) if in_range_socks else 0
+    max_cand = int(np.max(w_arr)) if len(w_arr) else 0
+    if max_in_range >= 10 and max_in_range >= 0.55 * max_cand:
+        return out
+
     if abs(shift) > 0.30 * d_ref:
         out["eye_z_range"] = [round(z_eye_3d_est - ez_half, 4), round(z_eye_3d_est + ez_half, 4)]
         out["face_z_range"] = [round(max(0.0, fz0 + shift), 4), round(min(0.99, max(fz1 + shift, z_eye_3d_est + 0.65 * d_ref)), 4)]
@@ -891,8 +901,9 @@ def main():
                 cap_mul = 1.54 if active_preset == "doll" else 1.22
                 d_eye_cap = w_skin_half * cap_mul
                 d_eye_expect = min(d_eye_2d, d_eye_cap) if d_eye_2d > 0.015 else d_eye_3d_raw
-                # If 3D sockets were detected cleanly & narrower than 2D (e.g. realistic/hooded 3D head), trust the 3D socket span!
-                if d_eye_3d_raw < d_eye_expect and n_ir_min >= 10 and abs(rL_raw - rR_raw) <= 0.0085 and d_eye_3d_raw >= 0.024:
+                # If 3D sockets were detected cleanly & slightly narrower than 2D (within 18%), trust 3D span;
+                # reject >18% collapse caused by dark inner brow-furrow shadows pulling L/R toward the nose.
+                if d_eye_3d_raw < d_eye_expect and n_ir_min >= 10 and abs(rL_raw - rR_raw) <= 0.0085 and d_eye_3d_raw >= max(0.024, 0.82 * d_eye_expect):
                     target_half = 0.5 * (0.78 * d_eye_3d_raw + 0.22 * d_eye_expect)
                     fcx_sym = float(np.clip(0.5 * (eye_L["surface_center"][0] + eye_R["surface_center"][0]), -0.012, 0.012))
                     face_cx_est = 0.5 * (face_cx_est + fcx_sym)
@@ -1052,9 +1063,9 @@ def main():
     # NEVER pulling an eyeball forward (-Y) in front of its own local cheek skin!
     if eye_L["depth_fit"].get("skin_surface_y") is not None and eye_R["depth_fit"].get("skin_surface_y") is not None:
         yL, yR = float(eye_L["surface_center"][1]), float(eye_R["surface_center"][1])
-        if abs(yL - yR) > 0.0012:
+        if abs(yL - yR) > 0.0025:
             y_deep = max(yL, yR)
-            y_target = min(y_deep, 0.5 * (yL + yR) + 0.0018)
+            y_target = min(y_deep, 0.5 * (yL + yR) + 0.0014)
             for eye in (eye_L, eye_R):
                 dy_shift = max(0.0, y_target - float(eye["surface_center"][1]))
                 if dy_shift > 0.0:

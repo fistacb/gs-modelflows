@@ -166,7 +166,11 @@ def build_eyeball_ply(
     is_front = normals[:, 1] < 0.0
 
     whiten = float(st.get("sclera_whiteness", 0.0))
-    sclera_base = sclera_rgb.astype(np.float32)
+    sclera_override = st.get("sclera_rgb_override")
+    if isinstance(sclera_override, (list, tuple)) and len(sclera_override) == 3:
+        sclera_base = np.array(sclera_override, dtype=np.float32)
+    else:
+        sclera_base = sclera_rgb.astype(np.float32)
     if whiten > 0.01:
         clean_white = np.array([0.97, 0.96, 0.95], dtype=np.float32)
         sclera_base = sclera_base * (1.0 - whiten) + clean_white * whiten
@@ -239,8 +243,8 @@ def build_eyeball_ply(
 
     # Keep clean sclera coverage for +/-18 deg gaze while trimming top/bottom poles on narrow slit eyes
     # (`open_eyelid_mask=True`) so sclera never pokes above/below the eyelid curtain or outer cheek socket!
-    max_ax = 62.0 if style_mode == "realistic" else 72.0
-    max_az = 42.0 if style_mode == "realistic" else (46.0 if bool(st.get("open_eyelid_mask", False)) else 64.0)
+    max_ax = 54.0 if style_mode == "beast" else (62.0 if style_mode == "realistic" else 72.0)
+    max_az = 32.0 if style_mode == "beast" else (42.0 if style_mode == "realistic" else (46.0 if bool(st.get("open_eyelid_mask", False)) else 64.0))
     keep = (normals[:, 1] < -0.15) & (np.abs(ax) < max_ax) & (np.abs(az) < max_az)
     xyz, rgb, scale, rot = xyz[keep], rgb[keep], scale[keep], rot[keep]
     n_kept = len(xyz)

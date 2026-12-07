@@ -153,6 +153,55 @@ EYE_STYLE_PRESETS: dict[str, dict[str, Any]] = {
         "crease_offset_rz": 0.34,
         "crease_alpha": 0.0,
     },
+    # ------------------------------------------------------------------
+    # 5. beast: Sclera-free beastkin / creature eyes (dark shadowed sclera,
+    #    warm amber/gold iris, no pale open-eyelid ring over sculpted brow).
+    # ------------------------------------------------------------------
+    "beast": {
+        "description": "Sclera-free beastkin / creature eyes with dark shadowed sclera, warm amber iris, and preserved 3D brow.",
+        "default_iris_deg": (28.0, 28.0),
+        "iris_z_offset_deg": 0.0,
+        "iris_deg_clamp_x": (22.0, 32.0),
+        "iris_deg_clamp_z": (22.0, 32.0),
+        "iris_edge_sharpness": 0.40,
+        "sclera_whiteness": 0.0,
+        "sclera_rgb_override": [0.09, 0.07, 0.06],
+        "pupil_shape": "ellipse",
+        "pupil_scale": (0.34, 0.46),
+        "pupil_strength": 0.96,
+        "iris_rim_strength": 0.72,
+        "glow_strength": 0.24,
+        "upper_shade_strength": 0.55,
+        "iris_upper_shadow": 0.42,
+        "sclera_edge_shade": 0.45,
+        "highlights": [
+            (-0.22, 0.22, 1.4, 3.0, 0.42, [0.96, 0.92, 0.82]),
+        ],
+        # Preserve sculpted 3D brow/socket when open (no pale eyelid curtain);
+        # closed / wink states still generate full blink shells.
+        "opening_aspect_z": 0.62,
+        "open_eyelid_mask": False,
+        "upper_lash_z_ratio": 0.65,
+        "lower_rim_z_ratio": -0.75,
+        "eye_slant": 0.04,
+        "upper_arch_inner": 0.45,
+        "upper_arch_outer": 0.40,
+        "upper_flatness": 0.25,
+        "lower_arch_inner": 0.28,
+        "lower_arch_outer": 0.32,
+        "lash_wing": 0.0,
+        "lash_span_u": 0.80,
+        "lash_thick_mul": 0.45,
+        "lash_sharpness": 0.45,
+        "lash_darkness_cap": 0.18,
+        "draw_lower_lash": False,
+        "lower_lash_thick_mul": 0.20,
+        "lower_lash_alpha": 0.25,
+        "lower_lash_u_range": (-0.40, 0.75),
+        "draw_upper_crease": False,
+        "crease_offset_rz": 0.34,
+        "crease_alpha": 0.0,
+    },
 }
 
 

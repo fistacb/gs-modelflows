@@ -161,7 +161,11 @@ def detect_mouth_landmarks(
         & (xyz[:, 1] < sy + 0.65 * r_eye)
     )
     m_skin = m_perioral & (lum >= skin_lum * 0.86)
-    if int(m_skin.sum()) >= 20:
+    bearded_perioral = False
+    if int(m_perioral.sum()) >= 20:
+        dark_perioral_frac = float(np.mean(lum[m_perioral] < skin_lum * 0.80))
+        bearded_perioral = dark_perioral_frac > 0.35
+    if (not bearded_perioral) and int(m_skin.sum()) >= 20:
         skin_rgb = np.median(rgb[m_skin], axis=0).astype(np.float32)
         skin_lum = float(0.299 * skin_rgb[0] + 0.587 * skin_rgb[1] + 0.114 * skin_rgb[2])
     elif int(m_perioral.sum()) >= 20:
@@ -213,12 +217,16 @@ def detect_mouth_landmarks(
         "r_eye": float(r_eye),
         "skin_rgb": skin_rgb.tolist(),
         "lip_rgb": lip_rgb.tolist(),
+        "bearded_perioral": bool(bearded_perioral),
     }
 
 
 def carve_mouth_pocket(head_ply: np.ndarray, meta: dict) -> np.ndarray:
     """Cleanly neutralize original blurry mouth line and carve a tight pocket behind the aperture."""
     out = head_ply.copy()
+    if bool(meta.get("bearded_perioral", False)):
+        # Preserve sculpted mustache/beard texture around the mouth instead of stamping a flat skin oval
+        return out
     mx, y0, mz = meta["center"]
     rx = float(meta["rx"])
     rz_max = float(meta["rz_max"])
@@ -284,6 +292,9 @@ def build_procedural_mouth(
 ) -> np.ndarray:
     """Build delicate, natural anime-style procedural 3DGS mouth splats in Blender coordinates."""
     open_amt = float(np.clip(open_amt, 0.0, 1.0))
+    if bool(meta.get("bearded_perioral", False)) and open_amt <= 0.05:
+        # Keep sculpted bearded closed mouth intact without stamping a flat skin veil over mustache/beard
+        return np.zeros(0, dtype=dtype)
     width_scale = float(np.clip(width_scale, 0.40, 1.25))
     smile = float(np.clip(smile, -0.5, 1.0))
     roundness = float(np.clip(roundness, 0.0, 1.0))
