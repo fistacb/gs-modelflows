@@ -42,17 +42,40 @@ def smoothstep(e0, e1, x: np.ndarray) -> np.ndarray:
     return t * t * (3.0 - 2.0 * t)
 
 
-def _render_ortho_face(ply_path: Path, face_cx: float, y_face: float, z_mid: float, view_h: float, size: int = 512) -> np.ndarray:
-    """Render a telephoto (3 deg FOV, <0.1% perspective) 0-deg front RGBA image of the face via vork."""
+def _render_ortho_face(
+    ply_path: Path,
+    face_cx: float,
+    y_face: float,
+    z_mid: float,
+    view_h: float,
+    size: int = 512,
+    mask_neck_data: tuple[np.ndarray, float, float] | None = None,
+) -> np.ndarray:
+    """Render a telephoto (3 deg FOV, <0.1% perspective) 0-deg front RGBA image of the face via vork.
+
+    When `mask_neck_data = (ply_data, z_eye, S_lm)` is provided, recessed neck/collar splats
+    behind the front jaw plane are temporarily hidden in the measurement render so the 2D jawline
+    contour NEVER leaks down onto the neck!
+    """
     fov_deg = 3.0
     dist = view_h / (2.0 * math.tan(math.radians(fov_deg * 0.5)))
-    # Z-up (x, y, z) -> vork Y-up (x, z, -y)
     target_yup = [float(face_cx), float(z_mid), float(-y_face)]
     tmp_dir = Path(tempfile.mkdtemp(prefix="gs_contour_vork_"))
     try:
+        render_ply = ply_path
+        if mask_neck_data is not None:
+            d_orig, z_eye_m, S_m = mask_neck_data
+            d_tmp = d_orig.copy()
+            # Hide recessed neck/collar splats behind the front jaw plane (below mid-cheek)
+            is_recessed_neck = (d_tmp["z"] < z_eye_m - 0.55 * S_m) & (d_tmp["y"] > y_face + 0.28 * S_m)
+            # Also hide deep torso/collar well below chin
+            is_below_neck = d_tmp["z"] < z_eye_m - 1.25 * S_m
+            d_tmp["opacity"][is_recessed_neck | is_below_neck] = -15.0
+            render_ply = tmp_dir / "front_jaw_only.ply"
+            write_ply(render_ply, d_tmp)
         shots = [{
             "name": "front_000",
-            "plys": [str(ply_path)],
+            "plys": [str(render_ply)],
             "target": target_yup,
             "distance": float(dist),
             "yaw": 0.0,
@@ -352,12 +375,16 @@ def main() -> int:
     cx_px = 0.5 * size
 
     img_3d_bef = _render_ortho_face(Path(args.ply), face_cx, face_y, z_mid, view_h, size=size)
+    img_3d_bef_jaw = _render_ortho_face(
+        Path(args.ply), face_cx, face_y, z_mid, view_h, size=size, mask_neck_data=(d, z_eye, S_lm),
+    )
     img_2d = _register_2d_design(Path(args.design), lm_full, view_h, S_lm, size=size)
 
     # 2. Extract dense 24-band L/R contours on BOTH images in the exact same 2D pixel space
+    #    (3D uses neck-masked render so jawline NEVER leaks down onto the neck!)
     ks = np.linspace(0.08, 0.78, 24)
     xl_2d, xr_2d, cy_2d, _ = _extract_face_contour_2d(img_2d, ey_px, cy_px_lm, cx_px, ks, is_render=False)
-    xl_3d, xr_3d, cy_3d, _ = _extract_face_contour_2d(img_3d_bef, ey_px, cy_px_lm, cx_px, ks, is_render=True)
+    xl_3d, xr_3d, cy_3d, _ = _extract_face_contour_2d(img_3d_bef_jaw, ey_px, cy_px_lm, cx_px, ks, is_render=True)
 
     # Measure vertical chin error in same 2D pixel space
     S_2d_px = max(cy_2d - ey_px, 10.0)
@@ -407,13 +434,21 @@ def main() -> int:
         delta_chin = S_3d * (1.0 - scale_z)
         z_changed = True
 
-    # Interpolate missing bands, then smooth heavily (sigma=2.5 bands) so jawline is always a smooth curve!
-    sc_l_interp = np.interp(ks, ks[ok_l], raw_l[ok_l])
-    sc_r_interp = np.interp(ks, ks[ok_r], raw_r[ok_r])
-    sc_l_smooth = gaussian_filter1d(sc_l_interp, sigma=2.5, mode="nearest")
-    sc_r_smooth = gaussian_filter1d(sc_r_interp, sigma=2.5, mode="nearest")
-    scales_l = np.clip(1.0 + args.strength * (sc_l_smooth - 1.0), args.min_scale, args.max_scale)
-    scales_r = np.clip(1.0 + args.strength * (sc_r_smooth - 1.0), args.min_scale, args.max_scale)
+    # Fit a smooth linear taper (a + b*k) to L/R ratios instead of a wavy per-row curve:
+    # mathematically guarantees a smooth, dent-free V-jaw / oval cheek contour!
+    def _smooth_linear_scale(ok_mask: np.ndarray, raw_vals: np.ndarray) -> np.ndarray:
+        kv = ks[ok_mask]
+        rv = np.clip(raw_vals[ok_mask], 0.78, 1.22)
+        if len(kv) >= 3:
+            A = np.column_stack([np.ones_like(kv), kv])
+            c, *_ = np.linalg.lstsq(A, rv, rcond=None)
+            fit = c[0] + c[1] * ks
+        else:
+            fit = np.full_like(ks, float(np.median(rv)))
+        return np.clip(1.0 + args.strength * (fit - 1.0), args.min_scale, args.max_scale)
+
+    scales_l = _smooth_linear_scale(ok_l, raw_l)
+    scales_r = _smooth_linear_scale(ok_r, raw_r)
 
     z_chin_eff = z_eye - S_3d * scale_z
     S_eff = max(z_eye - z_chin_eff, 0.015 * H)
@@ -449,7 +484,10 @@ def main() -> int:
 
     # 4. Re-render 0-deg AFTER warp to verify real 2D contour improvement!
     img_3d_aft = _render_ortho_face(Path(args.out_ply), face_cx, face_y, z_mid, view_h, size=size)
-    xl_aft, xr_aft, cy_aft, _ = _extract_face_contour_2d(img_3d_aft, ey_px, cy_px_lm, cx_px, ks, is_render=True)
+    img_3d_aft_jaw = _render_ortho_face(
+        Path(args.out_ply), face_cx, face_y, z_mid, view_h, size=size, mask_neck_data=(out, z_eye, S_lm),
+    )
+    xl_aft, xr_aft, cy_aft, _ = _extract_face_contour_2d(img_3d_aft_jaw, ey_px, cy_px_lm, cx_px, ks, is_render=True)
     ok_la = np.isfinite(xl_2d) & np.isfinite(xl_aft) & (xl_aft > 4.0)
     ok_ra = np.isfinite(xr_2d) & np.isfinite(xr_aft) & (xr_aft > 4.0)
     err_after_pct = round(

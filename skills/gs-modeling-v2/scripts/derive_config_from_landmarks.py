@@ -142,7 +142,7 @@ def derive_proportions(lm: dict, preset_name: str) -> dict:
         r_eye = round(d_eye * 0.335, 5)
         shell_rx = round(excl_rx * 1.24, 5)
         shell_rz = round(excl_rz * 1.12, 5)
-        lash_top_ratio, lash_bot_ratio = 0.90, -0.35
+        lash_top_ratio, lash_bot_ratio = 0.68, -0.35
     elif preset_name == "realistic":
         excl_rx = round(d_eye * 0.255, 5)
         excl_rz = round(d_eye * 0.135, 5)

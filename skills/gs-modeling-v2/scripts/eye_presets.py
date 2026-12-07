@@ -39,7 +39,7 @@ EYE_STYLE_PRESETS: dict[str, dict[str, Any]] = {
         # --- Socket & Eyelid Aperture ---
         "opening_aspect_z": 1.0,
         "open_eyelid_mask": False,
-        "upper_lash_z_ratio": 0.82,
+        "upper_lash_z_ratio": 0.64,
         "lower_rim_z_ratio": -1.05,
         "eye_slant": 0.0,
         "upper_arch_inner": 0.56,

@@ -898,7 +898,7 @@ def main():
 
                 # Chibi/doll faces have wide-set large eyes (~1.52 * w_skin_half), while adult/realistic faces sit <= 1.22 * w_skin_half
                 active_preset, _ = get_eye_preset(cfg)
-                cap_mul = 1.54 if active_preset == "doll" else 1.22
+                cap_mul = 1.54 if active_preset == "doll" else 1.34
                 d_eye_cap = w_skin_half * cap_mul
                 d_eye_expect = min(d_eye_2d, d_eye_cap) if d_eye_2d > 0.015 else d_eye_3d_raw
                 # If 3D sockets were detected cleanly & slightly narrower than 2D (within 18%), trust 3D span;
