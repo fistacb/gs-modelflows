@@ -9,7 +9,7 @@ def _find_template_path() -> Path:
     here = Path(__file__).resolve()
     candidates = [
         here.parent.parent / "resources" / "character_config.template.json",
-        here.parent.parent / "skills" / "gs-modeling" / "resources" / "character_config.template.json",
+        here.parent.parent / "skills" / "gs-modeling-v2" / "resources" / "character_config.template.json",
     ]
     for c in candidates:
         if c.exists():

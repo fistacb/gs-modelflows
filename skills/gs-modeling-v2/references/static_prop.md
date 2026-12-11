@@ -19,7 +19,7 @@ Stage 4（動的目・口）および Stage 5（22 ボーンリグ・動画 QA�
 ## 実行コマンド例
 
 ```bash
-python skills/gs-modeling/scripts/build_static_prop.py \
+python skills/gs-modeling-v2/scripts/build_static_prop.py \
   --ply work/chest-01/03_body/prop.ply \
   --out-dir work/chest-01/v1_prop \
   --name treasure_chest \
@@ -44,7 +44,7 @@ python skills/gs-modeling/scripts/build_static_prop.py \
 
 ### 1. 自動分割のみ先に実行して名前・実寸（m）を編集する（推奨）
 ```bash
-python skills/gs-modeling/scripts/batch_static_props.py \
+python skills/gs-modeling-v2/scripts/batch_static_props.py \
   --sheet work/forest_pack/sheet.jpg \
   --out-root work/forest_pack \
   --bg auto \
@@ -54,7 +54,7 @@ python skills/gs-modeling/scripts/batch_static_props.py \
 
 ### 2. 一括生成 ＆ 一括パッケージ化（8GB VRAM 安定運用）
 ```bash
-python skills/gs-modeling/scripts/batch_static_props.py \
+python skills/gs-modeling-v2/scripts/batch_static_props.py \
   --out-root work/forest_pack \
   --phase all \
   --seed 46 \

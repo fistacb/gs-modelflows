@@ -63,7 +63,6 @@ def detect_mouth_landmarks(
     sy: float,
     D_eye: float,
     r_eye: float,
-    mouth_z_hint: float | None = None,
 ) -> dict:
     """Detect mouth center, width, local face curvature, skin RGB, and lip line RGB."""
     xyz = np.column_stack([head_ply["x"], head_ply["y"], head_ply["z"]]).astype(np.float32)
@@ -90,32 +89,13 @@ def detect_mouth_landmarks(
         skin_rgb = np.array([0.93, 0.85, 0.80], np.float32)
     skin_lum = float(0.299 * skin_rgb[0] + 0.587 * skin_rgb[1] + 0.114 * skin_rgb[2])
 
-    # 2. Locate actual 3D nose tip (frontmost central protrusion below eyes) so mouth search NEVER touches the nose/nostrils!
-    m_nose_cand = (
-        (op > 0.35)
-        & (np.abs(xyz[:, 0] - face_cx) < 0.24 * D_eye)
-        & (xyz[:, 2] > z_eye - 0.88 * D_eye)
-        & (xyz[:, 2] < z_eye - 0.16 * D_eye)
-        & (xyz[:, 1] < sy + 0.35 * r_eye)
-    )
-    if int(m_nose_cand.sum()) >= 15:
-        nose_pts = xyz[m_nose_cand]
-        y_front_nose = float(np.percentile(nose_pts[:, 1], 10))
-        z_nose_tip = float(np.median(nose_pts[nose_pts[:, 1] <= y_front_nose + 0.075 * D_eye, 2]))
-        z_mouth_hi = min(z_eye - 0.52 * D_eye, z_nose_tip - 0.22 * D_eye)
-    else:
-        z_mouth_hi = z_eye - 0.52 * D_eye
-    z_mouth_lo = z_eye - 1.65 * D_eye
-    if mouth_z_hint is not None:
-        z_mouth_lo = min(z_mouth_lo, float(mouth_z_hint) - 0.30 * D_eye)
-
-    # Search lower-face zone strictly below nose tip using relative luminance
+    # 2. Search lower-face zone strictly below nose tip (z < z_eye - 0.52 * D_eye) using relative luminance
     m_zone = (
         (op > 0.30)
         & (np.abs(xyz[:, 0] - face_cx) < 0.36 * D_eye)
-        & (xyz[:, 2] > z_mouth_lo)
-        & (xyz[:, 2] < z_mouth_hi)
-        & (xyz[:, 1] < sy + 0.35 * r_eye)
+        & (xyz[:, 2] > z_eye - 1.08 * D_eye)
+        & (xyz[:, 2] < z_eye - 0.52 * D_eye)
+        & (xyz[:, 1] < sy + 0.25 * r_eye)
     )
     m_dark = m_zone & (lum < skin_lum * 0.78)
 
@@ -128,77 +108,56 @@ def detect_mouth_landmarks(
         lip_rgb = np.clip(np.median(rgb[m_dark], axis=0) * 0.72, 0.10, 0.50).astype(np.float32)
     else:
         mx = float(face_cx)
-        mz = min(float(mouth_z_hint), z_mouth_hi - 0.08 * D_eye) if mouth_z_hint is not None else float(z_mouth_hi - 0.22 * D_eye)
+        mz = float(z_eye - 0.74 * D_eye)
         rx_mouth = float(0.165 * D_eye)
         lip_rgb = np.clip(skin_rgb * 0.42, 0.10, 0.45).astype(np.float32)
 
-    if mouth_z_hint is not None and abs(mz - float(mouth_z_hint)) > 0.22 * D_eye and float(mouth_z_hint) < z_mouth_hi:
-        mz = float(mouth_z_hint)
-    mz = min(mz, float(z_mouth_hi - 0.04 * D_eye))
-
-    # Clamp mz safely inside measured chin-to-nose span ONLY when bare chin skin is visible below the nose
-    # (on bearded characters, bare skin stops at the cheekbones above the mustache, so z_chin would be nose height!).
+    # Clamp mz safely inside measured chin-to-eye span (prevents chibi mouth dropping below chin into neck)
     m_chin_skin = (
         (op > 0.30)
         & (np.abs(xyz[:, 0] - face_cx) < 0.45 * D_eye)
-        & (xyz[:, 2] > z_eye - 1.55 * D_eye) & (xyz[:, 2] < z_eye - 0.12 * D_eye)
+        & (xyz[:, 2] > z_eye - 1.15 * D_eye) & (xyz[:, 2] < z_eye - 0.12 * D_eye)
         & (xyz[:, 1] < sy + 0.65 * r_eye)
         & (lum >= skin_lum * 0.82) & (rgb[:, 0] > rgb[:, 2] + 0.03)
     )
     if int(m_chin_skin.sum()) >= 20:
         z_chin = float(np.percentile(xyz[m_chin_skin, 2], 4))
-        if z_chin < z_mouth_hi - 0.28 * D_eye:
-            mz_lo = z_chin + 0.22 * max(z_eye - z_chin, 0.01)
-            mz_hi = float(z_mouth_hi - 0.04 * D_eye)
-            if mz_lo < mz_hi:
-                mz = float(np.clip(mz, mz_lo, mz_hi))
+        mz_lo = z_chin + 0.22 * max(z_eye - z_chin, 0.01)
+        mz_hi = z_eye - 0.32 * D_eye
+        if mz_lo < mz_hi:
+            mz = float(np.clip(mz, mz_lo, mz_hi))
 
-    # Refine local perioral color right around detected mouth center (handles both bare chin skin AND mustaches/beards!)
-    m_perioral = (
+    # Refine skin color right around detected mouth center using relative brightness
+    m_skin = (
         (op > 0.30)
-        & (np.abs(xyz[:, 0] - mx) < 0.42 * D_eye)
-        & (np.abs(xyz[:, 2] - mz) < 0.24 * D_eye)
+        & (np.abs(xyz[:, 0] - mx) < 0.55 * D_eye)
+        & (np.abs(xyz[:, 2] - mz) < 0.28 * D_eye)
         & (xyz[:, 1] < sy + 0.65 * r_eye)
+        & (lum >= skin_lum * 0.86)
     )
-    m_skin = m_perioral & (lum >= skin_lum * 0.86)
-    bearded_perioral = False
-    if int(m_perioral.sum()) >= 20:
-        dark_perioral_frac = float(np.mean(lum[m_perioral] < skin_lum * 0.80))
-        bearded_perioral = dark_perioral_frac > 0.35
-    if (not bearded_perioral) and int(m_skin.sum()) >= 20:
+    if int(m_skin.sum()) >= 20:
         skin_rgb = np.median(rgb[m_skin], axis=0).astype(np.float32)
         skin_lum = float(0.299 * skin_rgb[0] + 0.587 * skin_rgb[1] + 0.114 * skin_rgb[2])
-    elif int(m_perioral.sum()) >= 20:
-        # Bearded or shadowed lower face: match local perioral tone so the pocket veil never stamps a bright oval patch!
-        p_lum = lum[m_perioral]
-        hi_p = float(np.percentile(p_lum, 85))
-        lo_p = float(np.percentile(p_lum, 30))
-        m_po_core = m_perioral & (lum >= lo_p) & (lum <= hi_p)
-        skin_rgb = np.median(rgb[m_po_core if m_po_core.sum() >= 8 else m_perioral], axis=0).astype(np.float32)
-        skin_lum = float(0.299 * skin_rgb[0] + 0.587 * skin_rgb[1] + 0.114 * skin_rgb[2])
-        lip_rgb = np.clip(skin_rgb * 0.52, 0.06, 0.35).astype(np.float32)
 
-    # Fit frontmost lip surface y_surf(dx, dz) = y0 + ky * dx^2 + kz * dz strictly on a tight window
-    # around (mx, mz) so the protruding nose tip above never pulls y0 forward off the lips!
+    # Fit frontmost skin surface y_surf(dx, dz) = y0 + ky * dx^2 + kz * dz
+    # Use the actual frontmost envelope (p15) so the mouth sits 100% flush on the 3D lip surface (never recessed/floating)
     m_surf = (
         (op > 0.35)
-        & (np.abs(xyz[:, 0] - mx) < 0.24 * D_eye)
-        & (np.abs(xyz[:, 2] - mz) < 0.11 * D_eye)
+        & (np.abs(xyz[:, 0] - mx) < 0.34 * D_eye)
+        & (np.abs(xyz[:, 2] - mz) < 0.18 * D_eye)
         & (xyz[:, 1] < sy + 0.65 * r_eye)
     )
-    if int(m_surf.sum()) >= 15:
+    if int(m_surf.sum()) >= 20:
         ps = xyz[m_surf]
-        y_cut = float(np.percentile(ps[:, 1], 45))
+        y_cut = float(np.percentile(ps[:, 1], 38))
         pf = ps[ps[:, 1] <= y_cut]
-        if len(pf) < 8:
+        if len(pf) < 10:
             pf = ps
         dx = pf[:, 0] - mx
         dz = pf[:, 2] - mz
         A = np.column_stack([np.ones_like(dx), dx * dx, dz])
         coef, *_ = np.linalg.lstsq(A, pf[:, 1], rcond=None)
-        # Never sit in front of the actual median front-surface right at (mx, mz)
-        y_loc_p25 = float(np.percentile(ps[:, 1], 25))
-        y0 = max(float(coef[0]), y_loc_p25)
+        y0 = float(coef[0]) - 0.0002
         ky = float(np.clip(coef[1], 10.0, 120.0))
         kz = float(np.clip(coef[2], -0.45, 0.45))
     else:
@@ -217,16 +176,12 @@ def detect_mouth_landmarks(
         "r_eye": float(r_eye),
         "skin_rgb": skin_rgb.tolist(),
         "lip_rgb": lip_rgb.tolist(),
-        "bearded_perioral": bool(bearded_perioral),
     }
 
 
 def carve_mouth_pocket(head_ply: np.ndarray, meta: dict) -> np.ndarray:
     """Cleanly neutralize original blurry mouth line and carve a tight pocket behind the aperture."""
     out = head_ply.copy()
-    if bool(meta.get("bearded_perioral", False)):
-        # Preserve sculpted mustache/beard texture around the mouth instead of stamping a flat skin oval
-        return out
     mx, y0, mz = meta["center"]
     rx = float(meta["rx"])
     rz_max = float(meta["rz_max"])
@@ -242,8 +197,7 @@ def carve_mouth_pocket(head_ply: np.ndarray, meta: dict) -> np.ndarray:
     dx = xyz[:, 0] - mx
     dz = xyz[:, 2] - mz
     y_surf = y0 + ky * (dx * dx) + kz * dz
-    d_eye_m = float(meta.get("D_eye", rx / 0.18))
-    front_shell = (xyz[:, 1] > y_surf - 0.14 * d_eye_m) & (xyz[:, 1] < y_surf + 0.18 * d_eye_m)
+    front_shell = (xyz[:, 1] > y_surf - 0.005) & (xyz[:, 1] < y_surf + 0.0065)
 
     # 1. Neutralize any dark/shaded original mouth-line & ghost shadow splats in a tight rim around the mouth
     skin_lum = float(0.299 * skin_rgb[0] + 0.587 * skin_rgb[1] + 0.114 * skin_rgb[2])
@@ -292,9 +246,6 @@ def build_procedural_mouth(
 ) -> np.ndarray:
     """Build delicate, natural anime-style procedural 3DGS mouth splats in Blender coordinates."""
     open_amt = float(np.clip(open_amt, 0.0, 1.0))
-    if bool(meta.get("bearded_perioral", False)) and open_amt <= 0.05:
-        # Keep sculpted bearded closed mouth intact without stamping a flat skin veil over mustache/beard
-        return np.zeros(0, dtype=dtype)
     width_scale = float(np.clip(width_scale, 0.40, 1.25))
     smile = float(np.clip(smile, -0.5, 1.0))
     roundness = float(np.clip(roundness, 0.0, 1.0))
@@ -405,84 +356,6 @@ def build_procedural_mouth(
         (max(0.055 * s_unit, 0.00055), max(0.025 * s_unit, 0.00025), line_thick), dtype, opacity_logit=float(line_op),
     )
     sp_ul["scale_2"] = np.log(np.maximum(1e-5, line_thick * taper)).astype(np.float32)
-    # Soft opacity taper at corners so closed mouth reads like a delicate anime stroke rather than a rigid bar
-    sp_ul["opacity"] = (float(line_op) * (0.28 + 0.72 * taper)).astype(np.float32)
     parts.append(sp_ul)
 
-    # 4. Subtle anime lower-lip shadow right underneath the lower lip (adds natural volume without heavy outlines)
-    n_sh = 28
-    u_sh = np.linspace(-0.46, 0.46, n_sh).astype(np.float32)
-    _, dz_lo_sh = _mouth_contour_z(u_sh, open_amt, rz_max, smile, roundness)
-    dx_sh = u_sh * rx
-    dz_sh = dz_lo_sh - max(0.42 * rz_max, 0.0014) * (1.0 - 0.35 * open_amt)
-    y_sh = surf_y(dx_sh, dz_sh) - 0.00006
-    sh_xyz = np.column_stack([mx + dx_sh, y_sh, mz + dz_sh]).astype(np.float32)
-    sh_col = np.clip(skin_rgb * np.array([0.86, 0.72, 0.65], np.float32), 0.15, 0.90)
-    t_sh = np.clip((u_sh + 0.46) / 0.92, 0.0, 1.0)
-    taper_sh = np.maximum(0.0, np.sin(math.pi * t_sh)) ** 1.2
-    sp_sh = _make_splats(
-        sh_xyz, np.tile(sh_col[None, :], (n_sh, 1)), np.tile([[0, -1, 0]], (n_sh, 1)),
-        (max(0.070 * s_unit, 0.00065), max(0.025 * s_unit, 0.00025), max(0.050 * s_unit, 0.00055)),
-        dtype, opacity_logit=0.6,
-    )
-    sp_sh["opacity"] = (-1.2 + 2.0 * taper_sh).astype(np.float32)
-    parts.append(sp_sh)
-
     return np.concatenate(parts, axis=0)
-
-
-def main() -> int:
-    import argparse
-    import json
-    from pathlib import Path
-    from ply_io import read_ply, write_ply
-
-    ap = argparse.ArgumentParser(description="Generate procedural 3DGS mouth state PLYs for Stage 4.")
-    ap.add_argument("--head", required=True, help="Input head/body PLY (e.g. 04_face/head_base.ply)")
-    ap.add_argument("--skeleton", required=True, help="outputs/step2_skeleton.json")
-    ap.add_argument("--config", default=None, help="Optional character_config.json")
-    ap.add_argument("--out-dir", required=True, help="Output directory for mouth_<state>.ply (e.g. 04_face/mouth)")
-    ap.add_argument("--out-head", default=None, help="Optional output path for mouth-carved head PLY")
-    ap.add_argument("--states", default="closed,smile,A,I,U,E,O", help="Comma-separated mouth presets to generate")
-    args = ap.parse_args()
-
-    head, _ = read_ply(args.head)
-    skel = json.loads(Path(args.skeleton).read_text(encoding="utf-8"))
-    cfg = json.loads(Path(args.config).read_text(encoding="utf-8")) if args.config and Path(args.config).exists() else {}
-    bones = skel["bones"]
-    scL = np.asarray(bones["eye_L"]["meta"]["surface_center"], dtype=np.float32)
-    scR = np.asarray(bones["eye_R"]["meta"]["surface_center"], dtype=np.float32)
-    face_cx = float(0.5 * (scL[0] + scR[0]))
-    sy = float(0.5 * (scL[1] + scR[1]))
-    z_eye = float(0.5 * (scL[2] + scR[2]))
-    D_eye = max(float(abs(scL[0] - scR[0])), 0.015)
-    r_eye = float(bones["eye_L"]["meta"].get("eyeball_radius", D_eye * 0.25))
-    mouth_z_hint = cfg.get("proportions", {}).get("mouth_z")
-
-    minfo = detect_mouth_landmarks(head, face_cx, z_eye, sy, D_eye, r_eye, mouth_z_hint=mouth_z_hint)
-    out_dir = Path(args.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    if args.out_head:
-        carved = carve_mouth_pocket(head, minfo)
-        write_ply(args.out_head, carved)
-
-    written = {}
-    for st in [s.strip() for s in args.states.split(",") if s.strip()]:
-        if st not in MOUTH_PRESETS:
-            continue
-        open_a, w_sc, smile, rnd = MOUTH_PRESETS[st]
-        m_ply = build_procedural_mouth(minfo, open_a, head.dtype, width_scale=w_sc, smile=smile, roundness=rnd)
-        p = out_dir / f"mouth_{st}.ply"
-        write_ply(p, m_ply)
-        written[st] = int(len(m_ply))
-
-    (out_dir / "mouth_info.json").write_text(
-        json.dumps({k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in minfo.items()}, indent=2),
-        encoding="utf-8",
-    )
-    print(json.dumps({"mouth_center": [round(float(x), 4) for x in minfo["center"]], "states": written}, indent=2))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

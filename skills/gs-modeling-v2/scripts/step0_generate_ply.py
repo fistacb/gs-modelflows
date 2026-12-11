@@ -75,17 +75,8 @@ def wait_ready(api: str) -> None:
     raise RuntimeError(f"ComfyUI server did not become ready at {api} within 120s")
 
 
-def resolve_input_image(root: Path, args) -> Path:
-    if args.image:
-        return Path(args.image)
-    cand = root / "01_input" / "front_rgba.png"
-    if cand.exists():
-        return cand
-    return root / "input" / "front_refined.png"
-
-
 def upload_input(api: str, root: Path, args) -> str:
-    local_img = resolve_input_image(root, args)
+    local_img = Path(args.image) if args.image else (root / "input" / "front_refined.png")
     if local_img.exists():
         name = upload_image_to_comfyui(api, local_img)
         print(f"Uploaded {local_img} -> ComfyUI input '{name}'", flush=True)
@@ -192,7 +183,7 @@ def run_idol_standalone(cfg: dict, args, seeds: list[int]) -> None:
     i_cfg = cfg.get("idol", {})
     root = Path(cfg["work_dir"])
     points = idol_points(cfg, args)
-    image = resolve_input_image(root, args)
+    image = Path(args.image) if args.image else (root / "input" / "front_refined.png")
     if not image.exists():
         raise FileNotFoundError(f"Input image not found: {image}")
     cmd = [

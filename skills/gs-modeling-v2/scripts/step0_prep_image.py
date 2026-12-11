@@ -123,7 +123,7 @@ def main():
     cfg = load_config(args.config)
     work_dir = Path(cfg["work_dir"])
     src = Path(args.src) if args.src else (work_dir / cfg["input_design_sheet"])
-    dst = Path(args.dst) if args.dst else (work_dir / "01_input" / "front_rgba.png")
+    dst = Path(args.dst) if args.dst else (work_dir / "input" / "front_refined.png")
     preview_dst = dst.parent / (dst.stem + "_preview.png")
 
     raw_pil = Image.open(src)
@@ -219,17 +219,7 @@ def main():
 
     ys, xs = np.where(alpha > 16)
     y0, y1, x0, x1 = int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
-    crop_t = crop[y0:y1, x0:x1].copy()
-    alpha_t = alpha[y0:y1, x0:x1]
-    # Color decontamination (de-fringing) on semi-transparent boundary pixels so pale
-    # background bleed along hair/sleeves does not materialize as white 3DGS blobs.
-    solid = alpha_t >= 245
-    fringe = (alpha_t > 0) & (~solid)
-    if solid.any() and fringe.any():
-        from scipy.ndimage import distance_transform_edt
-        _, nearest_idx = distance_transform_edt(~solid, return_indices=True)
-        crop_t[fringe] = crop_t[nearest_idx[0][fringe], nearest_idx[1][fringe]]
-    rgba_tight = np.dstack([crop_t, alpha_t])
+    rgba_tight = np.dstack([crop[y0:y1, x0:x1], alpha[y0:y1, x0:x1]])
 
     canvas_size = 1024
     pad = int(canvas_size * 0.08)

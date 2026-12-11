@@ -7,7 +7,6 @@ from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 from ply_io import read_ply, write_ply
 from config_loader import load_config, resolve_spark_dir
-from eye_presets import get_eye_preset
 
 SH_C0 = 0.28209479177387814
 
@@ -32,8 +31,6 @@ def normal_to_quat_wxyz(normals: np.ndarray) -> np.ndarray:
 def detect_lash_ceiling_dz(xyz: np.ndarray, rgb: np.ndarray, is_body: np.ndarray, surf_c: np.ndarray, rx: float, rz: float) -> float:
     """Data-driven detection of the skin gap between the static upper eyelash and the eyebrow/bangs."""
     lum = 0.299 * rgb[:, 0] + 0.587 * rgb[:, 1] + 0.114 * rgb[:, 2]
-    local_band = is_body & (np.abs(xyz[:, 0] - surf_c[0]) < rx * 1.4) & (np.abs(xyz[:, 2] - surf_c[2]) < rz * 2.0) & (xyz[:, 1] < surf_c[1] + rz * 1.2)
-    dark_thr = float(np.percentile(lum[local_band], 35)) if local_band.sum() >= 20 else 0.40
     dzs = np.linspace(rz * 0.45, rz * 1.45, 16)
     step = (dzs[1] - dzs[0]) * 0.85
     counts = []
@@ -43,7 +40,7 @@ def detect_lash_ceiling_dz(xyz: np.ndarray, rgb: np.ndarray, is_body: np.ndarray
             & (np.abs(xyz[:, 0] - surf_c[0]) < rx * 0.85)
             & (xyz[:, 1] < surf_c[1] + rz * 0.85)
             & (np.abs(xyz[:, 2] - (surf_c[2] + dz)) <= step)
-            & (lum < dark_thr)
+            & (lum < 0.40)
         )
         counts.append(int(m.sum()))
     # Find the upper eyelash peak in the lower half of the scan, then the local minimum right above it
@@ -58,20 +55,19 @@ def detect_lash_ceiling_dz(xyz: np.ndarray, rgb: np.ndarray, is_body: np.ndarray
 def _fit_robust_face_quad(skin_xyz: np.ndarray, cx: float, cz: float, rx: float) -> np.ndarray:
     """2-stage IRLS robust quadratic fit y(dx, dz) that rejects deep socket-wall or foreground-bangs outliers."""
     d_local = np.hypot(skin_xyz[:, 0] - cx, skin_xyz[:, 2] - cz)
-    local_m = d_local < rx * 2.6
+    local_m = d_local < max(rx * 2.4, 0.028)
     if local_m.sum() < 16:
-        local_m = d_local < rx * 4.5
+        local_m = d_local < max(rx * 4.2, 0.055)
     pts_fit = skin_xyz[local_m]
     dx_f, dz_f = pts_fit[:, 0] - cx, pts_fit[:, 2] - cz
     A = np.column_stack([np.ones_like(dx_f), dx_f, dz_f, dx_f * dx_f, dx_f * dz_f, dz_f * dz_f])
-    w_base = np.exp(-(d_local[local_m] / (rx * 1.6)) ** 2)
+    w_base = np.exp(-(d_local[local_m] / max(rx * 1.5, 0.020)) ** 2)
     w = w_base.copy()
-    huber_in = rx * 0.22
-    huber_k = rx * 0.10
     for _ in range(4):
         coef, _, _, _ = np.linalg.lstsq(A * w[:, None], pts_fit[:, 1] * w, rcond=None)
         resid = np.abs(A @ coef - pts_fit[:, 1])
-        rob = np.where(resid < huber_in, 1.0, huber_k / np.maximum(resid, 1e-5))
+        # Huber / Tukey-like downweight for outliers > 2.5 mm off the true front skin surface
+        rob = np.where(resid < 0.0025, 1.0, 0.0012 / np.maximum(resid, 1e-5))
         w = w_base * rob
     return coef
 
@@ -84,8 +80,8 @@ def build_eyelid_shell(
     skin_scale_med: float,
     blink: float,
     dtype: np.dtype,
-    rx_rz: tuple[float, float] | None = None,
-    lash_top_bot: tuple[float, float] | None = None,
+    rx_rz: tuple[float, float] = (0.0385, 0.0315),
+    lash_top_bot: tuple[float, float] = (0.0115, -0.0195),
     lash_rgb: tuple[float, float, float] | None = None,
     dz_top_cap: float | None = None,
     face_quad_coef: list[float] | np.ndarray | None = None,
@@ -93,136 +89,65 @@ def build_eyelid_shell(
     eye_style: dict | None = None,
     eye_radius: float | None = None,
     ref_xyz: np.ndarray | None = None,
-    side: str | None = None,
-    preset_params: dict | None = None,
-    cheek_yaw_deg: float = 0.0,
-    cheek_pitch_deg: float = 0.0,
 ) -> np.ndarray:
-    """Fit a robust quadratic face surface and generate a flush style-adaptive eyelid + eyelash stroke.
+    """Fit a robust quadratic face surface and generate a flush anime eyelid + design-matched eyelash stroke.
 
-    Supports multiple eye archetypes via `eye_presets.py` (e.g. `doll`, `anime_sharp`, `realistic`):
-    - Asymmetric inner-corner / outer-corner almond curves (`eye_slant`, `upper_flatness`, `lash_wing`).
-    - Optional open-state upper/lower skin masking (`open_eyelid_mask`) so sleek/narrow eyes carve a
-      crisp almond aperture over the spherical eyeball without bulging white sclera.
-    - Optional lower eyeliner (`draw_lower_lash`) and thin upper double-eyelid crease (`draw_upper_crease`).
-    - Projects every lash/eyelid point onto the actual 3D face/eyeball support surface so lashes
-      never float or protrude obliquely.
+    - Uses 2D design-art eye_style (lash_rgb, lash_span_over_deye, lash_thick_over_deye, lash_arch_ratio)
+      when available so color, width, thickness and arch match the character's design art automatically.
+    - Projects every lash/eyelid point onto the actual 3D face/eyeball support surface (scale-invariant in
+      skin_scale_med) and clips endpoints lacking 3D support so lashes NEVER float or protrude obliquely.
+    - Skin curtain stays strictly ABOVE the moving lash edge during half-blink (sealing below only for blink > 0.80).
     """
-    style = eye_style or {}
-    if preset_params is not None:
-        p_cfg = preset_params
-    else:
-        _, p_cfg = get_eye_preset(None, style)
-
-    open_mask = bool(p_cfg.get("open_eyelid_mask", False))
-    if blink <= 0.02 and not always_draw_lash and not open_mask:
+    if blink <= 0.02 and not always_draw_lash:
         return np.zeros(0, dtype=dtype)
 
     cx, cy, cz = float(surf_center[0]), float(surf_center[1]), float(surf_center[2])
-    r_ref = float(eye_radius) if eye_radius is not None else float(max(abs(float(eye_center[1]) - cy) * 0.94, 1e-3))
-    if rx_rz is None:
-        rx, rz = r_ref * 1.35, r_ref * 0.85
-    else:
-        rx, rz = float(rx_rz[0]), float(rx_rz[1])
-    if lash_top_bot is None:
-        lash_top_bot = (rz * 0.65, -rz * 0.60)
-    rz_up = min(rz * 1.18, float(dz_top_cap) * 1.04) if dz_top_cap is not None else rz * 1.18
-    rz_dn = rz * 1.12
-
-    # Character +X is left eye (eye_L): u_side = -1 is inner corner (nose), +1 is outer corner (temple)
-    if side is not None:
-        side_sgn = 1.0 if str(side).lower().endswith("l") else -1.0
-    else:
-        side_sgn = 1.0 if cx >= 0.0 else -1.0
+    rx, rz = float(rx_rz[0]), float(rx_rz[1])
+    rz_up = min(rz * 1.06, float(dz_top_cap) * 1.02) if dz_top_cap is not None else rz * 1.06
+    rz_dn = rz * 1.02
 
     if face_quad_coef is not None and len(face_quad_coef) == 6:
         coef = np.asarray(face_quad_coef, dtype=np.float64)
     else:
         coef = _fit_robust_face_quad(skin_xyz, cx, cz, rx)
 
+    # Pull character-adaptive lash parameters from 2D design-art eye_style when present
+    style = eye_style or {}
     d_eye_3d = float(style.get("d_eye_3d", rx * 3.6))
     arch_ratio = float(style.get("lash_arch_ratio", 0.36))
     ec = np.asarray(eye_center, dtype=np.float64)
     r_ball = float(eye_radius) if eye_radius is not None else float(max(abs(ec[1] - cy) * 0.94, rx * 0.72))
 
-    # Style-adaptive upper/lower aperture height relative to iris radius
+    # Automatic sanpaku prevention: ensure open upper lash hugs the upper iris rim (no staring white gap above iris!)
     z_top_mid = float(lash_top_bot[0])
     z_bot_mid = float(lash_top_bot[1])
-    upper_z_ratio = float(p_cfg.get("upper_lash_z_ratio", 0.94))
-    lower_z_ratio = float(p_cfg.get("lower_rim_z_ratio", -1.05))
-
-    iris_deg = p_cfg.get("default_iris_deg")
+    iris_deg = style.get("iris_rx_rz_deg")
     if iris_deg is not None and len(iris_deg) == 2:
         iris_top_z = r_ball * float(np.sin(np.radians(float(iris_deg[1]))))
-        if open_mask:
-            z_top_mid = min(max(z_top_mid, rz * 0.62), iris_top_z * upper_z_ratio)
-            # Keep lower line flush with the actual lower socket edge (never dropping below lash_top_bot[1] onto cheek cushion)
-            z_bot_open = max(z_bot_mid, iris_top_z * lower_z_ratio)
-        else:
-            z_top_mid = min(z_top_mid, iris_top_z * upper_z_ratio)
-            z_bot_open = max(z_bot_mid, iris_top_z * lower_z_ratio)
+        # Hug just slightly over the top edge of the iris (~92%) for a soft, cute, non-staring anime gaze
+        z_top_mid = min(z_top_mid, iris_top_z * 0.94)
     else:
-        z_top_mid = min(z_top_mid, r_ball * 0.74 * upper_z_ratio)
-        z_bot_open = max(z_bot_mid, -r_ball * 0.74 * abs(lower_z_ratio))
-
-    eye_slant = float(p_cfg.get("eye_slant", 0.0))
-    up_arch_in = float(p_cfg.get("upper_arch_inner", 0.44 + 0.36 * arch_ratio))
-    up_arch_out = float(p_cfg.get("upper_arch_outer", 0.44 + 0.36 * arch_ratio))
-    up_flat = float(p_cfg.get("upper_flatness", 0.0))
-    lo_arch_in = float(p_cfg.get("lower_arch_inner", 0.28))
-    lo_arch_out = float(p_cfg.get("lower_arch_outer", 0.28))
-    lash_wing = float(p_cfg.get("lash_wing", 0.0))
-    p_pow = 2.0 + 1.6 * up_flat
-
-    def _upper_open_z(u_arr: np.ndarray) -> np.ndarray:
-        us = u_arr * side_sgn  # -1 = inner corner, +1 = outer corner
-        abs_u = np.abs(us)
-        drop_k = np.where(us < 0.0, up_arch_in, up_arch_out)
-        if p_cfg.get("preset", "doll") == "doll":
-            arch_drop = rz * (0.44 + 0.36 * arch_ratio)
-            return z_top_mid - arch_drop * (u_arr * u_arr)
-        slant = eye_slant * rz * us
-        wing = lash_wing * rz * smoothstep(0.52, 1.0, us)
-        return z_top_mid + slant - (rz * drop_k) * (abs_u ** p_pow) + wing
-
-    def _lower_open_z(u_arr: np.ndarray) -> np.ndarray:
-        us = u_arr * side_sgn
-        abs_u = np.abs(us)
-        lift_k = np.where(us < 0.0, lo_arch_in, lo_arch_out)
-        slant = (eye_slant * 0.85) * rz * us
-        z_lo = z_bot_open + slant + (rz * lift_k) * (abs_u ** 2.1)
-        return np.minimum(z_lo, _upper_open_z(u_arr))
+        z_top_mid = min(z_top_mid, r_ball * 0.74)
 
     def _lash_z(u_arr: np.ndarray) -> np.ndarray:
-        z_op = _upper_open_z(u_arr)
-        if open_mask:
-            z_cl = _lower_open_z(u_arr)
-        else:
-            z_cl = z_bot_mid + (rz * 0.14) * (u_arr * u_arr)
+        # Soft dome arch wrapping gently down around the iris contour (eliminates flat/stern bar look)
+        arch_drop = rz * (0.44 + 0.36 * arch_ratio)
+        z_op = z_top_mid - arch_drop * (u_arr * u_arr)
+        z_cl = z_bot_mid + (rz * 0.14) * (u_arr * u_arr)
         return z_op * (1.0 - blink) + z_cl * blink
 
-    # Build 2D (x, z) KD-tree of actual front-facing facial skin around this eye (strictly excluding
-    # far-foreground bangs > 6 mm in front of the face quad so lashes never jump out onto hair locks!).
+    # Build 2D (x, z) KD-tree of actual front-facing head surface around this eye (includes forehead/upper rim
+    # that detect_face_skin_mask excludes!) for exact local surface projection & silhouette guard.
     surf_pts = ref_xyz if (ref_xyz is not None and len(ref_xyz) >= 20) else skin_xyz
-    dx_sp = surf_pts[:, 0] - cx
-    dz_sp = surf_pts[:, 2] - cz
-    y_quad_sp = coef[0] + coef[1] * dx_sp + coef[2] * dz_sp + coef[3] * dx_sp * dx_sp + coef[4] * dx_sp * dz_sp + coef[5] * dz_sp * dz_sp
     m_loc_ref = (
-        (np.abs(dx_sp) < rx * 2.2)
-        & (np.abs(dz_sp) < rz * 2.2)
-        & (surf_pts[:, 1] < y_quad_sp + rx * 1.10)
-        & (surf_pts[:, 1] > y_quad_sp - rx * 0.55)
+        (np.abs(surf_pts[:, 0] - cx) < rx * 2.2)
+        & (np.abs(surf_pts[:, 2] - cz) < rz * 2.2)
+        & (surf_pts[:, 1] < cy + max(rx * 1.4, 0.025))
+        & (surf_pts[:, 1] > cy - max(rx * 1.2, 0.020))
     )
-    loc_ref = surf_pts[m_loc_ref] if m_loc_ref.sum() >= 12 else skin_xyz
+    loc_ref = surf_pts[m_loc_ref] if m_loc_ref.sum() >= 12 else surf_pts
     ref_xz_tree = cKDTree(loc_ref[:, [0, 2]]) if len(loc_ref) >= 8 else None
-    # Also keep a dedicated skin-only 2D (x, z) KD-tree so lash strokes NEVER sink behind real face skin!
-    m_loc_sk = (np.abs(skin_xyz[:, 0] - cx) < rx * 2.2) & (np.abs(skin_xyz[:, 2] - cz) < rz * 2.2)
-    loc_sk = skin_xyz[m_loc_sk] if m_loc_sk.sum() >= 8 else skin_xyz
-    skin_xz_tree = cKDTree(loc_sk[:, [0, 2]]) if len(loc_sk) >= 8 else None
-    r_tan = float(np.clip(skin_scale_med * 1.15, rx * 0.065, rx * 0.11))
-    if open_mask:
-        # Use finer micro-splats for open almond masking so the aperture edge stays razor-sharp without bleeding into the eye
-        r_tan = float(min(r_tan, rz * 0.10))
+    r_tan = float(np.clip(skin_scale_med * 1.15, max(rx * 0.065, 0.0009), max(rx * 0.10, 0.0016)))
     skin_depth_thick = r_tan * 0.28
 
     def _project_to_true_surface(x_arr: np.ndarray, z_arr: np.ndarray, y_quad_arr: np.ndarray, is_1d_curve: bool = False) -> tuple[np.ndarray, np.ndarray]:
@@ -236,13 +161,11 @@ def build_eyelid_shell(
         y_out = y_quad_arr.astype(np.float64).copy()
         has_support = np.ones(len(x_arr), dtype=bool)
 
-        # Eyeball front cap Y at (x, z) matching step4_generate_eyeballs.py's style-specific dome curvature
+        # Eyeball front cap Y at (x, z)
         rad_sq = (r_ball * r_ball) - (x_arr - ec[0]) ** 2 - (z_arr - ec[2]) ** 2
         in_ball = rad_sq > 0.0
         y_ball = np.full(len(x_arr), np.inf, dtype=np.float64)
-        eff_dr = 0.55 if p_cfg.get("preset") == "doll" else (0.68 if p_cfg.get("preset") == "anime_sharp" else 0.88)
-        y_fp = ec[1] - r_ball
-        y_ball[in_ball] = y_fp + eff_dr * (r_ball - np.sqrt(np.maximum(rad_sq[in_ball], 0.0)))
+        y_ball[in_ball] = ec[1] - np.sqrt(np.maximum(rad_sq[in_ball], 0.0))
 
         if ref_xz_tree is not None:
             pts_xz = np.column_stack([x_arr, z_arr])
@@ -258,11 +181,11 @@ def build_eyelid_shell(
             # Support exists if inside eyeball disk OR within 0.35*rx of real head surface
             has_support = in_ball | (min_d < max(rx * 0.35, skin_scale_med * 3.0))
 
-            # Tight local trust weight: trust y_head_loc whenever real splats exist near (x, z),
+            # Tight local trust weight: trust y_head_loc when real splats exist right at (x, z) (< 3.5 mm),
             # and smoothly hand off to y_ball (or regularized y_quad) inside the carved socket opening.
-            r_trust = max(skin_scale_med * 3.5, rx * 0.45)
+            r_trust = max(skin_scale_med * 2.8, 0.0038)
             w_head = np.clip(1.0 - min_d / r_trust, 0.0, 1.0)
-            y_socket = np.where(in_ball, np.minimum(y_ball, y_quad_arr), y_head_loc)
+            y_socket = np.where(in_ball, np.minimum(y_ball, y_quad_arr), y_quad_arr)
             # Take frontmost of local head and eyeball when both are present
             y_head_eff = np.where(in_ball, np.minimum(y_head_loc, y_ball), y_head_loc)
             y_out = w_head * y_head_eff + (1.0 - w_head) * y_socket
@@ -284,173 +207,106 @@ def build_eyelid_shell(
 
     parts = []
 
-    curtain_xyz = None
-    # 1. Skin curtain:
-    #    - For doll eyes (`open_mask=False`), drawn only when blink > 0.03 so open eyes never touch cheek blush.
-    #    - For sleek/narrow eyes (`open_mask=True`), also masks the upper & lower socket regions outside the
-    #      almond aperture at blink == 0 so the spherical eyeball peeks strictly through a crisp almond slit.
-    if blink > 0.03 or open_mask:
-        GX, GZ = np.meshgrid(np.linspace(-rx * 1.05, rx * 1.05, 48), np.linspace(-rz_dn, rz_up, 44))
+    # 1. Skin curtain (only drawn when blink > 0.03 so open eyes NEVER overwrite cheek blush!)
+    if blink > 0.03:
+        GX, GZ = np.meshgrid(np.linspace(-rx, rx, 44), np.linspace(-rz_dn, rz_up, 40))
         dx, dz = GX.ravel().astype(np.float32), GZ.ravel().astype(np.float32)
         u = dx / max(rx, 1e-5)
         v = np.where(dz >= 0.0, dz / max(rz_up, 1e-5), dz / max(rz_dn, 1e-5))
-        r_ell = np.sqrt((u / 1.05) ** 2 + v * v)
+        r_ell = np.sqrt(u * u + v * v)
         z_cur_edge = _lash_z(u)
-        z_lo_edge = _lower_open_z(u)
 
         # Seal below the lash ONLY when nearly closed (blink > 0.80) so half-blink cleanly reveals lower iris
         seal_below = float(smoothstep(0.80, 0.98, blink))
         lower_margin = rz_dn * 0.52 * seal_below
-        if open_mask:
-            # Push skin splats cleanly outside the aperture by ~1.9 * r_tan so zero Gaussian skin haze veils the iris/sclera!
-            edge_pad = r_tan * 1.90 * (1.0 - smoothstep(0.55, 0.95, blink))
-            keep = (r_ell <= 1.0) & ((dz >= z_cur_edge + edge_pad - lower_margin) | (dz <= z_lo_edge - edge_pad))
-        else:
-            keep = (r_ell <= 1.0) & (dz >= z_cur_edge - lower_margin)
+        keep = (r_ell <= 1.0) & (dz >= z_cur_edge - lower_margin)
         if keep.any():
             dx_k, dz_k, r_k = dx[keep], dz[keep], r_ell[keep]
             y_quad = coef[0] + coef[1] * dx_k + coef[2] * dz_k + coef[3] * dx_k * dx_k + coef[4] * dx_k * dz_k + coef[5] * dz_k * dz_k
             y_clamped, sup_k = _project_to_true_surface(cx + dx_k, cz + dz_k, y_quad)
-            # Drop unsupported perimeter points so skin curtain corners never float into empty air
-            if np.any(sup_k):
-                dx_k, dz_k, r_k, y_clamped = dx_k[sup_k], dz_k[sup_k], r_k[sup_k], y_clamped[sup_k]
-                # Uniform flush offset along surface normal (scale-invariant)
-                y_surf = y_clamped - max(skin_depth_thick * 0.85, 0.00035)
+            # Uniform flush offset along surface normal (scale-invariant)
+            y_surf = y_clamped - max(skin_depth_thick * 0.85, 0.00035)
 
-                dy_dx = coef[1] + 2.0 * coef[3] * dx_k + coef[4] * dz_k
-                dy_dz = coef[2] + coef[4] * dx_k + 2.0 * coef[5] * dz_k
-                normals = np.column_stack([dy_dx, -np.ones_like(dx_k), dy_dz]).astype(np.float32)
-                normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-8)
+            dy_dx = coef[1] + 2.0 * coef[3] * dx_k + coef[4] * dz_k
+            dy_dz = coef[2] + coef[4] * dx_k + 2.0 * coef[5] * dz_k
+            normals = np.column_stack([dy_dx, -np.ones_like(dx_k), dy_dz]).astype(np.float32)
+            normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-8)
 
-                xyz = np.column_stack([cx + dx_k, y_surf, cz + dz_k]).astype(np.float32)
-                rot = normal_to_quat_wxyz(normals)
+            xyz = np.column_stack([cx + dx_k, y_surf, cz + dz_k]).astype(np.float32)
+            rot = normal_to_quat_wxyz(normals)
 
-                # Match color strictly to surrounding cheek skin below the eye + local IDW (avoids pale/grey patch!)
-                skin_rgb_all = np.clip(0.5 + SH_C0 * skin_fdc, 0.0, 1.0)
-                cheek_m = (
-                    (np.abs(skin_xyz[:, 0] - cx) < rx * 1.4)
-                    & (skin_xyz[:, 2] < cz - rz_dn * 0.45)
-                    & (skin_xyz[:, 2] > cz - rz_dn * 2.4)
-                )
-                cheek_rgb = np.median(skin_rgb_all[cheek_m], axis=0).astype(np.float32) if cheek_m.sum() >= 8 else np.median(skin_rgb_all, axis=0).astype(np.float32)
+            # Match color strictly to surrounding cheek skin below the eye + local IDW (avoids pale/grey patch!)
+            skin_rgb_all = np.clip(0.5 + SH_C0 * skin_fdc, 0.0, 1.0)
+            cheek_m = (
+                (np.abs(skin_xyz[:, 0] - cx) < rx * 1.4)
+                & (skin_xyz[:, 2] < cz - rz_dn * 0.45)
+                & (skin_xyz[:, 2] > cz - rz_dn * 2.4)
+            )
+            cheek_rgb = np.median(skin_rgb_all[cheek_m], axis=0).astype(np.float32) if cheek_m.sum() >= 8 else np.median(skin_rgb_all, axis=0).astype(np.float32)
 
-                tree = cKDTree(skin_xyz)
-                dists, idx = tree.query(xyz, k=min(14, len(skin_xyz)))
-                w_idw = 1.0 / np.maximum(dists, 1e-4)
-                w_idw /= w_idw.sum(axis=1, keepdims=True)
-                idw_rgb = np.sum(w_idw[:, :, None] * skin_rgb_all[idx], axis=1).astype(np.float32)
-                if p_cfg.get("preset") == "realistic":
-                    # Preserve natural shadowed orbital/eyelid tone on realistic faces (avoid bright cheekbone patch!)
-                    head_tree_col = cKDTree(surf_pts) if len(surf_pts) >= 14 else tree
-                    if len(surf_pts) == len(skin_rgb_all):
-                        rgb_skin = np.clip(idw_rgb * (0.86 + 0.12 * blink), 0.0, 1.0)
-                    else:
-                        rgb_skin = np.clip(idw_rgb * (0.78 + 0.18 * blink), 0.0, 1.0)
-                else:
-                    rgb_skin = np.clip(0.55 * cheek_rgb[None, :] + 0.45 * idw_rgb, 0.0, 1.0)
-                fdc = (rgb_skin - 0.5) / SH_C0
+            tree = cKDTree(skin_xyz)
+            dists, idx = tree.query(xyz, k=min(14, len(skin_xyz)))
+            w_idw = 1.0 / np.maximum(dists, 1e-4)
+            w_idw /= w_idw.sum(axis=1, keepdims=True)
+            idw_rgb = np.sum(w_idw[:, :, None] * skin_rgb_all[idx], axis=1).astype(np.float32)
+            rgb_skin = np.clip(0.55 * cheek_rgb[None, :] + 0.45 * idw_rgb, 0.0, 1.0)
+            fdc = (rgb_skin - 0.5) / SH_C0
 
-                blink_vis = 1.0 if open_mask else float(smoothstep(0.03, 0.16, blink))
-                alpha_edge = (1.0 - smoothstep(0.76, 1.00, r_k)) * blink_vis
-                alpha_prob = np.clip(alpha_edge * 0.994, 0.02, 0.996)
-                opacity_logit = np.log(alpha_prob / (1.0 - alpha_prob)).astype(np.float32)
+            blink_vis = float(smoothstep(0.03, 0.16, blink))
+            alpha_edge = (1.0 - smoothstep(0.74, 1.00, r_k)) * blink_vis * np.where(sup_k, 1.0, 0.15)
+            alpha_prob = np.clip(alpha_edge * 0.992, 0.02, 0.995)
+            opacity_logit = np.log(alpha_prob / (1.0 - alpha_prob)).astype(np.float32)
 
-                skin_out = np.zeros(len(dx_k), dtype=dtype)
-                skin_out["x"], skin_out["y"], skin_out["z"] = xyz[:, 0], xyz[:, 1], xyz[:, 2]
-                skin_out["f_dc_0"], skin_out["f_dc_1"], skin_out["f_dc_2"] = fdc[:, 0], fdc[:, 1], fdc[:, 2]
-                skin_out["opacity"] = opacity_logit
-                skin_out["scale_0"] = np.log(r_tan)
-                skin_out["scale_1"] = np.log(r_tan)
-                skin_out["scale_2"] = np.log(skin_depth_thick)
-                skin_out["rot_0"], skin_out["rot_1"], skin_out["rot_2"], skin_out["rot_3"] = rot[:, 0], rot[:, 1], rot[:, 2], rot[:, 3]
-                curtain_xyz = xyz.copy()
-                parts.append(skin_out)
+            skin_out = np.zeros(len(dx_k), dtype=dtype)
+            skin_out["x"], skin_out["y"], skin_out["z"] = xyz[:, 0], xyz[:, 1], xyz[:, 2]
+            skin_out["f_dc_0"], skin_out["f_dc_1"], skin_out["f_dc_2"] = fdc[:, 0], fdc[:, 1], fdc[:, 2]
+            skin_out["opacity"] = opacity_logit
+            skin_out["scale_0"] = np.log(r_tan)
+            skin_out["scale_1"] = np.log(r_tan)
+            skin_out["scale_2"] = np.log(skin_depth_thick)
+            skin_out["rot_0"], skin_out["rot_1"], skin_out["rot_2"], skin_out["rot_3"] = rot[:, 0], rot[:, 1], rot[:, 2], rot[:, 3]
+            parts.append(skin_out)
 
-    # 2. Style-adaptive eyelash / eyeliner strokes (upper lash, optional lower liner & double-eyelid crease)
-    sharpness = float(p_cfg.get("lash_sharpness", 0.35))
-    n_lash = 112 if sharpness >= 0.75 else 84
-    if open_mask:
-        u_max = float(np.clip(p_cfg.get("lash_span_u", 0.94), 0.70, 1.04))
-    else:
-        span_half_world = 0.5 * float(style.get("lash_span_over_deye", 0.42)) * d_eye_3d
-        u_max = float(np.clip(span_half_world / max(rx, 1e-5), 0.62, 0.86))
+    # 2. Design-art-matched anime eyelash stroke (soft natural color & alpha taper, clamped to 3D face surface!)
+    n_lash = 76
+    # Derive horizontal span from 2D design-art lash_span_over_deye (fallback ~0.78*rx)
+    span_half_world = 0.5 * float(style.get("lash_span_over_deye", 0.42)) * d_eye_3d
+    u_max = float(np.clip(span_half_world / max(rx, 1e-5), 0.62, 0.86))
     u_l = np.linspace(-u_max, u_max, n_lash, dtype=np.float32)
     dx_l = u_l * rx
     dz_l_base = _lash_z(u_l)
 
-    # Lash color (respects preset darkness cap for crisp dark ink eyeliner on sharp anime styles)
+    # Use 2D-extracted character lash color directly (NO forced near-black clamp!)
     if "lash_rgb" in style and len(style["lash_rgb"]) == 3:
         ink_rgb = np.asarray(style["lash_rgb"], dtype=np.float32)
     elif lash_rgb is not None:
         ink_rgb = np.asarray(lash_rgb, dtype=np.float32)
     else:
         ink_rgb = np.array([0.28, 0.16, 0.14], dtype=np.float32)
-    dark_cap = float(p_cfg.get("lash_darkness_cap", 0.65))
-    ink_rgb = np.clip(ink_rgb, 0.04, dark_cap)
+    ink_rgb = np.clip(ink_rgb, 0.05, 0.65)
     fdc_l = (ink_rgb - 0.5) / SH_C0
 
+    # Derive stroke thickness from 2D design-art lash_thick_over_deye (scale-invariant)
     thick_world = float(style.get("lash_thick_over_deye", 0.036)) * d_eye_3d
-    r_thick_base = float(np.clip(0.5 * thick_world, rx * 0.022, rx * 0.052)) * float(p_cfg.get("lash_thick_mul", 1.0))
+    r_thick_base = float(np.clip(0.5 * thick_world, rx * 0.022, rx * 0.052))
+
+    # Scale-invariant depth clearance: sits cleanly on top of eyelid skin curtain when blinking,
+    # and flush on face/eyeball surface when open (never floating, never buried!)
     lash_proud = max(skin_depth_thick * (1.8 + 1.8 * blink), 0.00075 + 0.00065 * blink)
 
-    def _emit_stroke(
-        u_arr: np.ndarray,
-        dz_arr: np.ndarray,
-        stroke_fdc: np.ndarray,
-        r_th_base: float,
-        op_peak: float,
-        proud_scale: float = 1.0,
-        taper_lo: float = 0.50,
-    ) -> np.ndarray | None:
-        dx_s = u_arr * rx
-        y_q = coef[0] + coef[1] * dx_s + coef[2] * dz_arr + coef[3] * dx_s * dx_s + coef[4] * dx_s * dz_arr + coef[5] * dz_arr * dz_arr
-        y_sf, sup = _project_to_true_surface(cx + dx_s, cz + dz_arr, y_q, is_1d_curve=True)
-        # Keep the central eye span continuous (the eyelid skin curtain / eyeball backs it up during blinks),
-        # only clipping extreme outer tips (|u| > 0.85) that lack cheek support!
-        sup = sup | (np.abs(u_arr) <= 0.85)
-        if not sup.any():
-            return None
-        dx_k, dz_k, u_k = dx_s[sup], dz_arr[sup], u_arr[sup]
-        u_lo_s, u_hi_s = float(u_arr.min()), float(u_arr.max())
-        u_mid_s = 0.5 * (u_lo_s + u_hi_s)
-        u_half_s = max(0.5 * (u_hi_s - u_lo_s), 1e-5)
-        u_norm = np.abs(u_k - u_mid_s) / u_half_s
-        # During blinks keep proud clearance >= 0.65 so the closed lash never sinks behind the eyelid skin curtain
-        taper_drop = 0.72 * (1.0 - 0.55 * blink)
-        proud_taper = 1.0 - taper_drop * smoothstep(0.55, 0.99, u_norm)
-        y_l = y_sf[sup] - (lash_proud * proud_scale) * proud_taper
-
-        # Guarantee every lash point sits cleanly in front of BOTH the generated eyelid skin curtain AND
-        # the local facial skin surface (including raised nasal bridge near inner corner!)
-        min_clr = max(skin_depth_thick * (2.2 if blink > 0.3 else 1.6), 0.00095 if blink > 0.3 else 0.00065) * proud_scale
-        pts_k_xz = np.column_stack([cx + dx_k, cz + dz_k])
-        # Keep outer/inner corner tips (|u| >= 0.56) seated against local head surface (forward overshoot cap ONLY;
-        # run BEFORE curtain clearance so closed blink lines NEVER sink behind the eyelid skin curtain!)
-        if ref_xz_tree is not None and blink < 0.5:
-            dr_c, ir_c = ref_xz_tree.query(pts_k_xz, k=min(4, len(loc_ref)))
-            if dr_c.ndim == 1:
-                dr_c, ir_c = dr_c[:, None], ir_c[:, None]
-            y_ref_near = np.percentile(loc_ref[ir_c, 1], 20, axis=1)
-            is_corner = (np.abs(u_k) >= 0.56) & (dr_c[:, 0] < rx * 0.45)
-            y_l = np.where(is_corner, np.maximum(y_l, y_ref_near - rx * 0.14), y_l)
-        if curtain_xyz is not None and len(curtain_xyz) >= 8:
-            c_tree = cKDTree(curtain_xyz[:, [0, 2]])
-            dc_n, ic_n = c_tree.query(pts_k_xz, k=min(6, len(curtain_xyz)))
-            if dc_n.ndim == 1:
-                dc_n, ic_n = dc_n[:, None], ic_n[:, None]
-            has_c = dc_n[:, 0] < rx * 0.25
-            if np.any(has_c):
-                y_curt_front = np.percentile(curtain_xyz[ic_n, 1], 10, axis=1)
-                y_l = np.where(has_c, np.minimum(y_l, y_curt_front - min_clr), y_l)
-        if skin_xz_tree is not None:
-            ds_n, is_n = skin_xz_tree.query(pts_k_xz, k=min(8, len(loc_sk)))
-            if ds_n.ndim == 1:
-                ds_n, is_n = ds_n[:, None], is_n[:, None]
-            has_s = ds_n[:, 0] < rx * 0.26
-            if np.any(has_s):
-                y_sk_front = np.percentile(loc_sk[is_n, 1], 10, axis=1)
-                y_sk_safe = np.maximum(y_sk_front, y_q[sup] - rx * 0.24)
-                y_l = np.where(has_s, np.minimum(y_l, y_sk_safe - min_clr), y_l)
+    # Primary stroke + subtle soft upper feather row (clean, continuous, soft-blended anime lash)
+    for row_idx, (dz_off, thick_mul, op_center) in enumerate(((0.0, 1.0, 4.0), (r_thick_base * 0.50 * (1.0 - 0.5 * blink), 0.65, 2.4))):
+        dz_l = dz_l_base + dz_off
+        y_quad_l = coef[0] + coef[1] * dx_l + coef[2] * dz_l + coef[3] * dx_l * dx_l + coef[4] * dx_l * dz_l + coef[5] * dz_l * dz_l
+        y_surf_l, sup_l = _project_to_true_surface(cx + dx_l, cz + dz_l, y_quad_l, is_1d_curve=True)
+        if not sup_l.any():
+            continue
+        # Clip endpoints that would protrude into empty air past the curved cheek silhouette
+        dx_k, dz_k, u_k = dx_l[sup_l], dz_l[sup_l], u_l[sup_l]
+        u_norm = np.abs(u_k) / max(u_max, 1e-5)
+        # Taper lash_proud toward 0 at outer/inner corners so lashes hug the cheek cleanly at +/-85 deg!
+        proud_taper = 1.0 - 0.85 * smoothstep(0.45, 0.95, u_norm)
+        y_l = y_surf_l[sup_l] - lash_proud * proud_taper
 
         dy_dx_l = coef[1] + 2.0 * coef[3] * dx_k + coef[4] * dz_k
         dy_dz_l = coef[2] + coef[4] * dx_k + 2.0 * coef[5] * dz_k
@@ -458,68 +314,24 @@ def build_eyelid_shell(
         nrm_l /= np.maximum(np.linalg.norm(nrm_l, axis=1, keepdims=True), 1e-8)
         rot_l = normal_to_quat_wxyz(nrm_l)
 
-        taper_l = 1.0 - smoothstep(taper_lo, 0.99, u_norm)
-        r_th = (r_th_base * (0.45 + 0.70 * taper_l)).astype(np.float32)
-        al_mul = 0.024 if sharpness >= 0.75 else 0.040
-        r_al = np.full(len(dx_k), max(rx * al_mul, 0.00032), dtype=np.float32)
-        r_dp = (r_th * 0.30).astype(np.float32)
-        op_floor = 0.55 if sharpness >= 0.75 else 0.35
-        op_l = (op_peak * (op_floor + (1.0 - op_floor) * taper_l)).astype(np.float32)
+        taper_l = 1.0 - smoothstep(0.50, 0.98, u_norm)
+        r_lash_thick = (r_thick_base * (0.55 + 0.65 * taper_l) * thick_mul).astype(np.float32)
+        r_lash_along = np.full(len(dx_k), max(rx * 0.044, 0.00055), dtype=np.float32)
+        r_lash_depth = (r_lash_thick * 0.34).astype(np.float32)
+        # Soft natural opacity taper at inner/outer tips so stroke blends into skin instead of looking pasted-on
+        op_l = (op_center * (0.35 + 0.65 * taper_l)).astype(np.float32)
 
-        arr_out = np.zeros(len(dx_k), dtype=dtype)
-        arr_out["x"] = cx + dx_k
-        arr_out["y"] = y_l
-        arr_out["z"] = cz + dz_k
-        arr_out["f_dc_0"], arr_out["f_dc_1"], arr_out["f_dc_2"] = stroke_fdc[0], stroke_fdc[1], stroke_fdc[2]
-        arr_out["opacity"] = op_l
-        arr_out["scale_0"] = np.log(r_al)
-        arr_out["scale_1"] = np.log(r_th)
-        arr_out["scale_2"] = np.log(r_dp)
-        arr_out["rot_0"], arr_out["rot_1"], arr_out["rot_2"], arr_out["rot_3"] = rot_l[:, 0], rot_l[:, 1], rot_l[:, 2], rot_l[:, 3]
-        return arr_out
-
-    # 2a. Upper eyelash / eyeliner primary stroke (single crisp ink stroke for sharp styles; soft feather row for doll)
-    op_main = 4.0 + 2.8 * sharpness
-    upper_rows = [(0.0, 1.0, op_main)]
-    if sharpness < 0.75:
-        upper_rows.append((r_thick_base * 0.50 * (1.0 - 0.5 * blink), 0.65, 2.4))
-    for dz_off, thick_mul, op_center in upper_rows:
-        st_arr = _emit_stroke(u_l, dz_l_base + dz_off, fdc_l, r_thick_base * thick_mul, op_center, proud_scale=1.08)
-        if st_arr is not None:
-            parts.append(st_arr)
-
-    # 2b. Optional subtle lower eyeliner (sharpens almond eye contour; fades cleanly during full blink)
-    if bool(p_cfg.get("draw_lower_lash", False)) and blink < 0.85:
-        lo_vis = float(1.0 - smoothstep(0.55, 0.85, blink))
-        lo_alpha = float(p_cfg.get("lower_lash_alpha", 0.72)) * lo_vis
-        if lo_alpha > 0.05:
-            lo_range = p_cfg.get("lower_lash_u_range", (-0.65, 0.94))
-            u_lo_side = np.linspace(float(lo_range[0]), float(lo_range[1]), 60, dtype=np.float32) * u_max
-            u_lo_world = u_lo_side * side_sgn
-            dz_lo_line = _lower_open_z(u_lo_world)
-            lo_rgb = np.clip(ink_rgb * 1.15 + 0.04, 0.06, 0.40)
-            fdc_lo = (lo_rgb - 0.5) / SH_C0
-            r_lo_th = r_thick_base * float(p_cfg.get("lower_lash_thick_mul", 0.44))
-            op_lo = float(np.log(np.clip(lo_alpha, 0.10, 0.96) / (1.0 - np.clip(lo_alpha, 0.10, 0.96))))
-            st_lo = _emit_stroke(u_lo_world, dz_lo_line, fdc_lo, r_lo_th, max(op_lo, 1.4), proud_scale=0.90, taper_lo=0.35)
-            if st_lo is not None:
-                parts.append(st_lo)
-
-    # 2c. Optional thin double-eyelid crease line above the upper lash
-    if bool(p_cfg.get("draw_upper_crease", False)):
-        cr_alpha = float(p_cfg.get("crease_alpha", 0.45)) * (1.0 - 0.55 * blink)
-        if cr_alpha > 0.05:
-            u_cr_side = np.linspace(-0.72, 0.84, 52, dtype=np.float32) * u_max
-            u_cr_world = u_cr_side * side_sgn
-            cr_off = float(p_cfg.get("crease_offset_rz", 0.30)) * rz * (1.0 - 0.45 * blink)
-            dz_cr = _upper_open_z(u_cr_world) * (1.0 - 0.35 * blink) + _lower_open_z(u_cr_world) * (0.35 * blink) + cr_off
-            cr_rgb = np.clip(ink_rgb * 1.35 + 0.16, 0.14, 0.55)
-            fdc_cr = (cr_rgb - 0.5) / SH_C0
-            r_cr_th = r_thick_base * 0.34
-            op_cr = float(np.log(np.clip(cr_alpha, 0.10, 0.85) / (1.0 - np.clip(cr_alpha, 0.10, 0.85))))
-            st_cr = _emit_stroke(u_cr_world, dz_cr, fdc_cr, r_cr_th, max(op_cr, 0.6), proud_scale=0.75, taper_lo=0.30)
-            if st_cr is not None:
-                parts.append(st_cr)
+        lash_out = np.zeros(len(dx_k), dtype=dtype)
+        lash_out["x"] = cx + dx_k
+        lash_out["y"] = y_l
+        lash_out["z"] = cz + dz_k
+        lash_out["f_dc_0"], lash_out["f_dc_1"], lash_out["f_dc_2"] = fdc_l[0], fdc_l[1], fdc_l[2]
+        lash_out["opacity"] = op_l
+        lash_out["scale_0"] = np.log(r_lash_along)
+        lash_out["scale_1"] = np.log(r_lash_thick)
+        lash_out["scale_2"] = np.log(r_lash_depth)
+        lash_out["rot_0"], lash_out["rot_1"], lash_out["rot_2"], lash_out["rot_3"] = rot_l[:, 0], rot_l[:, 1], rot_l[:, 2], rot_l[:, 3]
+        parts.append(lash_out)
 
     return np.concatenate(parts, axis=0) if parts else np.zeros(0, dtype=dtype)
 
@@ -556,8 +368,6 @@ def apply_blink_to_master(
     cols: dict,
     bL: float,
     bR: float,
-    eye_style: dict | None = None,
-    cfg: dict | None = None,
 ) -> np.ndarray:
     """Apply clean blink/wink to master PLY: hides static upper eyelash/socket rim & generates moving eyelid shell."""
     xyz = np.column_stack([master["x"], master["y"], master["z"]]).astype(np.float32)
@@ -574,8 +384,6 @@ def apply_blink_to_master(
 
     is_skin = detect_face_skin_mask(xyz, rgb, is_body, surf_L, surf_R, prop["face_z_range"])
     skin_xyz, skin_fdc = xyz[is_skin], fdc[is_skin]
-    skin_rgb_med = np.clip(0.5 + SH_C0 * np.median(skin_fdc, axis=0), 0.0, 1.0) if len(skin_fdc) else np.array([0.85, 0.72, 0.65], dtype=np.float32)
-    skin_lum_med = float(0.299 * skin_rgb_med[0] + 0.587 * skin_rgb_med[1] + 0.114 * skin_rgb_med[2])
     skin_sc = float(np.exp(np.median(master["scale_0"][is_skin])))
     rx_e, rz_e = float(prop["eyelid_shell_rx_rz"][0]), float(prop["eyelid_shell_rx_rz"][1])
 
@@ -583,38 +391,11 @@ def apply_blink_to_master(
     dz_cap_R = detect_lash_ceiling_dz(xyz, rgb, is_body, surf_R, rx_e, rz_e)
     dz_cap = 0.5 * (dz_cap_L + dz_cap_R)
 
-    _, p_cfg = get_eye_preset(cfg, eye_style)
-    op_body = 1.0 / (1.0 + np.exp(-np.clip(master["opacity"], -20, 20)))
-    head_ref_xyz = xyz[is_body & (op_body > 0.30)]
-
     base = master.copy()
-    for side_name, bval, pos_e, sc_c, is_eye_m in (
-        ("eye_L", bL, pos_L, surf_L, is_eye_L),
-        ("eye_R", bR, pos_R, surf_R, is_eye_R),
-    ):
-        # For crisp open-aperture styles (e.g. anime_sharp), clear any stray foreground body/skin splats
-        # lingering directly inside (or bleeding via large Gaussian radius into) the open eye slit in front of the eyeball.
-        if bool(p_cfg.get("open_eyelid_mask", False)):
-            dx_a = (xyz[:, 0] - sc_c[0]) / max(rx_e * 0.92, 1e-5)
-            dz_a = xyz[:, 2] - sc_c[2]
-            y_eye_front = float(pos_e[1]) - r_eye
-            sp_r = np.maximum(np.exp(master["scale_0"]), np.exp(master["scale_2"]))
-            z_lo_slit = float(prop["eyelid_lash_top_bottom_z"][1])
-            z_hi_slit = float(prop["eyelid_lash_top_bottom_z"][0])
-            in_slit_veil = (
-                is_body
-                & (np.abs(dx_a) <= 1.0)
-                & (dz_a + sp_r * 1.6 >= z_lo_slit * 0.90)
-                & (dz_a - sp_r * 1.2 <= z_hi_slit * 0.90)
-                & (xyz[:, 1] <= y_eye_front + r_eye * 0.35)
-                & (xyz[:, 1] >= y_eye_front - r_eye * 1.25)
-                & (is_skin | (lum > skin_lum_med * 0.62))
-            )
-            base["opacity"][in_slit_veil] = -12.0
-
+    for bval, sc_c, is_eye_m in ((bL, surf_L, is_eye_L), (bR, surf_R, is_eye_R)):
         if bval > 0.05:
             # Retract eyeball slightly back during blink, hide completely when closed
-            base["y"][is_eye_m] += (r_eye * 0.35) * bval
+            base["y"][is_eye_m] += max(r_eye * 0.30, 0.0030) * bval
             if bval >= 0.92:
                 base["opacity"][is_eye_m] = -12.0
             # Hide the FULL static upper eyelash & socket rim up to dz_cap * 1.12 (strictly below eyebrow!)
@@ -627,68 +408,29 @@ def apply_blink_to_master(
                 & (xyz[:, 1] < sc_c[1] + r_eye * 0.95)
                 & (dz_rel >= -rz_e * 0.90)
                 & (dz_rel <= dz_cap * 1.12)
-                & ((~is_skin) | (lum < skin_lum_med * 0.78))
+                & ((~is_skin) | (lum < 0.62))
             )
             base["opacity"][in_static_lash] = -12.0
 
-    q_L = bones["eye_L"]["meta"].get("face_quad_coef")
-    q_R = bones["eye_R"]["meta"].get("face_quad_coef")
-    yaw_L = float(bones["eye_L"]["meta"].get("cheek_yaw_deg", 0.0))
-    pit_L = float(bones["eye_L"]["meta"].get("cheek_pitch_deg", 0.0))
-    yaw_R = float(bones["eye_R"]["meta"].get("cheek_yaw_deg", 0.0))
-    pit_R = float(bones["eye_R"]["meta"].get("cheek_pitch_deg", 0.0))
-    lid_L = build_eyelid_shell(
-        pos_L, surf_L, skin_xyz, skin_fdc, skin_sc, bL, master.dtype,
-        prop["eyelid_shell_rx_rz"], prop["eyelid_lash_top_bottom_z"], cols["lash_rgb"],
-        dz_top_cap=dz_cap_L, face_quad_coef=q_L, always_draw_lash=True,
-        eye_style=eye_style, eye_radius=r_eye, ref_xyz=head_ref_xyz, side="eye_L", preset_params=p_cfg,
-        cheek_yaw_deg=yaw_L, cheek_pitch_deg=pit_L,
-    )
-    lid_R = build_eyelid_shell(
-        pos_R, surf_R, skin_xyz, skin_fdc, skin_sc, bR, master.dtype,
-        prop["eyelid_shell_rx_rz"], prop["eyelid_lash_top_bottom_z"], cols["lash_rgb"],
-        dz_top_cap=dz_cap_R, face_quad_coef=q_R, always_draw_lash=True,
-        eye_style=eye_style, eye_radius=r_eye, ref_xyz=head_ref_xyz, side="eye_R", preset_params=p_cfg,
-        cheek_yaw_deg=yaw_R, cheek_pitch_deg=pit_R,
-    )
+    lid_L = build_eyelid_shell(pos_L, surf_L, skin_xyz, skin_fdc, skin_sc, bL, master.dtype, prop["eyelid_shell_rx_rz"], prop["eyelid_lash_top_bottom_z"], cols["lash_rgb"], dz_top_cap=dz_cap)
+    lid_R = build_eyelid_shell(pos_R, surf_R, skin_xyz, skin_fdc, skin_sc, bR, master.dtype, prop["eyelid_shell_rx_rz"], prop["eyelid_lash_top_bottom_z"], cols["lash_rgb"], dz_top_cap=dz_cap)
     return np.concatenate([base, lid_L, lid_R], axis=0)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=None)
-    ap.add_argument("--master", default=None, help="Input merged PLY (default: outputs/step5_merged.ply, fallback v1/master.ply)")
-    ap.add_argument("--skeleton", default=None, help="Input skeleton JSON (default: outputs/step2_skeleton.json, fallback v1/rig_skeleton.json)")
-    ap.add_argument("--out-dir", default=None, help="Optional Z-up output directory (default: 04_face/eyes)")
     args = ap.parse_args()
     cfg = load_config(args.config)
-    work_dir = Path(args.config).resolve().parent if args.config else Path(cfg["work_dir"])
+    work_dir = Path(cfg["work_dir"])
     ver_dir = work_dir / "packages" / cfg["asset_id"] / cfg["version"]
-    out_zup_dir = Path(args.out_dir) if args.out_dir else (work_dir / "04_face" / "eyes")
-    out_zup_dir.mkdir(parents=True, exist_ok=True)
     frames_dir = resolve_spark_dir(work_dir) / "frames"
     frames_dir.mkdir(parents=True, exist_ok=True)
     prop, cols = cfg["proportions"], cfg["colors"]
 
-    if args.master:
-        master_p = Path(args.master)
-    elif (work_dir / "outputs" / "step5_merged.ply").exists():
-        master_p = work_dir / "outputs" / "step5_merged.ply"
-    else:
-        master_p = ver_dir / "master.ply"
-
-    if args.skeleton:
-        skel_p = Path(args.skeleton)
-    elif (work_dir / "outputs" / "step2_skeleton.json").exists():
-        skel_p = work_dir / "outputs" / "step2_skeleton.json"
-    else:
-        skel_p = ver_dir / "rig_skeleton.json"
-
-    master, _ = read_ply(master_p)
-    skel = json.loads(skel_p.read_text(encoding="utf-8"))
+    master, _ = read_ply(ver_dir / "master.ply")
+    skel = json.loads((ver_dir / "rig_skeleton.json").read_text(encoding="utf-8"))
     bones = skel["bones"]
-    prop = dict(prop)
-    prop.update({k: v for k, v in (skel.get("eye_geometry") or {}).items() if v is not None})
 
     R_spark_obj = Rotation.from_euler("x", 90.0, degrees=True)
     R_spark = R_spark_obj.as_matrix().astype(np.float32)
@@ -708,10 +450,9 @@ def main():
         return out
 
     for fn, bL, bR in [("shell_open.ply", 0.0, 0.0), ("shell_closed.ply", 1.0, 1.0), ("shell_wink.ply", 1.0, 0.0)]:
-        merged = apply_blink_to_master(master, bones, prop, cols, bL, bR, eye_style=skel.get("eye_style"), cfg=cfg)
-        write_ply(out_zup_dir / fn, merged)
+        merged = apply_blink_to_master(master, bones, prop, cols, bL, bR)
         write_ply(frames_dir / fn, to_spark(merged))
-        print(f"Wrote {fn}: total={len(merged)} -> {out_zup_dir / fn}")
+        print(f"Wrote {fn}: total={len(merged)}")
 
 
 if __name__ == "__main__":

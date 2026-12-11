@@ -232,33 +232,6 @@ def check_3d_floaters(xyz_opaque: np.ndarray, max_floater_ratio: float = 0.005) 
     }
 
 
-def check_gate1_face_sculpt(
-    data: np.ndarray,
-    design_path: Path,
-    landmarks_path: Path,
-    cfg: dict | None = None,
-    render_front_path: Path | None = None,
-    max_contour_err_pct: float = 16.0,
-    min_cheek_wrap_pct: float = 3.0,
-    min_depth_span_pct: float = 15.0,
-) -> tuple[dict, list[str]]:
-    """Gate 1 face-geometry diagnostic (Stage 3, measurement-only): verifies 3D facial convexity/depth
-    sanity AND (when render_front_path is given) 2D-design vs 2D-render frontal cheek/jaw contour
-    using the unified CIE Lab skin model (`face_metrics.py`) BEFORE Stage 4 adds dynamic eyes/mouth."""
-    from face_metrics import evaluate_face_geometry
-
-    return evaluate_face_geometry(
-        data,
-        design_path,
-        landmarks_path,
-        cfg=cfg,
-        render_front_path=render_front_path,
-        max_contour_err_pct=max_contour_err_pct,
-        min_cheek_wrap_pct=min_cheek_wrap_pct,
-        min_depth_span_pct=min_depth_span_pct,
-    )
-
-
 def run_gate1(args) -> int:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -325,30 +298,13 @@ def run_gate1(args) -> int:
             is_bust=False,
         )
         if design_match.get("render_top_clipped"):
-            failures.append("Gate 1 render_front is top-clipped (hat/head cut off at y=0 — pull camera back for accurate 1:1 proportion check)")
+            failures.append("Gate 2 render_front is top-clipped (hat/head cut off at y=0 — pull camera back for accurate 1:1 proportion check)")
         max_stretch = float(args.max_stretch_pct)
         if abs(design_match["vertical_stretch_pct"]) > max_stretch:
             failures.append(
                 f"Design proportion mismatch (stretch/squash): {design_match['vertical_stretch_pct']:+.1f}% "
                 f"(exceeds +/-{max_stretch:.1f}% tolerance)"
             )
-
-    # Gate 1 Stage-3 face geometry check (frontal cheek/jaw contour + 3D convexity/depth sanity)
-    face_sculpt = None
-    lm_path = Path(args.design_landmarks) if args.design_landmarks else (
-        (Path(args.design).parent / "landmarks.json") if args.design else None
-    )
-    if args.design and Path(args.design).exists() and lm_path and lm_path.exists():
-        face_sculpt, face_fails = check_gate1_face_sculpt(
-            data,
-            Path(args.design),
-            lm_path,
-            cfg=cfg,
-            render_front_path=Path(args.render_front) if (args.render_front and Path(args.render_front).exists()) else None,
-            max_contour_err_pct=float(qa_cfg.get("max_face_contour_err_pct", args.max_face_contour_err_pct)),
-            min_cheek_wrap_pct=float(qa_cfg.get("min_cheek_wrap_pct", args.min_cheek_wrap_pct)),
-        )
-        failures.extend(face_fails)
 
     report = {
         "validator": "verify_gate.py",
@@ -358,7 +314,6 @@ def run_gate1(args) -> int:
         "inputs": {
             "ply": str(ply_path),
             "design": str(args.design),
-            "design_landmarks": str(lm_path) if (lm_path and lm_path.exists()) else None,
             "render_4view": str(args.render_4view),
             "render_front": str(args.render_front) if args.render_front else None,
         },
@@ -370,7 +325,6 @@ def run_gate1(args) -> int:
             "floaters": floater_stats,
             "posture_side_view": posture,
             "design_1to1_match": design_match,
-            "face_sculpt": face_sculpt,
         },
         "evidence_image": str(evidence_path) if evidence_path.exists() else None,
         "overlay_image": design_match["overlay_image"] if design_match else None,
@@ -768,10 +722,6 @@ def main():
     # Shared / Gate 1 & 2 args
     ap.add_argument("--ply", default=None, help="PLY file to validate (Gate 1 normalized or Gate 2 master)")
     ap.add_argument("--design", default=None, help="Original 2D design reference image (front_raw.png)")
-    ap.add_argument("--design-landmarks", default=None, help="Optional 01_input/landmarks.json for Gate 1 face contour & 3D convexity check (auto-detected beside --design if omitted)")
-    ap.add_argument("--max-face-contour-err-pct", type=float, default=16.0, help="Gate 1 max allowed cheek/jaw width mismatch vs 2D design %% (default: 16.0)")
-    ap.add_argument("--min-cheek-wrap-pct", type=float, default=3.0, help="Gate 1 min 3D cheek wrap convexity %% of eye-chin span (default: 3.0)")
-    ap.add_argument("--max-face-depth-err-pct", type=float, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--render-4view", default=None, help="Gate 1 4-view render image")
     ap.add_argument("--render-front", default=None, help="Front render (full-body for Gate 1, bust for Gate 2) for 1:1 design overlay & anti-stretch check")
     ap.add_argument("--max-stretch-pct", type=float, default=10.0, help="Max allowed vertical stretch/squash %% vs design (default: 10.0)")

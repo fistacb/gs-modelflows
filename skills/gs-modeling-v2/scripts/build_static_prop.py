@@ -11,7 +11,7 @@ Outputs:
     preview_8view.png  # Optional 8-view turnaround sheet (when --render-qa is passed)
 
 Usage:
-  python skills/gs-modeling/scripts/build_static_prop.py \
+  python skills/gs-modeling-v2/scripts/build_static_prop.py \
       --ply work/chest-01/03_body/prop.ply \
       --out-dir work/chest-01/v1_prop \
       --name treasure_chest --category chest \

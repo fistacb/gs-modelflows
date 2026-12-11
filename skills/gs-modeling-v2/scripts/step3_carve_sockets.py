@@ -4,7 +4,6 @@ import sys
 from pathlib import Path
 import numpy as np
 from ply_io import read_ply, write_ply
-from eye_presets import get_eye_preset
 
 
 def main():
@@ -20,23 +19,14 @@ def main():
     fdc = np.column_stack([data["f_dc_0"], data["f_dc_1"], data["f_dc_2"]]).astype(np.float32)
     rgb = np.clip(0.5 + 0.28209479177387814 * fdc, 0.0, 1.0)
     lum = 0.299 * rgb[:, 0] + 0.587 * rgb[:, 1] + 0.114 * rgb[:, 2]
-    skin_rgb_ref = np.asarray(skel.get("eye_style", {}).get("skin_rgb_3d", [0.85, 0.72, 0.64]), dtype=np.float32)
-    skin_lum_ref = float(0.299 * skin_rgb_ref[0] + 0.587 * skin_rgb_ref[1] + 0.114 * skin_rgb_ref[2])
-    is_reddish_dark = (lum < skin_lum_ref * 0.78) & ((rgb[:, 0] - rgb[:, 2]) > 0.07)
-
-    preset_name, preset_params = get_eye_preset(None, skel.get("eye_style", {}))
-    opening_aspect_z = float(preset_params.get("opening_aspect_z", 1.0))
-    open_mask_preset = bool(preset_params.get("open_eyelid_mask", False))
+    is_reddish_dark = (lum < 0.60) & ((rgb[:, 0] - rgb[:, 2]) > 0.07)
 
     exclude = np.zeros(len(data), dtype=bool)
     counts = {}
     for eye_name in ("eye_L", "eye_R"):
         meta = skel["bones"][eye_name]["meta"]
         c = np.array(meta["carve_center"], dtype=np.float32)
-        r = np.array(meta["exclusion_radius"], dtype=np.float32).copy()
-        # Avoid over-carving vertically on sleek/narrow eye styles when exclusion_radius wasn't already narrowed
-        if opening_aspect_z < 0.99 and r[2] > r[0] * 0.65:
-            r[2] = max(r[2] * opening_aspect_z, r[0] * 0.42)
+        r = np.array(meta["exclusion_radius"], dtype=np.float32)
         norm_dist2 = np.sum(((xyz - c[None, :]) / r[None, :]) ** 2, axis=1)
         # Protect original thick upper eyelashes (z_top) and lower eyelid cheek rim (z_bot)
         z_top_protect = c[2] + r[2] * 0.72
@@ -63,24 +53,18 @@ def main():
     sc_n = np.exp(carved["scale_0"])
     eye_style = skel.get("eye_style", {})
     lash_ref = np.asarray(eye_style.get("lash_rgb", [0.28, 0.16, 0.14]), dtype=np.float32)
-    skin_ref_3d = eye_style.get("skin_rgb_3d")
-    skin_ref_arr = np.asarray(skin_ref_3d, dtype=np.float32) if skin_ref_3d is not None else None
     neutralized_upper = 0
     for eye_name in ("eye_L", "eye_R"):
         meta = skel["bones"][eye_name]["meta"]
         sc = np.array(meta["surface_center"], dtype=np.float32)
         r = np.array(meta["exclusion_radius"], dtype=np.float32)
         q_coef = meta.get("face_quad_coef")
-        # Sample clean local cheek skin right below the eye (character-adaptive via skin_rgb_3d!)
-        if skin_ref_arr is not None:
-            is_skin_tone = np.linalg.norm(rgb_n - skin_ref_arr[None, :], axis=1) < 0.24
-        else:
-            is_skin_tone = (lum_n > 0.35) & (rgb_n[:, 0] >= rgb_n[:, 2] + 0.01)
+        # Sample clean local cheek skin right below the eye
         m_sk = (
-            (op_n > 0.30) & is_skin_tone
+            (op_n > 0.30) & (lum_n > 0.55) & (rgb_n[:, 0] >= rgb_n[:, 2] + 0.02)
             & (np.abs(xyz_n[:, 0] - sc[0]) < r[0] * 1.6)
             & (xyz_n[:, 2] > sc[2] - r[2] * 2.2) & (xyz_n[:, 2] < sc[2] - r[2] * 0.5)
-            & (xyz_n[:, 1] < sc[1] + r[1] * 1.25)
+            & (xyz_n[:, 1] < sc[1] + 0.018)
         )
         if m_sk.sum() >= 10:
             sk_rgb = np.median(rgb_n[m_sk], axis=0).astype(np.float32)
@@ -106,12 +90,12 @@ def main():
             d_skin = np.linalg.norm(rgb_n - sk_rgb[None, :], axis=1)
             is_lash_tone = (d_lash < d_skin * 1.15) | (lum_n < sk_lum - max(0.24 * sk_lum, 3.0 * sk_std))
 
-            # Inner band (direct upper lash arch, z/rz in [0.35, 0.95]): neutralize ONLY old lash smudge
-            # right on the upper socket rim, strictly protecting eyebrows & bangs above z/rz > 0.95!
-            in_depth = (xyz_n[:, 1] >= y_face - max(3.2 * sk_scale, r[0] * 0.65)) & (xyz_n[:, 1] <= y_face + r[1] * 1.15)
+            # Inner band (direct upper lash arch, z/rz in [0.35, 1.32]): neutralize old lash smudge completely,
+            # while keeping real eyebrows above z/rz > 1.36 untouched!
+            in_depth = (xyz_n[:, 1] >= y_face - max(3.2 * sk_scale, 0.0060)) & (xyz_n[:, 1] <= y_face + 0.016)
             m_old_lash = (
-                (np.abs(dx_q) < r[0] * 1.05)
-                & (dz_q >= r[2] * 0.35) & (dz_q <= r[2] * 0.95)
+                (np.abs(dx_q) < r[0] * 1.24)
+                & (dz_q >= r[2] * 0.35) & (dz_q <= r[2] * 1.32)
                 & in_depth
                 & (is_lash_tone | (lum_n < sk_lum * 0.80))
             )
@@ -123,28 +107,23 @@ def main():
     if neutralized_upper > 0:
         print(f"[SocketCleanup] Neutralized {neutralized_upper} old upper-lash/crease splats to forehead skin (adaptive)")
 
-    # Add smooth cheek-fitted lower-eyelid blend cushion on cel/doll styles (skip on realistic where
-    # natural sculpted lower orbital shading must be preserved without pasting bright cheekbone color into the socket!).
+    # Add smooth cheek-fitted lower-eyelid blend cushion so there is zero indentation under the eyes
     op_c = 1.0 / (1.0 + np.exp(-np.clip(carved["opacity"], -20, 20)))
     cx_c, cy_c, cz_c = carved["x"], carved["y"], carved["z"]
     fdc_c = np.column_stack([carved["f_dc_0"], carved["f_dc_1"], carved["f_dc_2"]]).astype(np.float32)
     rgb_c = np.clip(0.5 + 0.28209479177387814 * fdc_c, 0.0, 1.0)
     lum_c = 0.299 * rgb_c[:, 0] + 0.587 * rgb_c[:, 1] + 0.114 * rgb_c[:, 2]
     cushions = []
-    for eye_name, side_sgn in ((("eye_L", +1.0), ("eye_R", -1.0)) if preset_name not in ("realistic", "beast") else ()):
+    for eye_name, side_sgn in (("eye_L", +1.0), ("eye_R", -1.0)):
         meta = skel["bones"][eye_name]["meta"]
         sc = np.array(meta["surface_center"], dtype=np.float32)
         r = np.array(meta["exclusion_radius"], dtype=np.float32)
         sx, sy, sz = float(sc[0]), float(sc[1]), float(sc[2])
-        if skin_ref_arr is not None:
-            is_ch_skin = np.linalg.norm(rgb_c - skin_ref_arr[None, :], axis=1) < 0.24
-        else:
-            is_ch_skin = (lum_c > 0.35) & (rgb_c[:, 0] >= rgb_c[:, 2] + 0.01)
         m_ch = (
-            (op_c > 0.30) & is_ch_skin
+            (op_c > 0.30) & (lum_c > 0.72) & (rgb_c[:, 0] > rgb_c[:, 2] + 0.04)
             & (np.abs(cx_c - sx) < r[0] * 1.6)
             & (cz_c > sz - r[2] * 2.4) & (cz_c < sz - r[2] * 0.55)
-            & (cy_c < sy + r[1] * 1.25) & (cy_c > sy - r[1] * 1.55)
+            & (cy_c < sy + 0.018) & (cy_c > sy - 0.022)
         )
         if m_ch.sum() >= 20:
             skin_rgb = np.median(rgb_c[m_ch], axis=0).astype(np.float32)
@@ -158,10 +137,7 @@ def main():
             for v in vs:
                 for u in us:
                     dx_p = side_sgn * u * rx_c
-                    # Keep the cheek cushion strictly below the lower iris/aperture rim (0.92 sharp, 0.86 doll)
-                    # so it never covers the lower crescent glow of round doll eyes!
-                    cush_top_k = 0.92 if open_mask_preset else 0.86
-                    z_top = sz - rz_c * cush_top_k - rz_c * 0.10 * (1.0 - u ** 2) + rz_c * 0.06 * u
+                    z_top = sz - rz_c * 0.60 - rz_c * 0.10 * (1.0 - u ** 2) + rz_c * 0.06 * u
                     z_bot = z_top - rz_c * 0.45
                     dz_p = (z_bot + v * (z_top - z_bot)) - sz
                     y_fit = float(coef[0] + coef[1] * dx_p + coef[2] * dz_p + coef[3] * (dx_p ** 2) + coef[4] * (dz_p ** 2))
