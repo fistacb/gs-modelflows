@@ -10,10 +10,10 @@
 
 座標は正面原画の左上を原点、右をx、下をy、手前をzとする。全軸を原画ピクセル単位で表す。直交投影で、標準ではIDOLのyawとpitch、原画のアルファ50%の外接矩形、モデルの不透明度0.1超の中心高さの0.1〜99.9パーセンタイルで仮登録する。背景なしのRGBAを推奨。不透過の背景や大きな外れ点がある場合は、見える同一部位の長さと位置を使い、`registration.pixels_per_unit` と `registration.origin` を設定する。原点は世界座標ゼロを投影した[x,y,z]。qa.jsonのbasisをBとして `p = B @ xyz * pixels_per_unit + origin`。登録変更後は点を選び直す。
 
-各段階のNPZには `xyz, rgb, opacity` を保存。RGBと不透明度は0〜1。以下は合成例の範囲検索。候補数と色・位置を確認し、装飾や同じ画素の前後を取り違えない。実際の選択は手動。保護するrawの点番号はトップレベルの `freeze` 配列へ。中心と属性を固定するが、他の点の重なりによる見えの変化は別途確認する。
+各段階のNPZには `xyz, rgb, opacity` を保存。RGBと不透明度は0〜1。以下は合成例の範囲検索。候補数と色・位置を確認し、装飾や同じ画素の前後を取り違えない。実際の選択は手動。保護するrawの点番号はトップレベルの `freeze` 配列へ。中心と属性を固定するが、他の点の重なりによる見えの変化は別途確認する。点番号を指定する項目（`freeze`、`face.observed.replace`、`fringe.observed.ids`、`hair[].observed.start` / `end`）には、整数配列のほか設定ファイル基準の `.npy` / `.json` / `.txt` パス文字列も指定できる。点数が多いときは `--out` でファイル保存してパス参照を使うと、JSON肥大化と標準出力の膨張を防げる（参照ファイルのSHA-256は `qa.json` の `id_files` に記録される）。
 
 ```sh
-python scripts/select_points.py work/project/pass01/raw.npz 0 0 -10 80 80 10 --limit 50
+python scripts/select_points.py work/project/pass01/raw.npz 0 0 -10 80 80 10 --out work/project/ids/region.npy
 ```
 
 ## 輪郭と前髪
@@ -37,4 +37,4 @@ hair は束ごとのリスト。observed.start と end は根元と相手の断�
 
 ## QA
 
-`qa` 以下で一辺の偶数size、中心focus [x,y,z]、正方形の一辺span、回転のフレーム数framesを指定できる。frames=0は静止画のみ。動画は16fps、CPUで全段階を描くため重い。qa.pngの各タイルは上に24pxのラベルがある。タイル内ラベル下の画素に対し、正面は `xy = focus[:2] + (pixel - (size-1)/2)*span/size`。拡大時に画角を調整したら同じ設定で前後を比較する。カメラの初期値はraw基準のため補正後に切れがないか確認。数値や内部のハッシュは品質の証明ではない。
+`qa` 以下で一辺の偶数size、中心focus [x,y,z]、正方形の一辺span、回転のフレーム数frames、描画対象を絞る `stages`（例：`["raw", "final"]`、省略時は全段階）を指定できる。frames=0は静止画のみ。動画は16fps、CPUで全段階を描くため重い。qa.pngの各タイルは上に24pxのラベルがある。タイル内ラベル下の画素に対し、正面は `xy = focus[:2] + (pixel - (size-1)/2)*span/size`。拡大時に画角を調整したら同じ設定で前後を比較する。カメラの初期値はraw基準のため補正後に切れがないか確認。数値や内部のハッシュは品質の証明ではない。

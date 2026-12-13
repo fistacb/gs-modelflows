@@ -1,4 +1,7 @@
 """All geometry is in registered front pixels, with positive depth toward the camera."""
+import hashlib
+import json
+from pathlib import Path
 import numpy as np
 from scipy.interpolate import CubicSpline, PchipInterpolator
 from scipy.ndimage import map_coordinates
@@ -39,13 +42,39 @@ def pack(v, ids, p, cov, basis, scale, origin):
         v[f"rot_{i}"][ids] = quat[:, i]
 
 
-def indices(values, n, empty=False):
-    a = np.asarray(values)
+def indices(values, n, empty=False, base=None, record=None):
+    if isinstance(values, (str, Path)):
+        path = (Path(base) / values if base is not None else Path(values)).resolve()
+        check(path.is_file(), f"ID file not found: {values}")
+        suffix = path.suffix.lower()
+        if suffix == ".npy":
+            a = np.load(path, allow_pickle=False)
+        elif suffix == ".json":
+            raw = json.loads(path.read_text(encoding="utf-8-sig"))
+            if isinstance(raw, dict) and "ids" in raw:
+                raw = raw["ids"]
+            a = np.asarray(raw)
+        elif suffix == ".txt":
+            tokens = []
+            for line in path.read_text(encoding="utf-8-sig").splitlines():
+                line = line.split("#", 1)[0].strip()
+                if line:
+                    tokens.extend(tok for tok in line.replace(",", " ").split() if tok)
+            try:
+                a = np.array([int(tok) for tok in tokens], dtype=int)
+            except ValueError as e:
+                raise ValueError(f"invalid integer in ID file: {values}") from e
+        else:
+            raise ValueError(f"unsupported ID file format (use .npy, .json, or .txt): {values}")
+        if record is not None:
+            record[str(values)] = hashlib.sha256(path.read_bytes()).hexdigest()
+    else:
+        a = np.asarray(values)
     if empty and not a.size:
         return np.empty(0, int)
     check(a.ndim == 1 and a.dtype.kind in "iu" and len(a) and
           a.min() >= 0 and a.max() < n and len(np.unique(a)) == len(a), "invalid point IDs")
-    return a
+    return a.astype(int, copy=False)
 
 
 def warp(v, frame, ids, transform):
@@ -63,7 +92,7 @@ def warp(v, frame, ids, transform):
                 max_motion=float(np.linalg.norm(moved - u, axis=1).max()))
 
 
-def deform(v, frame, cfg, fringe=False, frozen=()):
+def deform(v, frame, cfg, fringe=False, frozen=(), base=None, record=None):
     obs, prior = cfg["observed"], cfg["assumed"]
     rows = np.asarray(obs["matches"], float)
     radius = float(prior["radius"])
@@ -90,7 +119,7 @@ def deform(v, frame, cfg, fringe=False, frozen=()):
         return np.vstack([chunk + kernel(chunk) @ weights
                           for chunk in np.array_split(u, 1 + len(u)//4096)])
 
-    ids = indices(obs["ids"], len(v)) if fringe else np.arange(len(v))
+    ids = indices(obs["ids"], len(v), base=base, record=record) if fringe else np.arange(len(v))
     ids = np.setdiff1d(ids, frozen)
     check(len(ids)>0, "no unlocked points")
     return warp(v, frame, ids, transform)
@@ -123,7 +152,7 @@ def sample(image, x, y):
                      for c in image.transpose(2, 0, 1)[:3]], axis=-1)
 
 
-def face(v, frame, cfg, front, side, out):
+def face(v, frame, cfg, front, side, out, base=None, record=None):
     obs, prior = cfg["observed"], cfg["assumed"]
     rows = np.asarray(obs["sections"], float)
     check(rows.ndim == 2 and len(rows) >= 4 and rows.shape[1] == 6,
@@ -167,14 +196,14 @@ def face(v, frame, cfg, front, side, out):
                                 curve(sy)+(H-Y[:, None])/ratio)*blend
     np.savez(out/"surface.npz", xyz=surface, normals=unit(np.cross(
         np.gradient(surface, axis=1), np.gradient(surface, axis=0))))
-    drop = indices(obs["replace"], len(v), empty=True)
+    drop = indices(obs["replace"], len(v), empty=True, base=base, record=record)
     return append_surface(np.delete(v, drop), frame, surface, rgb, prior["opacity"])
 
 
-def join(v, frame, spec):
+def join(v, frame, spec, base=None, record=None):
     obs, prior = spec["observed"], spec["assumed"]
     p, _, colors, _ = unpack(v, *frame)
-    roots = [indices(obs[key], len(v)) for key in ("start", "end")]
+    roots = [indices(obs[key], len(v), base=base, record=record) for key in ("start", "end")]
     a,b = [np.median(p[i], axis=0) for i in roots]
     knots = np.vstack([a, *prior["via"], b])
     distance = np.r_[0, np.cumsum(np.linalg.norm(np.diff(knots, axis=0), axis=1))]

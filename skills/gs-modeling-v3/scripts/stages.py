@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 from plyfile import PlyData, PlyElement
 from scipy.spatial.transform import Rotation
-from geometry import check, unpack, deform, face, join
+from geometry import check, indices, unpack, deform, face, join
 
 
 def sha(path):
@@ -156,7 +156,11 @@ def process(run, out, config):
     qa = cfg.get("qa", {})
     size = int(qa.get("size",512))
     turn = int(qa.get("frames",0))
+    qa_stages = qa.get("stages")
     check(64 <= size <= 2048 and size%2==0 and (turn==0 or 4<=turn<=720), "invalid QA size or frames")
+    if qa_stages is not None:
+        check(isinstance(qa_stages, list) and len(qa_stages) > 0 and all(isinstance(s, str) for s in qa_stages),
+              "qa.stages must be a non-empty list of stage names")
 
     def capture(name, v):
         cloud = unpack(v,*frame)
@@ -174,10 +178,9 @@ def process(run, out, config):
     view = (size, focus, size/extent)
     report["qa"] = dict(size=size,focus=focus.tolist(),span=extent,frames=turn)
     write(out/"qa.json",report)
-    frozen = np.asarray(cfg.get("freeze",[]))
-    check(not frozen.size or frozen.dtype.kind in "iu", "freeze IDs must be integers")
-    frozen = frozen.astype(int)
-    check(frozen.ndim==1 and np.all((frozen>=0)&(frozen<len(v))), "invalid freeze IDs")
+    base = config.parent if config else None
+    id_files = {}
+    frozen = indices(cfg.get("freeze", []), len(v), empty=True, base=base, record=id_files)
     fixed = v[frozen].copy()
     last = out/"raw.ply"
     for name in order:
@@ -194,19 +197,19 @@ def process(run, out, config):
             check(item["observed"].get("source") and item["assumed"].get("reason"),
                   "document observation source and assumptions")
         if name in ("contour","fringe"):
-            info.update(deform(v,frame,spec,fringe=name=="fringe",frozen=frozen))
+            info.update(deform(v,frame,spec,fringe=name=="fringe",frozen=frozen,base=base,record=id_files))
         elif name=="face":
             profile = config.parent/spec["profile"]
             check(sha(profile)==spec["profile_hash"], "profile hash mismatch")
             shutil.copyfile(profile, out/("profile"+profile.suffix.lower()))
-            drop = np.array(spec["observed"]["replace"],int)
+            drop = indices(spec["observed"]["replace"], len(v), empty=True, base=base, record=id_files)
             check(not np.intersect1d(drop,frozen).size,"cannot replace protected points")
-            v = face(v,frame,spec,front,image(profile),out)
+            v = face(v,frame,spec,front,image(profile),out,base=base,record=id_files)
             frozen -= np.searchsorted(np.sort(drop),frozen)
         else:
             check(len(spec)>0,"empty hair list")
             for strand in spec:
-                v = join(v,frame,strand)
+                v = join(v,frame,strand,base=base,record=id_files)
         check(v[frozen].tobytes()==fixed.tobytes(), "protected points changed")
         cloud = capture(name,v)
         if name == "face":
@@ -216,9 +219,27 @@ def process(run, out, config):
         check(np.array_equal(PlyData.read(last)["vertex"].data,v), "PLY round trip failed")
         info.update(after=len(v),sha256=sha(last))
         report["stages"].append(info)
+        if id_files:
+            report["id_files"] = id_files
         write(out/"qa.json",report)
     shutil.copyfile(last,out/"final.ply")
-    compare(clouds,view,out,[0,45,90,-45],turn)
+    if qa_stages is not None:
+        final_name = clouds[-1][0]
+        available = {name for name, _ in clouds}
+        resolved = []
+        for s in qa_stages:
+            target = final_name if s == "final" else s
+            check(target in available, f"unknown qa.stages entry: {s}")
+            if target not in resolved:
+                resolved.append(target)
+        cloud_map = dict(clouds)
+        render_clouds = [(name, cloud_map[name]) for name in resolved]
+        report["qa"]["stages"] = resolved
+    else:
+        render_clouds = clouds
+    compare(render_clouds,view,out,[0,45,90,-45],turn)
+    if id_files:
+        report["id_files"] = id_files
     report["final_hash"] = sha(out/"final.ply")
     write(out/"qa.json",report)
     print("Saved",out,"- inspect qa.png before accepting")
