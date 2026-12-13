@@ -6,6 +6,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 from plyfile import PlyData, PlyElement
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
@@ -812,36 +814,63 @@ def auto_repair_weights(rig: dict) -> dict:
                     p, W = rig["p"], rig["weights"]
                     bridged_splats = int(len(bi))
 
-    # --- Repair 4: Pose-driven floater pruning (remove non-rigid splats that isolate in mid-air during poses) ---
+    # --- Repair 4: Pose-driven floater pruning via 3D connected-component islands (catches 1..200pt torn clumps!) ---
+    pruned_islands = 0
     if len(p) >= 30:
-        p_up3, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_up))
-        p_wk3, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_walk))
-        k_fl = min(6, len(p))
-        d5_rest = cKDTree(p).query(p, k=k_fl)[0][:, -1]
-        d5_up = cKDTree(p_up3).query(p_up3, k=k_fl)[0][:, -1]
-        d5_wk = cKDTree(p_wk3).query(p_wk3, k=k_fl)[0][:, -1]
-        d5_pose_max = np.maximum(d5_up, d5_wk)
-        # Flag splats that were tightly packed at rest (< 5.5px) but fly out into empty space (> 10.5px, > 2.3x)
-        floater_mask = (~slung_mask) & (d5_rest < 5.5) & (d5_pose_max > 10.5) & (d5_pose_max / np.maximum(d5_rest, 0.5) > 2.3)
-        n_fl = int(floater_mask.sum())
-        max_prune = max(1, int(len(p) * 0.015))
-        if n_fl > max_prune:
-            # Prune only the worst offenders up to safety cap (1.5% of total points)
-            scores = np.where(floater_mask, d5_pose_max, -1.0)
-            top_k = np.argsort(scores)[-max_prune:]
+        non_rigid_idx = np.where(~slung_mask)[0]
+        if len(non_rigid_idx) >= 30:
+            p_up3, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_up))
+            p_wk3, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_walk))
+
+            def find_detached_islands(pts_sub, radius=5.5, max_island_pts=200):
+                n_s = len(pts_sub)
+                pairs = cKDTree(pts_sub).query_pairs(r=radius, output_type="ndarray")
+                if not len(pairs):
+                    return np.zeros(n_s, dtype=bool), 0
+                adj = csr_matrix(
+                    (np.ones(len(pairs) * 2), (np.r_[pairs[:, 0], pairs[:, 1]], np.r_[pairs[:, 1], pairs[:, 0]])),
+                    shape=(n_s, n_s),
+                )
+                n_comp, labels = connected_components(adj, directed=False)
+                counts = np.bincount(labels)
+                main_lbl = int(np.argmax(counts))
+                # Any small disconnected island (< max_island_pts) that is NOT the main body
+                small = (labels != main_lbl) & (counts[labels] < max_island_pts)
+                n_isl = int(np.sum((np.arange(n_comp) != main_lbl) & (counts < max_island_pts)))
+                return small, n_isl
+
+            # Check which points were part of the main body at rest, but detach into small floating islands in poses
+            rest_small, _ = find_detached_islands(p[non_rigid_idx], radius=6.5, max_island_pts=200)
+            up_small, n_isl_up = find_detached_islands(p_up3[non_rigid_idx], radius=5.5, max_island_pts=200)
+            wk_small, n_isl_wk = find_detached_islands(p_wk3[non_rigid_idx], radius=5.5, max_island_pts=200)
+
+            # Flag points that detach into small clumps in either pose (or were already tiny strays)
+            fl_sub = up_small | wk_small | rest_small
+            pruned_islands = n_isl_up + n_isl_wk
             floater_mask = np.zeros(len(p), dtype=bool)
-            floater_mask[top_k] = True
-            n_fl = max_prune
-        if n_fl > 0:
-            keep = ~floater_mask
-            rig["v_base"] = rig["v_base"][keep]
-            rig["p"] = rig["p"][keep]
-            rig["cov"] = rig["cov"][keep]
-            rig["rgb"] = rig["rgb"][keep]
-            rig["op"] = rig["op"][keep]
-            rig["weights"] = rig["weights"][keep]
-            rig["slung_mask"] = slung_mask[keep]
-            pruned_floaters = n_fl
+            floater_mask[non_rigid_idx[fl_sub]] = True
+
+            n_fl = int(floater_mask.sum())
+            max_prune = max(1, int(len(p) * 0.025))
+            if n_fl > max_prune:
+                # Prioritize smallest detached clumps first up to safety cap (2.5% of total points)
+                d5_up = cKDTree(p_up3).query(p_up3, k=min(6, len(p)))[0][:, -1]
+                d5_wk = cKDTree(p_wk3).query(p_wk3, k=min(6, len(p)))[0][:, -1]
+                scores = np.where(floater_mask, np.maximum(d5_up, d5_wk), -1.0)
+                top_k = np.argsort(scores)[-max_prune:]
+                floater_mask = np.zeros(len(p), dtype=bool)
+                floater_mask[top_k] = True
+                n_fl = max_prune
+            if n_fl > 0:
+                keep = ~floater_mask
+                rig["v_base"] = rig["v_base"][keep]
+                rig["p"] = rig["p"][keep]
+                rig["cov"] = rig["cov"][keep]
+                rig["rgb"] = rig["rgb"][keep]
+                rig["op"] = rig["op"][keep]
+                rig["weights"] = rig["weights"][keep]
+                rig["slung_mask"] = slung_mask[keep]
+                pruned_floaters = n_fl
 
     after_diag = diagnose_rig(rig)
     return dict(
@@ -850,6 +879,7 @@ def auto_repair_weights(rig: dict) -> dict:
         smoothed_seam_pairs=smoothed_seam_pairs,
         bridged_seam_splats=bridged_splats,
         pruned_floaters=pruned_floaters,
+        pruned_islands=pruned_islands,
         before_worst_tear_ratio=before_diag["worst_tear_ratio"],
         after_worst_tear_ratio=after_diag["worst_tear_ratio"],
         diagnostics=after_diag,
