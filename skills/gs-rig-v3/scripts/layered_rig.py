@@ -108,6 +108,76 @@ def point_in_poly(xy: np.ndarray, poly_pts) -> np.ndarray:
     return inside
 
 
+def resurface_draped_tube(v_dtype, frame, pts: np.ndarray, cols: np.ndarray, spec: dict) -> np.ndarray:
+    """Fit a smooth periodic Fourier cylindrical surface r(theta, y) to a draped skirt/apron/coat
+    and resample it as a dense, seamless anisotropic Gaussian cloth sheet.
+    """
+    cx = float(np.median(pts[:, 0]))
+    cz = float(np.median(pts[:, 2]))
+    y_min = float(np.percentile(pts[:, 1], 1.0))
+    y_max = float(np.percentile(pts[:, 1], 99.0))
+    y_span = max(y_max - y_min, 1.0)
+
+    dx = pts[:, 0] - cx
+    dz = pts[:, 2] - cz
+    theta_p = np.arctan2(dz, dx)
+    r_p = np.hypot(dx, dz)
+    yn_p = (pts[:, 1] - y_min) / y_span * 2.0 - 1.0  # [-1, 1]
+
+    # Periodic Fourier basis (order 4) x cubic vertical basis -> 9 * 4 = 36 smooth basis functions
+    def design_matrix(th, yn):
+        ang_b = [np.ones_like(th)]
+        for m in range(1, 5):
+            ang_b.extend([np.cos(m * th), np.sin(m * th)])
+        y_b = [np.ones_like(yn), yn, yn ** 2, yn ** 3]
+        return np.column_stack([a * b for a in ang_b for b in y_b])
+
+    A = design_matrix(theta_p, yn_p)
+    # Mild Tikhonov regularization keeps unseen/sparse angles smooth and closed
+    reg = np.eye(A.shape[1]) * 0.8
+    reg[0, 0] = 0.0
+    coef = np.linalg.solve(A.T @ A + reg, A.T @ r_p)
+
+    n_theta = int(spec.get("resurface_theta", 72))
+    n_y = int(spec.get("resurface_y", 26))
+    th_grid = np.linspace(-np.pi, np.pi, n_theta, endpoint=False)
+    y_grid = np.linspace(y_min, y_max, n_y)
+    tt, yy = np.meshgrid(th_grid, y_grid)
+    yyn = (yy - y_min) / y_span * 2.0 - 1.0
+    r_grid = (design_matrix(tt.ravel(), yyn.ravel()) @ coef).reshape(n_y, n_theta)
+    r_lo = max(float(np.percentile(r_p, 5)) * 0.6, 2.0)
+    r_hi = float(np.percentile(r_p, 98)) * 1.12
+    r_grid = np.clip(r_grid, r_lo, r_hi)
+
+    # 3D grid (n_y, n_theta, 3)
+    surf = np.stack([cx + r_grid * np.cos(tt), yy, cz + r_grid * np.sin(tt)], axis=-1)
+    dv = np.gradient(surf, axis=0)
+    du = (np.roll(surf, -1, axis=1) - np.roll(surf, 1, axis=1)) / 2.0
+    normal = np.cross(du, dv)
+    normal /= np.maximum(np.linalg.norm(normal, axis=-1, keepdims=True), 1e-8)
+    thick = np.minimum(np.linalg.norm(du, axis=-1), np.linalg.norm(dv, axis=-1))
+    axes = np.stack([0.65 * du, 0.65 * dv, 0.25 * normal * thick[:, :, None]], axis=-1).reshape(-1, 3, 3)
+    cov = axes @ axes.transpose(0, 2, 1)
+    pos_flat = surf.reshape(-1, 3)
+
+    # Transfer original cloth color smoothly via inverse-distance kNN=5 from original part splats
+    k_c = min(5, len(pts))
+    d_c, idx_c = cKDTree(pts).query(pos_flat, k=k_c)
+    if k_c == 1:
+        d_c, idx_c = d_c[:, None], idx_c[:, None]
+    w_c = 1.0 / np.maximum(d_c, 0.5)
+    w_c /= w_c.sum(axis=1, keepdims=True)
+    rgb_flat = np.einsum("nk,nkc->nc", w_c, cols[idx_c])
+
+    new = np.zeros(len(pos_flat), dtype=v_dtype)
+    se.pack(new, slice(None), pos_flat, cov, *frame)
+    for i in range(3):
+        new[f"f_dc_{i}"] = (np.clip(rgb_flat[:, i], 0.0, 1.0) - 0.5) / se.SH
+    from scipy.special import logit
+    new["opacity"] = logit(np.full(len(pos_flat), float(spec.get("resurface_opacity", 0.96))).clip(0.001, 0.999))
+    return new
+
+
 def make_backing_patch(v_dtype, frame, spec: dict) -> np.ndarray:
     """Create a thin curved occlusion-backing patch (e.g. inner thigh / behind-apron shorts) so legs never expose hollow gaps."""
     cx, cy, cz = [float(v) for v in spec["center"]]
@@ -365,6 +435,8 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
     parts = []
     special_mask = np.zeros(len(v_base), dtype=bool)
     slung_mask = np.zeros(len(v_base), dtype=bool)
+    resurf_chunks = []
+    resurf_drop = np.zeros(len(v_base), dtype=bool)
     reg_pre = plan.get("regions", {})
     arm_ids_R_mapped = None
     arm_ids_L_mapped = None
@@ -388,12 +460,60 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
         if item.get("parent") not in ("shoulder_R", "elbow_R", "shoulder_L", "elbow_L") and item["mode"] != "rooted" and item["name"] != "back_tube":
             mapped = mapped[~arm_guard[mapped]]
         se.check(len(mapped) > 0, f"part {item['name']} has no remaining points")
+        if item["mode"] == "draped" and bool(item.get("resurface", False)):
+            vis_m = mapped[op[mapped] > 0.1]
+            if len(vis_m) >= 24:
+                s_cloth = resurface_draped_tube(v_base.dtype, frame, p[vis_m], rgb[vis_m], item)
+                resurf_drop[mapped] = True
+                resurf_chunks.append((item, s_cloth))
+                continue
         pm = np.zeros(len(v_base), dtype=bool)
         pm[mapped] = True
         special_mask |= pm
         if item["mode"] == "slung":
             slung_mask |= pm
         parts.append(dict(item, ids_mapped=mapped, mask=pm))
+
+    # Apply any resurfaced draped cloth replacements cleanly and remap existing masks/indices
+    if resurf_chunks:
+        keep_r = ~resurf_drop
+        r_map = np.full(len(v_base), -1, dtype=np.int64)
+        r_map[keep_r] = np.arange(int(keep_r.sum()), dtype=np.int64)
+        v_kept = v_base[keep_r]
+        if arm_ids_R_mapped is not None:
+            arm_ids_R_mapped = r_map[arm_ids_R_mapped]
+            arm_ids_R_mapped = arm_ids_R_mapped[arm_ids_R_mapped >= 0]
+        if arm_ids_L_mapped is not None:
+            arm_ids_L_mapped = r_map[arm_ids_L_mapped]
+            arm_ids_L_mapped = arm_ids_L_mapped[arm_ids_L_mapped >= 0]
+        extra_v = [s_cloth for _, s_cloth in resurf_chunks]
+        v_base = np.concatenate([v_kept, *extra_v])
+        p, cov, rgb, op = se.unpack(v_base, *frame)
+        vis = op > 0.1
+        n_tot = len(v_base)
+        special_mask = np.zeros(n_tot, dtype=bool)
+        slung_mask = np.zeros(n_tot, dtype=bool)
+        for pt_item in parts:
+            m_new = r_map[pt_item["ids_mapped"]]
+            m_new = m_new[m_new >= 0]
+            pm = np.zeros(n_tot, dtype=bool)
+            pm[m_new] = True
+            pt_item["ids_mapped"] = m_new
+            pt_item["mask"] = pm
+            special_mask |= pm
+            if pt_item["mode"] == "slung":
+                slung_mask |= pm
+        offset = len(v_kept)
+        for item, s_cloth in resurf_chunks:
+            m_new = np.arange(offset, offset + len(s_cloth), dtype=np.int64)
+            offset += len(s_cloth)
+            pm = np.zeros(n_tot, dtype=bool)
+            pm[m_new] = True
+            special_mask |= pm
+            parts.append(dict(item, ids_mapped=m_new, mask=pm, resurfaced=True))
+        # Preserve original order so parent references (e.g. brush_pocket -> part_skirt_ring_L) stay valid
+        order_names = [it["name"] for it in raw_parts]
+        parts.sort(key=lambda d: order_names.index(d["name"]))
 
     # 3. Layer 0: Skeleton from front-2D measured joints + body-core median depth
     body_core_vis = vis & (~slung_mask)
