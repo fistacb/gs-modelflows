@@ -92,6 +92,42 @@ def smoothstep(t):
     return t * t * (3.0 - 2.0 * t)
 
 
+def point_in_poly(xy: np.ndarray, poly_pts) -> np.ndarray:
+    poly = np.asarray(poly_pts, float).reshape(-1, 2)
+    x, y = xy[:, 0], xy[:, 1]
+    inside = np.zeros(len(xy), dtype=bool)
+    x1, y1 = poly[-1]
+    for i in range(len(poly)):
+        x2, y2 = poly[i]
+        cond = ((y1 > y) != (y2 > y)) & (x < (x2 - x1) * (y - y1) / (y2 - y1 + 1e-12) + x1)
+        inside ^= cond
+        x1, y1 = x2, y2
+    return inside
+
+
+def make_backing_patch(v_dtype, frame, spec: dict) -> np.ndarray:
+    """Create a thin curved occlusion-backing patch (e.g. inner thigh / behind-apron shorts) so legs never expose hollow gaps."""
+    cx, cy, cz = [float(v) for v in spec["center"]]
+    rx, ry, rz = [float(v) for v in spec["radii"]]
+    pitch = float(spec.get("pitch", 2.2))
+    rgb = np.array(spec.get("rgb", [0.36, 0.27, 0.25]), float)
+    n_u = max(6, int(np.ceil(np.pi * rx / pitch)))
+    n_v = max(6, int(np.ceil(2.0 * ry / pitch)))
+    theta = np.linspace(-0.75 * np.pi, 0.75 * np.pi, n_u)
+    ys = np.linspace(cy - ry, cy + ry, n_v)
+    tt, yy = np.meshgrid(theta, ys)
+    xx = cx + rx * np.sin(tt)
+    zz = cz + rz * np.cos(tt)
+    pos = np.stack([xx.ravel(), yy.ravel(), zz.ravel()], axis=-1)
+    nx = np.sin(tt).ravel()
+    ny = np.zeros_like(nx)
+    nz = np.cos(tt).ravel()
+    normal = np.stack([nx, ny, nz], axis=-1)
+    normal /= np.maximum(np.linalg.norm(normal, axis=-1, keepdims=True), 1e-8)
+    cols = np.broadcast_to(rgb, (len(pos), 3)).copy()
+    return se.make_patch_splats(v_dtype, frame, pos, normal, pitch, pitch, cols, np.full(len(pos), 0.94))
+
+
 def fk_transforms(bones: dict, local_rots_deg: dict) -> dict:
     world_R, world_pos = {}, {}
     for name, b in bones.items():
@@ -248,34 +284,55 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
         part_pts = p[part["mask"] & vis] if (part["mask"] & vis).any() else p[part["mask"]]
         diag = classify_attachment(part_pts, core_pts)
         bname = f"part_{part['name']}"
-        if "anchor" in part:
-            anchor = [float(x) for x in part["anchor"]]
-        elif part["mode"] == "draped":
+        if part["mode"] == "draped" and bool(part.get("split_lr", True)):
             hinge_y = float(part.get("hinge_y", part_pts[:, 1].min()))
-            anchor = [float(np.median(part_pts[:, 0])), hinge_y, float(np.percentile(part_pts[:, 2], 70))]
-        elif part["mode"] == "cinched":
-            # Pin cinched parts (ribbons/belts) near their upper knot closest to parent core
-            y_cut = float(np.percentile(part_pts[:, 1], 30))
-            top_pts = part_pts[part_pts[:, 1] <= y_cut]
-            if len(top_pts) >= 2:
-                d_top, _ = cKDTree(core_pts).query(top_pts, k=1)
-                anchor = top_pts[int(np.argmin(d_top))].tolist()
+            z_h = float(np.percentile(part_pts[:, 2], 70))
+            cx_ref = float(plan.get("center_x", bones["pelvis"]["pos"][0]))
+            x_r = float(np.percentile(part_pts[:, 0], 25))
+            x_l = float(np.percentile(part_pts[:, 0], 75))
+            bname_r, bname_l = f"{bname}_R", f"{bname}_L"
+            bones[bname_r] = {"parent": par, "pos": [x_r, hinge_y, z_h]}
+            bones[bname_l] = {"parent": par, "pos": [x_l, hinge_y, z_h]}
+            # Also keep central alias bone pointing to pelvis so child parts can parent to either _L, _R, or base
+            bones[bname] = {"parent": par, "pos": [cx_ref, hinge_y, z_h]}
+            part["bone_name"] = bname
+            part["bone_name_R"] = bname_r
+            part["bone_name_L"] = bname_l
+            part["anchor_pos"] = [cx_ref, hinge_y, z_h]
+            cages.append(dict(
+                name=part["name"], bone=bname, bone_R=bname_r, bone_L=bname_l,
+                parent=par, mode="draped", split_lr=True,
+                count=int(len(part["ids_mapped"])), anchor=part["anchor_pos"], diagnostics=diag,
+            ))
+        else:
+            if "anchor" in part:
+                anchor = [float(x) for x in part["anchor"]]
+            elif part["mode"] == "draped":
+                hinge_y = float(part.get("hinge_y", part_pts[:, 1].min()))
+                anchor = [float(np.median(part_pts[:, 0])), hinge_y, float(np.percentile(part_pts[:, 2], 70))]
+            elif part["mode"] == "cinched":
+                # Pin cinched parts (ribbons/belts) near their upper knot closest to parent core
+                y_cut = float(np.percentile(part_pts[:, 1], 30))
+                top_pts = part_pts[part_pts[:, 1] <= y_cut]
+                if len(top_pts) >= 2:
+                    d_top, _ = cKDTree(core_pts).query(top_pts, k=1)
+                    anchor = top_pts[int(np.argmin(d_top))].tolist()
+                else:
+                    anchor = diag["anchor"]
             else:
                 anchor = diag["anchor"]
-        else:
-            anchor = diag["anchor"]
-        bones[bname] = {"parent": par, "pos": anchor}
-        part["bone_name"] = bname
-        part["anchor_pos"] = anchor
-        cages.append(dict(
-            name=part["name"],
-            bone=bname,
-            parent=par,
-            mode=part["mode"],
-            count=int(len(part["ids_mapped"])),
-            anchor=anchor,
-            diagnostics=diag,
-        ))
+            bones[bname] = {"parent": par, "pos": anchor}
+            part["bone_name"] = bname
+            part["anchor_pos"] = anchor
+            cages.append(dict(
+                name=part["name"],
+                bone=bname,
+                parent=par,
+                mode=part["mode"],
+                count=int(len(part["ids_mapped"])),
+                anchor=anchor,
+                diagnostics=diag,
+            ))
 
     # 5. Layer 1: Body Core weights with strict region barriers
     bone_names = list(bones.keys())
@@ -298,9 +355,12 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
     W[m_head, bidx["neck"]] = t_nk * 0.6
     W[m_head, bidx["chest"]] = t_nk * 0.4
 
-    # Arms (strictly separated from torso)
+    # Arms (strictly separated from torso via explicit 2D polygon cut-plane if provided, else box)
     sh_R_x, el_R_x = bones["shoulder_R"]["pos"][0], bones["elbow_R"]["pos"][0]
-    m_arm_R = is_core & (~m_head) & (p[:, 1] >= arm_y0) & (p[:, 1] <= arm_y1) & (p[:, 0] < arm_x_R)
+    if "arm_poly_R" in reg:
+        m_arm_R = is_core & (~m_head) & point_in_poly(p[:, :2], reg["arm_poly_R"])
+    else:
+        m_arm_R = is_core & (~m_head) & (p[:, 1] >= arm_y0) & (p[:, 1] <= arm_y1) & (p[:, 0] < arm_x_R)
     span_R = max(abs(sh_R_x - el_R_x), 4.0)
     t_sh_R = smoothstep((arm_x_R - p[m_arm_R, 0]) / max(span_R * 0.6, 4.0))
     t_el_R = smoothstep((el_R_x + span_R * 0.25 - p[m_arm_R, 0]) / max(span_R, 4.0))
@@ -309,7 +369,10 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
     W[m_arm_R, bidx["elbow_R"]] = t_sh_R * t_el_R
 
     sh_L_x, el_L_x = bones["shoulder_L"]["pos"][0], bones["elbow_L"]["pos"][0]
-    m_arm_L = is_core & (~m_head) & (p[:, 1] >= arm_y0) & (p[:, 1] <= arm_y1) & (p[:, 0] > arm_x_L)
+    if "arm_poly_L" in reg:
+        m_arm_L = is_core & (~m_head) & point_in_poly(p[:, :2], reg["arm_poly_L"])
+    else:
+        m_arm_L = is_core & (~m_head) & (p[:, 1] >= arm_y0) & (p[:, 1] <= arm_y1) & (p[:, 0] > arm_x_L)
     span_L = max(abs(el_L_x - sh_L_x), 4.0)
     t_sh_L = smoothstep((p[m_arm_L, 0] - arm_x_L) / max(span_L * 0.6, 4.0))
     t_el_L = smoothstep((p[m_arm_L, 0] - (el_L_x - span_L * 0.25)) / max(span_L, 4.0))
@@ -356,8 +419,16 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
             hinge_y = float(part.get("hinge_y", anchor[1]))
             span_y = float(part.get("blend_span", max(pts_p[:, 1].max() - hinge_y, 4.0) * 0.6))
             t = smoothstep((pts_p[:, 1] - hinge_y) / max(span_y, 1e-3))
-            W[pm, par_i] = 1.0 - t
-            W[pm, part_i] = t
+            if "bone_name_R" in part:
+                # Smooth L/R flexible cloth cage: left side follows left leg, right side follows right leg
+                half_w = max(float(np.ptp(pts_p[:, 0])) * 0.35, 8.0)
+                lr_t = smoothstep((pts_p[:, 0] - (cx - half_w)) / (2.0 * half_w))
+                W[pm, par_i] = 1.0 - t
+                W[pm, bidx[part["bone_name_R"]]] = t * (1.0 - lr_t)
+                W[pm, bidx[part["bone_name_L"]]] = t * lr_t
+            else:
+                W[pm, par_i] = 1.0 - t
+                W[pm, part_i] = t
         elif mode == "cinched":
             dist = np.linalg.norm(pts_p - anchor, axis=1)
             max_d = max(float(np.percentile(dist, 95)), 1.0)
@@ -404,6 +475,25 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
                 Wg /= np.maximum(Wg.sum(axis=1, keepdims=True), 1e-12)
             W_sm[g_idx] = Wg
         W = W_sm
+
+    # 8. Optional occlusion-backing patches (inner thigh / behind-apron shorts so stepping legs never expose hollow shell)
+    backing_specs = plan.get("backing_patches", [])
+    if backing_specs:
+        back_chunks = []
+        back_weights = []
+        for bspec in backing_specs:
+            bname = bspec["bone"]
+            se.check(bname in bidx, f"unknown bone {bname!r} in backing_patches")
+            s_patch = make_backing_patch(v_base.dtype, frame, bspec)
+            back_chunks.append(s_patch)
+            wb = np.zeros((len(s_patch), len(bone_names)), float)
+            wb[:, bidx[bname]] = 1.0
+            back_weights.append(wb)
+        v_back = np.concatenate(back_chunks)
+        v_base = np.concatenate([v_base, v_back])
+        p, cov, rgb, op = se.unpack(v_base, *frame)
+        W = np.vstack([W, *back_weights])
+        slung_mask = np.concatenate([slung_mask, np.zeros(len(v_back), dtype=bool)])
 
     wsum = W.sum(axis=1)
     se.check(np.allclose(wsum, 1.0, atol=1e-5), f"unassigned vertices detected: {(np.abs(wsum-1)>1e-5).sum()}")
@@ -557,15 +647,24 @@ def diagnose_rig(rig: dict) -> dict:
 def default_secondary_rots(rig: dict, base_rots: dict) -> dict:
     """Attach mode-aware secondary motions automatically to part_* bones."""
     rots = dict(base_rots)
-    leg_fwd = min(rots.get("hip_L", [0])[0], rots.get("hip_R", [0])[0])  # negative X = forward step
+    hip_l = rots.get("hip_L", [0])[0]
+    hip_r = rots.get("hip_R", [0])[0]
+    leg_fwd = min(hip_l, hip_r)  # negative X = forward step
     chest_x = rots.get("chest", [0])[0]
     for c in rig["cages"]:
         b = c["bone"]
-        if b in rots:
-            continue
         mode = c["mode"]
-        if mode == "draped" and leg_fwd < -5.0:
-            # Gentle clearance lift so garment follows leg without lifting off like a rigid board
+        if mode == "draped" and c.get("split_lr"):
+            # Independent L/R cloth clearance: each side yields smoothly to its own stepping leg!
+            if c["bone_L"] not in rots and hip_l < -3.0:
+                rots[c["bone_L"]] = [hip_l * 0.45, 0.0, 0.0]
+            if c["bone_R"] not in rots and hip_r < -3.0:
+                rots[c["bone_R"]] = [hip_r * 0.45, 0.0, 0.0]
+            if b not in rots and leg_fwd < -5.0:
+                rots[b] = [leg_fwd * 0.30, 0.0, 0.0]
+        elif b in rots:
+            continue
+        elif mode == "draped" and leg_fwd < -5.0:
             rots[b] = [leg_fwd * 0.35, 0.0, 0.0]
         elif mode == "cinched":
             rots[b] = [-leg_fwd * 0.40 - chest_x * 0.30, 0.0, 0.0]

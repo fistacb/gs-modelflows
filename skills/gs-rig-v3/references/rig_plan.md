@@ -8,7 +8,8 @@
 - `center_x`: 本体中心線の正面ピクセル X（左右の脚・腕の部位バリア基準）。
 - `joints`: 主要関節の正面2D座標 `[x, y]`（奥行き Z は剛体パーツを除いた本体点群の近傍中央値から自動算出。明示 `[x, y, z]` も可）。
   - 必須キー: `pelvis`, `chest`, `neck`, `head`, `shoulder_R`, `elbow_R`, `shoulder_L`, `elbow_L`, `hip_R`, `knee_R`, `hip_L`, `knee_L`（`R` = 画像左、`L` = 画像右）。
-- `regions`（任意）: 本体部位バリアの境界微調整（`head_y`, `arm_y_range`, `arm_x_R`, `arm_x_L`, `leg_y`）。省略時は `joints` から自動導出。
+- `regions`（任意）: 本体部位バリアの境界微調整（`head_y`, `arm_y_range`, `arm_x_R`, `arm_x_L`, `leg_y`）。手袋の指先と腰リボン等が近接する場合は、斜め2Dポリゴン `arm_poly_R` / `arm_poly_L`（`[[x0,y0], ...]`）で腕を厳密分離できる。
+- `backing_patches`（任意）: 単視点生成で空洞になりやすいエプロン裏・太もも付け根の裏打ち曲面パッチ（`[{name, bone, center, radii, rgb, pitch}]`）。脚を踏み出しても空洞による破れを防ぐ。
 
 ## `parts`（多層ケージ＆4接合タイプ）
 
