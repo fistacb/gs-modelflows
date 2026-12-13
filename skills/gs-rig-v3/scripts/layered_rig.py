@@ -149,7 +149,19 @@ def fk_transforms(bones: dict, local_rots_deg: dict) -> dict:
     }
 
 
-def apply_dqs(p_rest, cov_rest, bone_names, weights, bone_maps):
+def build_strain_neighbors(p: np.ndarray, slung_mask: np.ndarray) -> dict | None:
+    """Precompute rest-pose local neighbor pairs for fast anisotropic strain-aware covariance stretching."""
+    if len(p) < 8:
+        return None
+    k = min(5, len(p))
+    d0, nbr = cKDTree(p).query(p, k=k)
+    nbr = nbr[:, 1:]
+    r0 = d0[:, 1:]
+    valid = (~slung_mask[:, None]) & (r0 > 0.5) & (r0 < 8.0)
+    return dict(nbr=nbr, r0=np.maximum(r0, 1e-6), valid=valid)
+
+
+def apply_dqs(p_rest, cov_rest, bone_names, weights, bone_maps, strain_nbr=None, max_stretch: float = 2.0):
     n, k = len(p_rest), len(bone_names)
     q_r = np.zeros((k, 4), float)
     q_d = np.zeros((k, 4), float)
@@ -196,6 +208,27 @@ def apply_dqs(p_rest, cov_rest, bone_names, weights, bone_maps):
     ])
     p_out = np.einsum("nij,nj->ni", R_out, p_rest) + t_out
     cov_out = R_out @ cov_rest @ R_out.transpose(0, 2, 1)
+
+    # Strain-aware anisotropic covariance stretch: elongate splats along local stretch direction to seal cloth/joint cracks
+    if strain_nbr is not None and max_stretch > 1.0:
+        nbr = strain_nbr["nbr"]
+        r0 = strain_nbr["r0"]
+        valid = strain_nbr["valid"]
+        diff = p_out[nbr] - p_out[:, None, :]  # (N, K, 3)
+        r1 = np.linalg.norm(diff, axis=2)
+        ratio = np.where(valid, r1 / r0, 1.0)
+        best_k = np.argmax(ratio, axis=1)
+        ar = np.arange(n)
+        s = np.clip(ratio[ar, best_k], 1.0, max_stretch)
+        stretched = s > 1.05
+        if stretched.any():
+            idx = np.where(stretched)[0]
+            u = diff[idx, best_k[idx]]
+            u /= np.maximum(np.linalg.norm(u, axis=1, keepdims=True), 1e-8)
+            # Rank-1 stretch matrix S = I + (s - 1) * u u^T (only elongates along crack direction, preserves thickness)
+            S = np.eye(3)[None, :, :] + (s[idx] - 1.0)[:, None, None] * (u[:, :, None] * u[:, None, :])
+            cov_out[idx] = S @ cov_out[idx] @ S.transpose(0, 2, 1)
+
     return p_out, cov_out
 
 
@@ -531,6 +564,7 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
         bones=bones, bone_names=bone_names, weights=W,
         cages=cages, eye_bundle=eye_bundle, id_files=id_files,
         center_x=cx, leg_y=leg_y, slung_mask=slung_mask,
+        strain_nbr=build_strain_neighbors(p, slung_mask),
     )
 
 
@@ -565,7 +599,10 @@ def render_cloud(cloud, view, angle):
 
 def compose_pose_cloud(rig: dict, frame, front_rgb, rots: dict, gaze=(0.0, 0.0), blink_R=0.0, blink_L=0.0):
     bmaps = fk_transforms(rig["bones"], rots)
-    p_def, cov_def = apply_dqs(rig["p"], rig["cov"], rig["bone_names"], rig["weights"], bmaps)
+    p_def, cov_def = apply_dqs(
+        rig["p"], rig["cov"], rig["bone_names"], rig["weights"], bmaps,
+        strain_nbr=rig.get("strain_nbr"), max_stretch=2.0,
+    )
     if rig["eye_bundle"] is None:
         return (p_def, cov_def, rig["rgb"], rig["op"])
     eb = rig["eye_bundle"]
@@ -793,7 +830,7 @@ def auto_repair_weights(rig: dict) -> dict:
                     if len(bi) > 600:
                         step = max(1, len(bi) // 600)
                         bi, bj = bi[::step][:600], bj[::step][:600]
-                    # Build bridge splats at rest midpoint with interpolated weight, color, and covariance
+                    # Build directional bridge splats elongated slightly along pair axis (i -> j)
                     v_bridge = rig["v_base"][bi].copy()
                     for key in ("x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "scale_0", "scale_1", "scale_2"):
                         v_bridge[key] = 0.5 * (rig["v_base"][key][bi] + rig["v_base"][key][bj])
@@ -801,6 +838,10 @@ def auto_repair_weights(rig: dict) -> dict:
                     W_bridge /= np.maximum(W_bridge.sum(axis=1, keepdims=True), 1e-12)
                     p_b = 0.5 * (p[bi] + p[bj])
                     cov_b = 0.5 * (rig["cov"][bi] + rig["cov"][bj])
+                    u_dir = p[bj] - p[bi]
+                    u_dir /= np.maximum(np.linalg.norm(u_dir, axis=1, keepdims=True), 1e-8)
+                    S_b = np.eye(3)[None, :, :] + 0.35 * (u_dir[:, :, None] * u_dir[:, None, :])
+                    cov_b = S_b @ cov_b @ S_b.transpose(0, 2, 1)
                     rgb_b = 0.5 * (rig["rgb"][bi] + rig["rgb"][bj])
                     op_b = 0.5 * (rig["op"][bi] + rig["op"][bj])
                     rig["v_base"] = np.concatenate([rig["v_base"], v_bridge])
@@ -872,6 +913,8 @@ def auto_repair_weights(rig: dict) -> dict:
                 rig["slung_mask"] = slung_mask[keep]
                 pruned_floaters = n_fl
 
+    # Refresh strain neighbors after any bridge additions or floater pruning
+    rig["strain_nbr"] = build_strain_neighbors(rig["p"], rig["slung_mask"])
     after_diag = diagnose_rig(rig)
     return dict(
         repaired_arm_points=repaired_arm,
