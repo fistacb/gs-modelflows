@@ -94,6 +94,48 @@ with tempfile.TemporaryDirectory(dir=root) as folder:
                                     "--refine","--config",str(tmp/"cfg_ext_bad.json")],capture_output=True,text=True)
     assert res_bad_stage.returncode!=0
 
+    # align + prune + attach test (with frozen point protection and index remapping)
+    np.save(ids_dir/"prune.npy", np.array([24], dtype=np.int64))
+    np.save(ids_dir/"attach_part.npy", np.array([20,21,22], dtype=np.int64))
+    cfg_apa = dict(
+        raw_hash=sha(run/"raw.ply"),
+        front_hash=sha(run/"front.png"),
+        freeze=[0],
+        qa=dict(size=128, frames=0, stages=["raw","final"]),
+        align=dict(
+            observed=dict(source="synthetic tilt check"),
+            assumed=dict(reason="rotate 5 deg pitch", rotate_deg=[5.0, 0.0, 0.0], pivot=[40.0, 40.0, 0.0])
+        ),
+        prune=dict(
+            observed=dict(source="synthetic outlier", ids="ids/prune.npy"),
+            assumed=dict(reason="remove single outlier")
+        ),
+        attach=[dict(
+            observed=dict(source="synthetic detached part", ids="ids/attach_part.npy", from_=[40.0, 60.0, -5.0]),
+            assumed=dict(reason="move detached part to body", to=[40.0, 60.0, 0.0], rotate_deg=[0.0, 3.0, 0.0])
+        )]
+    )
+    # Fix key name "from" (reserved keyword in Python dict() call)
+    cfg_apa["attach"][0]["observed"]["from"] = cfg_apa["attach"][0]["observed"].pop("from_")
+    write(tmp/"cfg_apa.json", cfg_apa)
+    out_apa = tmp/"apa"
+    res_apa = subprocess.run([sys.executable,"-B",str(here/"run.py"),str(run),str(out_apa),
+                              "--refine","--config",str(tmp/"cfg_apa.json")],capture_output=True,text=True)
+    assert res_apa.returncode==0, res_apa.stderr
+    qa_apa = read(out_apa/"qa.json")
+    assert [s["stage"] for s in qa_apa["stages"]]==["align","prune","attach"]
+    assert qa_apa["stages"][1]["removed"]==1 and qa_apa["stages"][1]["after"]==24
+    assert qa_apa["stages"][2]["parts"][0]["count"]==3
+    assert PlyData.read(out_apa/"final.ply")["vertex"].data[0].tobytes()==v[0].tobytes()
+
+    # Guard: pruning a frozen point must fail
+    cfg_apa_bad = json.loads(json.dumps(cfg_apa))
+    cfg_apa_bad["prune"]["observed"]["ids"] = [0]
+    write(tmp/"cfg_apa_bad.json", cfg_apa_bad)
+    res_apa_bad = subprocess.run([sys.executable,"-B",str(here/"run.py"),str(run),str(tmp/"apa_bad"),
+                                  "--refine","--config",str(tmp/"cfg_apa_bad.json")],capture_output=True,text=True)
+    assert res_apa_bad.returncode!=0
+
     invoke("all",False)
     cfg["qa"]["frames"]=0
     cfg["face"]["profile_hash"]="invalid"

@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 from plyfile import PlyData, PlyElement
 from scipy.spatial.transform import Rotation
-from geometry import check, indices, unpack, deform, face, join
+from geometry import check, indices, unpack, align, prune, attach, deform, face, join
 
 
 def sha(path):
@@ -132,7 +132,7 @@ def process(run, out, config):
     for path,key in [(src,"source_hash"), (run/"raw.ply","raw_hash"), (run/"camera.json","camera_hash")]:
         check(sha(path) == meta[key], f"input changed: {path}")
     cfg = read(config) if config else {}
-    order = ["contour","face","hair","fringe"]
+    order = ["align","prune","attach","contour","face","hair","fringe"]
     check(not set(cfg)-set(order+["registration","qa","raw_hash","front_hash","freeze"]),
           "unknown config key")
     if config:
@@ -193,10 +193,22 @@ def process(run, out, config):
             check(not any(k in cfg for k in ("hair","fringe")) or "replace" not in spec.get("observed",{}) or not spec["observed"]["replace"],
                   "remove skipped face and reselect downstream point IDs before continuing")
             continue
-        for item in (spec if name=="hair" else [spec]):
+        for item in (spec if name in ("hair", "attach") else [spec]):
             check(item["observed"].get("source") and item["assumed"].get("reason"),
                   "document observation source and assumptions")
-        if name in ("contour","fringe"):
+        if name == "align":
+            info.update(align(v,frame,spec,frozen=frozen))
+        elif name == "prune":
+            v, drop = prune(v,spec,frozen=frozen,base=base,record=id_files)
+            frozen -= np.searchsorted(np.sort(drop),frozen)
+            info.update(removed=int(len(drop)))
+        elif name == "attach":
+            check(len(spec)>0,"empty attach list")
+            parts = []
+            for part in spec:
+                parts.append(attach(v,frame,part,frozen=frozen,base=base,record=id_files))
+            info.update(parts=parts)
+        elif name in ("contour","fringe"):
             info.update(deform(v,frame,spec,fringe=name=="fringe",frozen=frozen,base=base,record=id_files))
         elif name=="face":
             profile = config.parent/spec["profile"]

@@ -77,6 +77,60 @@ def indices(values, n, empty=False, base=None, record=None):
     return a.astype(int, copy=False)
 
 
+def rigid_transform(v, frame, ids, pivot, rot_mat, delta):
+    p, cov, _, _ = unpack(v, *frame)
+    moved = (p[ids] - pivot) @ rot_mat.T + pivot + delta
+    cov_new = rot_mat @ cov[ids] @ rot_mat.T
+    pack(v, ids, moved, cov_new, *frame)
+    return int(len(ids))
+
+
+def align(v, frame, cfg, frozen=()):
+    prior = cfg["assumed"]
+    angles = np.asarray(prior.get("rotate_deg", [0.0, 0.0, 0.0]), float)
+    delta = np.asarray(prior.get("translate", [0.0, 0.0, 0.0]), float)
+    check(angles.shape == (3,) and np.isfinite(angles).all() and
+          delta.shape == (3,) and np.isfinite(delta).all(),
+          "align requires finite 3D rotate_deg and translate")
+    ids = np.setdiff1d(np.arange(len(v)), frozen)
+    check(len(ids) > 0, "no unlocked points")
+    p, _, _, _ = unpack(v, *frame)
+    if "pivot" in prior:
+        pivot = np.asarray(prior["pivot"], float)
+        check(pivot.shape == (3,) and np.isfinite(pivot).all(), "invalid align pivot")
+    else:
+        pivot = (p[ids].min(axis=0) + p[ids].max(axis=0)) / 2
+    rot_mat = Rotation.from_euler("xyz", angles, degrees=True).as_matrix()
+    count = rigid_transform(v, frame, ids, pivot, rot_mat, delta)
+    return dict(count=count, rotate_deg=angles.tolist(), translate=delta.tolist(), pivot=pivot.tolist())
+
+
+def prune(v, cfg, frozen=(), base=None, record=None):
+    drop = indices(cfg["observed"]["ids"], len(v), base=base, record=record)
+    check(not np.intersect1d(drop, frozen).size, "cannot prune protected points")
+    check(len(drop) < len(v), "cannot prune all points")
+    return np.delete(v, drop), drop
+
+
+def attach(v, frame, spec, frozen=(), base=None, record=None):
+    obs, prior = spec["observed"], spec["assumed"]
+    ids = indices(obs["ids"], len(v), base=base, record=record)
+    check(not np.intersect1d(ids, frozen).size, "cannot move protected points")
+    src_pt = np.asarray(obs["from"], float)
+    dst_pt = np.asarray(prior["to"], float)
+    angles = np.asarray(prior.get("rotate_deg", [0.0, 0.0, 0.0]), float)
+    check(src_pt.shape == (3,) and np.isfinite(src_pt).all() and
+          dst_pt.shape == (3,) and np.isfinite(dst_pt).all() and
+          angles.shape == (3,) and np.isfinite(angles).all(),
+          "attach requires finite 3D from, to, and rotate_deg")
+    pivot = np.asarray(prior["pivot"], float) if "pivot" in prior else src_pt
+    check(pivot.shape == (3,) and np.isfinite(pivot).all(), "invalid attach pivot")
+    delta = dst_pt - src_pt
+    rot_mat = Rotation.from_euler("xyz", angles, degrees=True).as_matrix()
+    count = rigid_transform(v, frame, ids, pivot, rot_mat, delta)
+    return dict(count=count, delta=delta.tolist(), rotate_deg=angles.tolist())
+
+
 def warp(v, frame, ids, transform):
     p, cov, _, _ = unpack(v, *frame)
     u = p[ids]

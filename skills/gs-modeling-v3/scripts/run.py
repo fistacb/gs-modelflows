@@ -67,7 +67,7 @@ def main():
         ap.error("points must be a multiple of 32 in [32768,1048576], steps positive")
     if not args.refine and args.config and any(
         key in json.loads(args.config.read_text(encoding="utf-8-sig"))
-        for key in ("contour","face","hair","fringe")
+        for key in ("align","prune","attach","contour","face","hair","fringe")
     ):
         ap.error("generate first, then bind measurements to this run with --refine")
     if args.generate_only and (args.config or args.refine):
