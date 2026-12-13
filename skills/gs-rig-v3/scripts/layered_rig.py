@@ -147,7 +147,8 @@ def resurface_draped_tube(v_dtype, frame, pts: np.ndarray, cols: np.ndarray, spe
     r_grid = (design_matrix(tt.ravel(), yyn.ravel()) @ coef).reshape(n_y, n_theta)
     r_lo = max(float(np.percentile(r_p, 5)) * 0.6, 2.0)
     r_hi = float(np.percentile(r_p, 98)) * 1.12
-    r_grid = np.clip(r_grid, r_lo, r_hi)
+    r_offset = float(spec.get("resurface_offset", 2.0))
+    r_grid = np.clip(r_grid, r_lo, r_hi) + r_offset
 
     # 3D grid (n_y, n_theta, 3)
     surf = np.stack([cx + r_grid * np.cos(tt), yy, cz + r_grid * np.sin(tt)], axis=-1)
