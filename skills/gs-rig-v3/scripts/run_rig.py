@@ -54,6 +54,7 @@ def main():
         diag = rep["diagnostics"]
         diag["auto_repair"] = {k: v for k, v in rep.items() if k != "diagnostics"}
         print(f"Auto-repair: arm_pts={rep['repaired_arm_points']}, seam_pts={rep['repaired_seam_points']}, "
+              f"bridged={rep['bridged_seam_splats']}, pruned_floaters={rep['pruned_floaters']}, "
               f"tear_ratio {rep['before_worst_tear_ratio']} -> {rep['after_worst_tear_ratio']}")
     else:
         diag = lr.diagnose_rig(rig)

@@ -672,9 +672,11 @@ def diagnose_rig(rig: dict) -> dict:
 
 
 def auto_repair_weights(rig: dict) -> dict:
-    """Render-free automatic weight repair driven by test-pose geometric tearing:
-    1. Detects glove/arm-tip stragglers left behind in arms_up and transfers them to their nearest arm neighbors.
-    2. Detects center-seam cloth splits in walk_step (e.g. back skirt split by L/R leg barrier) and smoothly blends them.
+    """Render-free automatic weight & splat repair driven by test-pose geometry:
+    1. Glove/arm-tip stragglers (color-guarded) transferred to arm neighbors.
+    2. Center-seam cloth splits in walk_step smoothly bridged across center_x.
+    3. Pose-driven seam healing: same-color torn pairs get pinpoint weight blending + midpoint bridge splats.
+    4. Pose-driven floater pruning: non-rigid splats that become isolated in mid-air during poses are pruned from rest.
     """
     p = rig["p"]
     W = rig["weights"]
@@ -686,23 +688,30 @@ def auto_repair_weights(rig: dict) -> dict:
     before_diag = diagnose_rig(rig)
     repaired_arm = 0
     repaired_seam = 0
+    smoothed_seam_pairs = 0
+    bridged_splats = 0
+    pruned_floaters = 0
 
-    # --- Repair 1: Arms-up fingertip stragglers ---
+    pose_up = default_secondary_rots(rig, {
+        "chest": [-4, 0, 0], "shoulder_R": [0, 0, 56], "elbow_R": [0, 0, 14],
+        "shoulder_L": [0, 0, -56], "elbow_L": [0, 0, -14],
+    })
+    pose_walk = default_secondary_rots(rig, {
+        "pelvis": [0, 6, 0], "chest": [2, -8, 0], "shoulder_R": [-22, 0, 6], "shoulder_L": [20, 0, -6],
+        "hip_L": [-26, 0, 0], "knee_L": [16, 0, 0], "hip_R": [20, 0, 0], "knee_R": [12, 0, 0],
+    })
+
+    # --- Repair 1: Arms-up fingertip stragglers (color-guarded) ---
     arm_bones = [bidx[n] for n in ("shoulder_R", "elbow_R", "shoulder_L", "elbow_L") if n in bidx]
     arm_w = W[:, arm_bones].sum(axis=1)
     is_arm = (arm_w > 0.5) & (~slung_mask)
     if is_arm.sum() >= 10:
-        rots_up = default_secondary_rots(rig, {
-            "chest": [-4, 0, 0], "shoulder_R": [0, 0, 56], "elbow_R": [0, 0, 14],
-            "shoulder_L": [0, 0, -56], "elbow_L": [0, 0, -14],
-        })
-        p_up, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], rots_up))
+        p_up, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_up))
         arm_idx = np.where(is_arm)[0]
         non_arm_idx = np.where((~is_arm) & (~slung_mask) & (p[:, 1] > rig["bones"]["neck"]["pos"][1]))[0]
         if len(non_arm_idx):
             tree_arm = cKDTree(p[arm_idx])
             d_rest, nn = tree_arm.query(p[non_arm_idx], k=1)
-            # Points very close to glove/arm at rest (< 6.5px) AND color-similar (never steal red ribbons!)
             d_pose = np.linalg.norm(p_up[non_arm_idx] - p_up[arm_idx[nn]], axis=1)
             d_rgb = np.linalg.norm(rig["rgb"][non_arm_idx] - rig["rgb"][arm_idx[nn]], axis=1)
             stragglers = (d_rest < 6.5) & (d_pose > 20.0) & (d_rgb < 0.16) & (np.abs(p[non_arm_idx, 0] - cx) > 42.0)
@@ -711,15 +720,9 @@ def auto_repair_weights(rig: dict) -> dict:
                 W[s_idx] = W[arm_idx[nn[stragglers]]]
                 repaired_arm = int(len(s_idx))
 
-    # --- Repair 2: Walk-step center-seam cloth split (e.g. back skirt split by L/R leg barrier) ---
-    rots_walk = default_secondary_rots(rig, {
-        "pelvis": [0, 6, 0], "chest": [2, -8, 0], "shoulder_R": [-22, 0, 6], "shoulder_L": [20, 0, -6],
-        "hip_L": [-26, 0, 0], "knee_L": [16, 0, 0], "hip_R": [20, 0, 0], "knee_R": [12, 0, 0],
-    })
-    p_wk, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], rots_walk))
-    # Check pairs straddling x = center_x in the skirt/upper-thigh band (leg_y .. knee_y)
-    knee_y = 0.5 * (rig["bones"]["knee_R"]["pos"][1] + rig["bones"]["knee_L"]["pos"][1])
-    band = (~slung_mask) & (p[:, 1] >= leg_y - 4.0) & (p[:, 1] <= knee_y + 4.0)
+    # --- Repair 2: Walk-step center-seam cloth split (skirt band only, keeping lower legs separated) ---
+    p_wk, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_walk))
+    band = (~slung_mask) & (p[:, 1] >= leg_y - 16.0) & (p[:, 1] <= leg_y + 10.0)
     left_band = np.where(band & (p[:, 0] >= cx) & (p[:, 0] <= cx + 22.0))[0]
     right_band = np.where(band & (p[:, 0] < cx) & (p[:, 0] >= cx - 22.0))[0]
     if len(left_band) >= 5 and len(right_band) >= 5:
@@ -728,24 +731,125 @@ def auto_repair_weights(rig: dict) -> dict:
         d1 = np.linalg.norm(p_wk[left_band] - p_wk[right_band[nn_r]], axis=1)
         split = (d0 < 6.5) & (d1 > 16.0)
         if split.sum() >= 5:
-            # Smoothly bridge the split skirt band by blending hip_L/hip_R/pelvis across center_x!
             y_split_max = float(np.percentile(p[left_band[split], 1], 95))
-            seam_m = band & (p[:, 1] <= y_split_max + 4.0) & (np.abs(p[:, 0] - cx) <= 28.0)
+            seam_m = band & (p[:, 1] <= y_split_max + 2.0) & (np.abs(p[:, 0] - cx) <= 26.0)
             seam_idx = np.where(seam_m)[0]
             if len(seam_idx):
-                # Distance from center_x -> smooth 0..1 blend between pelvis-anchored draped average
                 lr = smoothstep((p[seam_idx, 0] - (cx - 24.0)) / 48.0)
-                w_pel = np.clip(1.0 - 0.55 * smoothstep((p[seam_idx, 1] - (leg_y - 4.0)) / max(y_split_max - leg_y + 8.0, 8.0)), 0.35, 1.0)
+                w_pel = np.clip(1.0 - 0.50 * smoothstep((p[seam_idx, 1] - (leg_y - 16.0)) / max(y_split_max - leg_y + 18.0, 8.0)), 0.40, 1.0)
                 W[seam_idx] = 0.0
                 W[seam_idx, bidx["pelvis"]] = w_pel
                 W[seam_idx, bidx["hip_R"]] = (1.0 - w_pel) * (1.0 - lr)
                 W[seam_idx, bidx["hip_L"]] = (1.0 - w_pel) * lr
                 repaired_seam = int(len(seam_idx))
 
+    # --- Repair 3: Pose-driven seam healing (same-color weight blend + midpoint bridge splats) ---
+    free_idx = np.where((~slung_mask) & (rig["op"] > 0.1))[0]
+    if len(free_idx) >= 20:
+        p_f = p[free_idx]
+        rgb_f = rig["rgb"][free_idx]
+        tree_f = cKDTree(p_f)
+        k_s = min(6, len(free_idx))
+        d0_f, nbr_f = tree_f.query(p_f, k=k_s)
+        src_l = np.repeat(np.arange(len(free_idx)), k_s - 1)
+        dst_l = nbr_f[:, 1:].ravel()
+        d_rest_f = d0_f[:, 1:].ravel()
+        # Keep unique undirected pairs with close rest distance AND similar color (same garment/skin surface!)
+        same_col = np.linalg.norm(rgb_f[src_l] - rgb_f[dst_l], axis=1) < 0.16
+        cand = (src_l < dst_l) & (d_rest_f > 0.5) & (d_rest_f < 4.5) & same_col
+        src_g, dst_g, dr_g = free_idx[src_l[cand]], free_idx[dst_l[cand]], d_rest_f[cand]
+
+        if len(src_g):
+            p_wk, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_walk))
+            p_up, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_up))
+            dw_wk = np.linalg.norm(p_wk[src_g] - p_wk[dst_g], axis=1)
+            dw_up = np.linalg.norm(p_up[src_g] - p_up[dst_g], axis=1)
+            d_max = np.maximum(dw_wk, dw_up)
+            torn = (d_max > 10.0) & (d_max / dr_g > 2.5)
+            # Never blend across lower leg L/R barrier (y > leg_y + 10)
+            cross_leg = (p[src_g, 1] > leg_y + 10.0) & (p[dst_g, 1] > leg_y + 10.0) & ((p[src_g, 0] - cx) * (p[dst_g, 0] - cx) < 0)
+            torn &= ~cross_leg
+            if torn.any():
+                ti, tj = src_g[torn], dst_g[torn]
+                smoothed_seam_pairs = int(len(ti))
+                # Step 3a: gentle pinpoint weight average between torn same-color pairs
+                W_avg = 0.5 * (W[ti] + W[tj])
+                W[ti] = 0.65 * W[ti] + 0.35 * W_avg
+                W[tj] = 0.65 * W[tj] + 0.35 * W_avg
+                W[ti] /= np.maximum(W[ti].sum(axis=1, keepdims=True), 1e-12)
+                W[tj] /= np.maximum(W[tj].sum(axis=1, keepdims=True), 1e-12)
+
+                # Step 3b: re-check after blend and insert midpoint bridge splats for remaining wide cracks (cap 600)
+                p_wk2, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_walk))
+                p_up2, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_up))
+                still_wide = np.maximum(
+                    np.linalg.norm(p_wk2[ti] - p_wk2[tj], axis=1),
+                    np.linalg.norm(p_up2[ti] - p_up2[tj], axis=1),
+                ) > 11.0
+                if still_wide.any():
+                    bi, bj = ti[still_wide], tj[still_wide]
+                    if len(bi) > 600:
+                        step = max(1, len(bi) // 600)
+                        bi, bj = bi[::step][:600], bj[::step][:600]
+                    # Build bridge splats at rest midpoint with interpolated weight, color, and covariance
+                    v_bridge = rig["v_base"][bi].copy()
+                    for key in ("x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "scale_0", "scale_1", "scale_2"):
+                        v_bridge[key] = 0.5 * (rig["v_base"][key][bi] + rig["v_base"][key][bj])
+                    W_bridge = 0.5 * (W[bi] + W[bj])
+                    W_bridge /= np.maximum(W_bridge.sum(axis=1, keepdims=True), 1e-12)
+                    p_b = 0.5 * (p[bi] + p[bj])
+                    cov_b = 0.5 * (rig["cov"][bi] + rig["cov"][bj])
+                    rgb_b = 0.5 * (rig["rgb"][bi] + rig["rgb"][bj])
+                    op_b = 0.5 * (rig["op"][bi] + rig["op"][bj])
+                    rig["v_base"] = np.concatenate([rig["v_base"], v_bridge])
+                    rig["p"] = np.vstack([rig["p"], p_b])
+                    rig["cov"] = np.concatenate([rig["cov"], cov_b], axis=0)
+                    rig["rgb"] = np.vstack([rig["rgb"], rgb_b])
+                    rig["op"] = np.concatenate([rig["op"], op_b])
+                    rig["weights"] = np.vstack([W, W_bridge])
+                    slung_mask = np.concatenate([slung_mask, np.zeros(len(bi), dtype=bool)])
+                    rig["slung_mask"] = slung_mask
+                    p, W = rig["p"], rig["weights"]
+                    bridged_splats = int(len(bi))
+
+    # --- Repair 4: Pose-driven floater pruning (remove non-rigid splats that isolate in mid-air during poses) ---
+    if len(p) >= 30:
+        p_up3, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_up))
+        p_wk3, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_walk))
+        k_fl = min(6, len(p))
+        d5_rest = cKDTree(p).query(p, k=k_fl)[0][:, -1]
+        d5_up = cKDTree(p_up3).query(p_up3, k=k_fl)[0][:, -1]
+        d5_wk = cKDTree(p_wk3).query(p_wk3, k=k_fl)[0][:, -1]
+        d5_pose_max = np.maximum(d5_up, d5_wk)
+        # Flag splats that were tightly packed at rest (< 5.5px) but fly out into empty space (> 10.5px, > 2.3x)
+        floater_mask = (~slung_mask) & (d5_rest < 5.5) & (d5_pose_max > 10.5) & (d5_pose_max / np.maximum(d5_rest, 0.5) > 2.3)
+        n_fl = int(floater_mask.sum())
+        max_prune = max(1, int(len(p) * 0.015))
+        if n_fl > max_prune:
+            # Prune only the worst offenders up to safety cap (1.5% of total points)
+            scores = np.where(floater_mask, d5_pose_max, -1.0)
+            top_k = np.argsort(scores)[-max_prune:]
+            floater_mask = np.zeros(len(p), dtype=bool)
+            floater_mask[top_k] = True
+            n_fl = max_prune
+        if n_fl > 0:
+            keep = ~floater_mask
+            rig["v_base"] = rig["v_base"][keep]
+            rig["p"] = rig["p"][keep]
+            rig["cov"] = rig["cov"][keep]
+            rig["rgb"] = rig["rgb"][keep]
+            rig["op"] = rig["op"][keep]
+            rig["weights"] = rig["weights"][keep]
+            rig["slung_mask"] = slung_mask[keep]
+            pruned_floaters = n_fl
+
     after_diag = diagnose_rig(rig)
     return dict(
         repaired_arm_points=repaired_arm,
         repaired_seam_points=repaired_seam,
+        smoothed_seam_pairs=smoothed_seam_pairs,
+        bridged_seam_splats=bridged_splats,
+        pruned_floaters=pruned_floaters,
         before_worst_tear_ratio=before_diag["worst_tear_ratio"],
         after_worst_tear_ratio=after_diag["worst_tear_ratio"],
         diagnostics=after_diag,
