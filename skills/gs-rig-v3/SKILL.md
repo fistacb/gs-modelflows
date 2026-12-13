@@ -24,10 +24,14 @@ python scripts/select_parts.py work/project/pass03/attach.npz --box 64 224 -20 1
 2. **リグ計画（`rig_plan.json`）を書く**：
    [リグ計画形式](references/rig_plan.md) を読み、`joints`（正面2D計測点）、`parts`（各パーツの `.npy` と接合タイプ `draped` / `slung` / `rooted` / `cinched`）、任意で `eyes`（3層サーフェス可動アイ）を記述する。
 
-3. **リグ生成＋ポーズQA＋`v1/` 出力を実行する**：
+3. **3段チェックでリグ生成＋`v1/` 出力を実行する**（無駄なレンダリングとトークン消費を抑える）：
+   - **Step A（レンダリングなし・0.5秒）**：`--diagnose-only` で引き裂け率・剛体歪み・左右脚混線（`v1/rig_diagnostics.json`）を数値チェックし、破綻があればパーツ境界や親子関係を調整する。
+   - **Step B（軽量静止画QA）**：数値チェック通過後、`rig_qa.png`・`eyes_qa.png` を1回だけ出力して目視確認する。
+   - **Step C（人間向け360°ムービー）**：Step A〜B を通った確定版だけで `--movie-frames 72` を付けて 360° テストムービー（`rig_test.mp4`）を1回だけ生成する。
 
 ```sh
-python scripts/run_rig.py work/project/pass03 work/project/rig01 --plan rig_plan.json
+python scripts/run_rig.py work/project/pass03 work/project/rig_diag --plan rig_plan.json --diagnose-only
+python scripts/run_rig.py work/project/pass03 work/project/rig01 --plan rig_plan.json --movie-frames 72
 ```
 
 ## 採否と目視確認

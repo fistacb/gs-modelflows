@@ -17,9 +17,10 @@ def main():
     ap.add_argument("v3_dir", type=Path, help="gs-modeling-v3 output directory (contains final.ply, qa.json, front.*)")
     ap.add_argument("out", type=Path, help="new output directory (must not exist)")
     ap.add_argument("--plan", type=Path, required=True, help="rig_plan.json path")
-    ap.add_argument("--movie-frames", type=int, default=0, help="render animated test movie MP4 (e.g. 48)")
+    ap.add_argument("--movie-frames", type=int, default=0, help="render animated 360-deg test movie MP4 (e.g. 72)")
     ap.add_argument("--movie-size", type=int, default=384, help="movie square resolution (even, default 384)")
     ap.add_argument("--skip-qa", action="store_true", help="skip PNG QA sheets and only export v1/")
+    ap.add_argument("--diagnose-only", action="store_true", help="run render-free geometric self-check and export v1/ only")
     args = ap.parse_args()
 
     se.check(not args.out.exists(), f"output directory already exists: {args.out}")
@@ -47,13 +48,16 @@ def main():
     v_orig = PlyData.read(str(ply_in))["vertex"].data.copy()
 
     rig = lr.build_layered_rig(v_orig, frame, plan, args.plan.parent, front_rgb)
+    diag = lr.diagnose_rig(rig)
     v1_dir = lr.export_v1_package(
         args.out, rig, frame, front_rgb,
         meta_extra=dict(source_dir=str(args.v3_dir), source_ply_hash=src_hash),
     )
+    (v1_dir / "rig_diagnostics.json").write_text(json.dumps(diag, indent=2), encoding="utf-8")
+    print(f"Diagnostics: passed={diag['passed']}, worst_tear_ratio={diag['worst_tear_ratio']}, rigid_drift={diag['max_rigid_drift']}, leg_bleed={diag['leg_cross_bleed']}")
 
     qa_cfg = plan.get("qa", {})
-    skip_qa = args.skip_qa or bool(qa_cfg.get("skip_qa", False))
+    skip_qa = args.skip_qa or args.diagnose_only or bool(qa_cfg.get("skip_qa", False))
     if not skip_qa:
         tile = int(qa_cfg.get("size", 320))
         vis = rig["op"] > 0.1
@@ -119,7 +123,7 @@ def main():
                     ecanvas.paste(lr.render_cloud(cloud, e_view, ang), (left, top + 24))
             ecanvas.save(args.out / "eyes_qa.png")
 
-    if args.movie_frames > 0:
+    if args.movie_frames > 0 and not args.diagnose_only:
         se.check(args.movie_frames >= 4 and args.movie_size % 2 == 0, "invalid movie frames or size")
         lr.render_test_movie(args.out / "rig_test.mp4", rig, frame, front_rgb,
                              frames=args.movie_frames, size=args.movie_size)

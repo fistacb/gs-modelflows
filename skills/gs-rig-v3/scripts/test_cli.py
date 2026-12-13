@@ -109,8 +109,10 @@ def main():
         assert res.returncode == 0, res.stderr
 
         v1 = out_dir / "v1"
-        for fname in ("master.ply", "rig_skeleton.json", "skin_weights.npz", "cages.json", "meta.json"):
+        for fname in ("master.ply", "rig_skeleton.json", "skin_weights.npz", "cages.json", "meta.json", "rig_diagnostics.json"):
             assert (v1 / fname).is_file(), f"missing {fname}"
+        diag = json.loads((v1 / "rig_diagnostics.json").read_text(encoding="utf-8"))
+        assert diag["max_rigid_drift"] < 1e-4 and diag["leg_cross_bleed"] < 1e-4
         assert (v1 / "eyes" / "eye_L_iris.ply").is_file()
         assert (out_dir / "rig_qa.png").is_file() and (out_dir / "eyes_qa.png").is_file()
         assert (out_dir / "rig_test.mp4").stat().st_size > 100

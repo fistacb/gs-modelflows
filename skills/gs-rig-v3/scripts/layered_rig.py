@@ -372,15 +372,21 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
             W[pm, par_i] = 1.0 - t
             W[pm, part_i] = t
 
-    # 7. Short-range kNN weight smoothing within non-rigid connected strata to eliminate seam mesh/gaps
-    # Keep slung rigid props untouched and never bleed across left/right leg barrier
+    # 7. Short-range kNN weight smoothing strictly within isolated anatomical barriers
+    # Never mix across slung rigid props, cinched ribbons, arms <-> torso, or left <-> right legs!
     smooth_r = float(plan.get("weight_smooth_radius", 8.0))
+    cinched_mask = np.zeros(len(v_base), dtype=bool)
+    for part in parts:
+        if part["mode"] == "cinched":
+            cinched_mask |= part["mask"]
     if smooth_r > 0 and len(p) > 20:
-        non_rigid = ~slung_mask
+        free_mask = (~slung_mask) & (~cinched_mask)
         groups = [
-            np.where(non_rigid & (p[:, 1] <= leg_y + 8.0))[0],
-            np.where(non_rigid & (p[:, 1] > leg_y + 8.0) & (p[:, 0] < cx))[0],
-            np.where(non_rigid & (p[:, 1] > leg_y + 8.0) & (p[:, 0] >= cx))[0],
+            np.where(free_mask & (~m_arm_R) & (~m_arm_L) & (p[:, 1] <= leg_y + 8.0))[0],
+            np.where(free_mask & m_arm_R)[0],
+            np.where(free_mask & m_arm_L)[0],
+            np.where(free_mask & (p[:, 1] > leg_y + 8.0) & (p[:, 0] < cx))[0],
+            np.where(free_mask & (p[:, 1] > leg_y + 8.0) & (p[:, 0] >= cx))[0],
         ]
         W_sm = W.copy()
         for g_idx in groups:
@@ -389,7 +395,6 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
             k_nn = min(10, len(g_idx))
             tree_g = cKDTree(p[g_idx])
             dists, nbrs = tree_g.query(p[g_idx], k=k_nn)
-            # Gaussian spatial kernel truncated at smooth_r (0 beyond smooth_r so separated parts never mix)
             kw = np.where(dists <= smooth_r, np.exp(-0.5 * (dists / (smooth_r * 0.45)) ** 2), 0.0)
             kw_sum = np.maximum(kw.sum(axis=1, keepdims=True), 1e-12)
             kw /= kw_sum
@@ -406,7 +411,7 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
         v_base=v_base, p=p, cov=cov, rgb=rgb, op=op,
         bones=bones, bone_names=bone_names, weights=W,
         cages=cages, eye_bundle=eye_bundle, id_files=id_files,
-        center_x=cx,
+        center_x=cx, leg_y=leg_y, slung_mask=slung_mask,
     )
 
 
@@ -460,6 +465,92 @@ def compose_pose_cloud(rig: dict, frame, front_rgb, rots: dict, gaze=(0.0, 0.0),
         np.concatenate([cov_def, cove_def], axis=0),
         np.vstack([rig["rgb"], rgbe]),
         np.concatenate([rig["op"], ope]),
+    )
+
+
+def diagnose_rig(rig: dict) -> dict:
+    """Render-free geometric self-check across test poses: detects seam tearing, rigid drift, and leg cross-bleed."""
+    p = rig["p"]
+    W = rig["weights"]
+    vis_idx = np.where(rig["op"] > 0.1)[0]
+    rng = np.random.default_rng(0)
+    sample_idx = rng.choice(vis_idx, size=min(4000, len(vis_idx)), replace=False) if len(vis_idx) > 4000 else vis_idx
+    p_s = p[sample_idx]
+    dom_s = np.argmax(W[sample_idx], axis=1)
+
+    # Build close rest-pose neighbor pairs (< 5.0px) within non-slung points that share similar rest proximity
+    tree = cKDTree(p_s)
+    k = min(5, len(p_s))
+    d0, nbr = tree.query(p_s, k=k)
+    src_i = np.repeat(np.arange(len(p_s)), k - 1)
+    dst_i = nbr[:, 1:].ravel()
+    rest_d = d0[:, 1:].ravel()
+    valid_pair = (rest_d > 0.5) & (rest_d < 5.0)
+    src_i, dst_i, rest_d = src_i[valid_pair], dst_i[valid_pair], rest_d[valid_pair]
+
+    # Leg cross-bleed check
+    bidx = {name: i for i, name in enumerate(rig["bone_names"])}
+    leg_y, cx = rig.get("leg_y", 250.0), rig["center_x"]
+    m_rleg = (p[:, 1] > leg_y + 12.0) & (p[:, 0] < cx - 2.0) & (~rig.get("slung_mask", np.zeros(len(p), bool)))
+    m_lleg = (p[:, 1] > leg_y + 12.0) & (p[:, 0] > cx + 2.0) & (~rig.get("slung_mask", np.zeros(len(p), bool)))
+    cross_bleed = 0.0
+    if m_rleg.any():
+        cross_bleed = max(cross_bleed, float(W[m_rleg, bidx["hip_L"]].max() + W[m_rleg, bidx["knee_L"]].max()))
+    if m_lleg.any():
+        cross_bleed = max(cross_bleed, float(W[m_lleg, bidx["hip_R"]].max() + W[m_lleg, bidx["knee_R"]].max()))
+
+    test_poses = {
+        "walk_step": {
+            "pelvis": [0, 6, 0], "chest": [2, -8, 0], "shoulder_R": [-22, 0, 6], "shoulder_L": [20, 0, -6],
+            "hip_L": [-26, 0, 0], "knee_L": [16, 0, 0], "hip_R": [20, 0, 0], "knee_R": [12, 0, 0],
+        },
+        "arms_up": {
+            "chest": [-4, 0, 0], "shoulder_R": [0, 0, 56], "elbow_R": [0, 0, 14],
+            "shoulder_L": [0, 0, -56], "elbow_L": [0, 0, -14],
+        },
+        "twist_bow": {"chest": [-16, 16, 0], "head": [-8, -10, 0]},
+    }
+
+    pose_reports = {}
+    max_rigid_drift = 0.0
+    for pname, brots in test_poses.items():
+        rots = default_secondary_rots(rig, brots)
+        bmaps = fk_transforms(rig["bones"], rots)
+        p_def, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, bmaps)
+        p_def_s = p_def[sample_idx]
+        if len(src_i):
+            def_d = np.linalg.norm(p_def_s[src_i] - p_def_s[dst_i], axis=1)
+            stretch = def_d / rest_d
+            # Flag severe tearing: rest neighbors pulled apart by >3x and >12px
+            tears = (stretch > 3.0) & (def_d > 12.0)
+            tear_ratio = float(tears.mean())
+            worst_pos = p_s[src_i[int(np.argmax(def_d))]].round(1).tolist() if tears.any() else None
+            pose_reports[pname] = dict(
+                tear_pairs=int(tears.sum()),
+                tear_ratio=round(tear_ratio, 5),
+                max_stretch_px=round(float(def_d.max()), 2),
+                worst_rest_xyz=worst_pos,
+            )
+        else:
+            pose_reports[pname] = dict(tear_pairs=0, tear_ratio=0.0, max_stretch_px=0.0, worst_rest_xyz=None)
+
+        # Verify rigid slung parts have zero internal distortion
+        for c in rig["cages"]:
+            if c["mode"] == "slung":
+                bi = bidx[c["bone"]]
+                idx_c = np.where(W[:, bi] > 0.999)[0]
+                if len(idx_c) >= 2:
+                    a, b = idx_c[0], idx_c[-1]
+                    drift = abs(float(np.linalg.norm(p_def[a] - p_def[b]) - np.linalg.norm(p[a] - p[b])))
+                    max_rigid_drift = max(max_rigid_drift, drift)
+
+    worst_tear_ratio = max((r["tear_ratio"] for r in pose_reports.values()), default=0.0)
+    return dict(
+        passed=(worst_tear_ratio < 0.02 and max_rigid_drift < 1e-3 and cross_bleed < 1e-3),
+        worst_tear_ratio=round(worst_tear_ratio, 5),
+        max_rigid_drift=round(max_rigid_drift, 6),
+        leg_cross_bleed=round(cross_bleed, 6),
+        poses=pose_reports,
     )
 
 
