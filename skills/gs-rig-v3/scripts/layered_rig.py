@@ -6,8 +6,9 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 from plyfile import PlyData, PlyElement
-from scipy.sparse import csr_matrix
+from scipy.sparse import csr_matrix, diags
 from scipy.sparse.csgraph import connected_components
+from scipy.sparse.linalg import spsolve
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
@@ -147,6 +148,101 @@ def fk_transforms(bones: dict, local_rots_deg: dict) -> dict:
         name: (world_R[name], world_pos[name] - world_R[name] @ np.array(b["pos"], float), world_pos[name])
         for name, b in bones.items()
     }
+
+
+def leg_motion_scale(bones: dict, p: np.ndarray) -> float:
+    """Auto-scale leg swing amplitude to character proportions (chibi short legs vs tall anime legs)."""
+    h_tot = max(float(p[:, 1].max() - p[:, 1].min()), 1.0)
+    thigh = 0.5 * (
+        float(np.linalg.norm(np.array(bones["knee_L"]["pos"]) - np.array(bones["hip_L"]["pos"])))
+        + float(np.linalg.norm(np.array(bones["knee_R"]["pos"]) - np.array(bones["hip_R"]["pos"])))
+    )
+    # Standard tall character thigh/height ~ 0.18; chibi ~ 0.12 -> ~0.65x stride
+    return float(np.clip((thigh / h_tot) / 0.18, 0.58, 1.0))
+
+
+def solve_harmonic_weights(
+    p: np.ndarray,
+    W_init: np.ndarray,
+    free_mask: np.ndarray,
+    m_arm_R: np.ndarray,
+    m_arm_L: np.ndarray,
+    bones: dict,
+    cx: float,
+    leg_y: float,
+    max_edge: float = 14.0,
+) -> np.ndarray:
+    """Screened-Harmonic Laplacian diffusion (L + alpha*P) W = alpha*P W_init over 3D kNN graph.
+    Eliminates hard coordinate cut-lines (e.g. y=leg_y) while preserving anatomical barriers (underarm & inner legs).
+    """
+    idx = np.where(free_mask)[0]
+    n = len(idx)
+    if n < 20:
+        return W_init
+    ps = p[idx]
+    k_nn = min(10, n)
+    d3, nbr = cKDTree(ps).query(ps, k=k_nn)
+    src = np.repeat(np.arange(n), k_nn - 1)
+    dst = nbr[:, 1:].ravel()
+    dist = d3[:, 1:].ravel()
+
+    # Anatomical edge barriers:
+    # 1) Never connect lower arms (below shoulder) directly to torso/skirt
+    sh_y = 0.5 * (bones["shoulder_R"]["pos"][1] + bones["shoulder_L"]["pos"][1]) + 10.0
+    is_aR = m_arm_R[idx]
+    is_aL = m_arm_L[idx]
+    arm_cross = ((is_aR[src] != is_aR[dst]) | (is_aL[src] != is_aL[dst])) & (
+        (ps[src, 1] > sh_y) | (ps[dst, 1] > sh_y)
+    )
+    # 2) Never connect left and right lower legs across center_x below leg_y
+    leg_cross = (ps[src, 1] > leg_y) & (ps[dst, 1] > leg_y) & ((ps[src, 0] - cx) * (ps[dst, 0] - cx) < 0)
+    ok = (dist > 0.0) & (dist <= max_edge) & (~arm_cross) & (~leg_cross)
+    src, dst, dist = src[ok], dst[ok], dist[ok]
+
+    sigma = max_edge * 0.35
+    ew = np.exp(-0.5 * (dist / sigma) ** 2)
+    # Symmetric adjacency -> graph Laplacian L = D - A
+    A = csr_matrix((np.r_[ew, ew], (np.r_[src, dst], np.r_[dst, src])), shape=(n, n))
+    deg = np.asarray(A.sum(axis=1)).ravel()
+    L = diags(deg) - A
+
+    # Dirichlet pin weights: strong in stable cores (head, upper chest, hands, lower boots),
+    # weak/free in transition zones (waist <-> skirt <-> upper thighs, shoulders) so Harmonic diffusion smooths seams!
+    pel_y = bones["pelvis"]["pos"][1]
+    knee_y = 0.5 * (bones["knee_R"]["pos"][1] + bones["knee_L"]["pos"][1])
+    head_y = bones["neck"]["pos"][1]
+    pin = np.full(n, 0.02, dtype=float)  # light regularization keeps disconnected specks well-posed
+    # Pin head & upper torso
+    pin[ps[:, 1] < head_y - 4.0] = 8.0
+    # Pin lower boots / shins (below knee)
+    pin[ps[:, 1] > knee_y + 6.0] = 8.0
+    # Pin outer arms (elbows/gloves)
+    el_R_x, el_L_x = bones["elbow_R"]["pos"][0], bones["elbow_L"]["pos"][0]
+    pin[is_aR & (ps[:, 0] < el_R_x + 4.0)] = 8.0
+    pin[is_aL & (ps[:, 0] > el_L_x - 4.0)] = 8.0
+    # Pin center chest above belt
+    pin[(~is_aR) & (~is_aL) & (ps[:, 1] >= head_y + 8.0) & (ps[:, 1] <= pel_y - 4.0)] = 4.0
+    # Transition band (pel_y - 4 .. knee_y + 6) stays nearly free (pin=0.02) -> pure smooth Harmonic diffusion!
+
+    M = (L + diags(pin)).tocsc()
+    rhs = (pin[:, None]) * W_init[idx]
+    W_sol = spsolve(M, rhs)
+    if W_sol.ndim == 1:
+        W_sol = W_sol[:, None]
+    W_sol = np.clip(W_sol, 0.0, None)
+    # Enforce zero opposite-leg cross-bleed below leg_y + 8 so L/R boots never pull each other via pelvis U-turn
+    bidx = {name: i for i, name in enumerate(bones.keys())}
+    r_leg = (ps[:, 1] > leg_y + 8.0) & (ps[:, 0] < cx)
+    l_leg = (ps[:, 1] > leg_y + 8.0) & (ps[:, 0] >= cx)
+    W_sol[r_leg, bidx["hip_L"]] = 0.0
+    W_sol[r_leg, bidx["knee_L"]] = 0.0
+    W_sol[l_leg, bidx["hip_R"]] = 0.0
+    W_sol[l_leg, bidx["knee_R"]] = 0.0
+    row_sum = W_sol.sum(axis=1, keepdims=True)
+    good = row_sum[:, 0] > 1e-8
+    W_out = W_init.copy()
+    W_out[idx[good]] = W_sol[good] / row_sum[good]
+    return W_out
 
 
 def build_strain_neighbors(p: np.ndarray, slung_mask: np.ndarray) -> dict | None:
@@ -505,38 +601,17 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
             W[pm, par_i] = 1.0 - t
             W[pm, part_i] = t
 
-    # 7. Short-range kNN weight smoothing strictly within isolated anatomical barriers
-    # Never mix across slung rigid props, cinched ribbons, arms <-> torso, or left <-> right legs!
-    smooth_r = float(plan.get("weight_smooth_radius", 8.0))
+    # 7. Screened-Harmonic Laplacian diffusion over 3D kNN graph (eliminates hard coordinate seam cracks!)
     cinched_mask = np.zeros(len(v_base), dtype=bool)
     for part in parts:
         if part["mode"] == "cinched":
             cinched_mask |= part["mask"]
-    if smooth_r > 0 and len(p) > 20:
+    if bool(plan.get("harmonic_weights", True)) and len(p) > 20:
         free_mask = (~slung_mask) & (~cinched_mask)
-        groups = [
-            np.where(free_mask & (~m_arm_R) & (~m_arm_L) & (p[:, 1] <= leg_y + 8.0))[0],
-            np.where(free_mask & m_arm_R)[0],
-            np.where(free_mask & m_arm_L)[0],
-            np.where(free_mask & (p[:, 1] > leg_y + 8.0) & (p[:, 0] < cx))[0],
-            np.where(free_mask & (p[:, 1] > leg_y + 8.0) & (p[:, 0] >= cx))[0],
-        ]
-        W_sm = W.copy()
-        for g_idx in groups:
-            if len(g_idx) < 12:
-                continue
-            k_nn = min(10, len(g_idx))
-            tree_g = cKDTree(p[g_idx])
-            dists, nbrs = tree_g.query(p[g_idx], k=k_nn)
-            kw = np.where(dists <= smooth_r, np.exp(-0.5 * (dists / (smooth_r * 0.45)) ** 2), 0.0)
-            kw_sum = np.maximum(kw.sum(axis=1, keepdims=True), 1e-12)
-            kw /= kw_sum
-            Wg = W_sm[g_idx]
-            for _ in range(2):
-                Wg = np.einsum("nk,nkb->nb", kw, Wg[nbrs])
-                Wg /= np.maximum(Wg.sum(axis=1, keepdims=True), 1e-12)
-            W_sm[g_idx] = Wg
-        W = W_sm
+        W = solve_harmonic_weights(
+            p, W, free_mask, m_arm_R, m_arm_L, bones, cx, leg_y,
+            max_edge=float(plan.get("harmonic_max_edge", 14.0)),
+        )
 
     # 8. Optional occlusion-backing patches (inner thigh / behind-apron shorts so stepping legs never expose hollow shell)
     backing_specs = plan.get("backing_patches", [])
@@ -564,6 +639,7 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
         bones=bones, bone_names=bone_names, weights=W,
         cages=cages, eye_bundle=eye_bundle, id_files=id_files,
         center_x=cx, leg_y=leg_y, slung_mask=slung_mask,
+        leg_scale=leg_motion_scale(bones, p),
         strain_nbr=build_strain_neighbors(p, slung_mask),
     )
 
@@ -655,10 +731,11 @@ def diagnose_rig(rig: dict) -> dict:
     if m_lleg.any():
         cross_bleed = max(cross_bleed, float(W[m_lleg, bidx["hip_R"]].max() + W[m_lleg, bidx["knee_R"]].max()))
 
+    ls = rig.get("leg_scale", 1.0)
     test_poses = {
         "walk_step": {
-            "pelvis": [0, 6, 0], "chest": [2, -8, 0], "shoulder_R": [-22, 0, 6], "shoulder_L": [20, 0, -6],
-            "hip_L": [-26, 0, 0], "knee_L": [16, 0, 0], "hip_R": [20, 0, 0], "knee_R": [12, 0, 0],
+            "pelvis": [0, 5, 0], "chest": [2, -7, 0], "shoulder_R": [-20, 0, 6], "shoulder_L": [18, 0, -6],
+            "hip_L": [-24 * ls, 0, 0], "knee_L": [15 * ls, 0, 0], "hip_R": [20 * ls, 0, 0], "knee_R": [12 * ls, 0, 0],
         },
         "arms_up": {
             "chest": [-4, 0, 0], "shoulder_R": [0, 0, 56], "elbow_R": [0, 0, 14],
@@ -731,13 +808,14 @@ def auto_repair_weights(rig: dict) -> dict:
     bridged_splats = 0
     pruned_floaters = 0
 
+    ls = rig.get("leg_scale", 1.0)
     pose_up = default_secondary_rots(rig, {
         "chest": [-4, 0, 0], "shoulder_R": [0, 0, 56], "elbow_R": [0, 0, 14],
         "shoulder_L": [0, 0, -56], "elbow_L": [0, 0, -14],
     })
     pose_walk = default_secondary_rots(rig, {
-        "pelvis": [0, 6, 0], "chest": [2, -8, 0], "shoulder_R": [-22, 0, 6], "shoulder_L": [20, 0, -6],
-        "hip_L": [-26, 0, 0], "knee_L": [16, 0, 0], "hip_R": [20, 0, 0], "knee_R": [12, 0, 0],
+        "pelvis": [0, 5, 0], "chest": [2, -7, 0], "shoulder_R": [-20, 0, 6], "shoulder_L": [18, 0, -6],
+        "hip_L": [-24 * ls, 0, 0], "knee_L": [15 * ls, 0, 0], "hip_R": [20 * ls, 0, 0], "knee_R": [12 * ls, 0, 0],
     })
 
     # --- Repair 1: Arms-up fingertip stragglers (color-guarded) ---
@@ -1077,9 +1155,10 @@ def render_test_movie(out_mp4: Path, rig: dict, frame, front_rgb, frames: int = 
                 gaze = (3.5 * np.sin(2.0 * np.pi * v), 0.0)
                 base_rots = {"head": [4.0 * np.sin(np.pi * v), 6.0 * np.sin(2.0 * np.pi * v), 0.0]}
             elif u < 0.48:
-                # Phase 2: Walk cycle across front-side-back (checks legs, apron, ribbons, rigid back tube)
+                # Phase 2: Walk cycle scaled to character leg proportions
                 v = (u - 0.12) / 0.36
                 label = "walk cycle"
+                ls = rig.get("leg_scale", 1.0)
                 env = np.sin(np.pi * np.clip(v * 5.0, 0.0, 0.5)) * np.sin(np.pi * np.clip((1.0 - v) * 5.0, 0.0, 0.5))
                 ph = v * 2.0 * np.pi * 2.5
                 s = np.sin(ph) * env
@@ -1087,14 +1166,14 @@ def render_test_movie(out_mp4: Path, rig: dict, frame, front_rgb, frames: int = 
                     "pelvis":     [0.0, 5.0 * s, 0.0],
                     "chest":      [0.0, -7.0 * s, 0.0],
                     "head":       [0.0, 4.0 * s, 0.0],
-                    "shoulder_R": [-22.0 * s, 0.0, 6.0 * env],
+                    "shoulder_R": [-20.0 * s, 0.0, 6.0 * env],
                     "elbow_R":    [-12.0 * max(s, 0.0), 0.0, 0.0],
-                    "shoulder_L": [22.0 * s, 0.0, -6.0 * env],
+                    "shoulder_L": [20.0 * s, 0.0, -6.0 * env],
                     "elbow_L":    [-12.0 * max(-s, 0.0), 0.0, 0.0],
-                    "hip_L":      [-24.0 * s, 0.0, 0.0],
-                    "knee_L":     [16.0 * max(s, 0.0), 0.0, 0.0],
-                    "hip_R":      [24.0 * s, 0.0, 0.0],
-                    "knee_R":     [16.0 * max(-s, 0.0), 0.0, 0.0],
+                    "hip_L":      [-24.0 * ls * s, 0.0, 0.0],
+                    "knee_L":     [16.0 * ls * max(s, 0.0), 0.0, 0.0],
+                    "hip_R":      [24.0 * ls * s, 0.0, 0.0],
+                    "knee_R":     [16.0 * ls * max(-s, 0.0), 0.0, 0.0],
                 }
             elif u < 0.72:
                 # Phase 3: Torso twist + bow/lean (back & opposite side check)

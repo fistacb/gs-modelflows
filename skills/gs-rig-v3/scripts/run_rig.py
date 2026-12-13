@@ -77,12 +77,13 @@ def main():
         ])
         span = float(max(np.ptp(rig["p"][vis, 0]), np.ptp(rig["p"][vis, 1])) * 1.25)
         view = (tile, focus, tile / span)
+        ls = rig.get("leg_scale", 1.0)
         poses = [
             ("neutral", {}, (0.0, 0.0), 0.0, 0.0),
             ("walk_step", {
-                "pelvis": [0, 6, 0], "chest": [2, -8, 0], "head": [0, 4, 0],
-                "shoulder_R": [-22, 0, 6], "elbow_R": [-16, 0, 0], "shoulder_L": [20, 0, -6],
-                "hip_L": [-26, 0, 0], "knee_L": [16, 0, 0], "hip_R": [20, 0, 0], "knee_R": [12, 0, 0],
+                "pelvis": [0, 5, 0], "chest": [2, -7, 0], "head": [0, 4, 0],
+                "shoulder_R": [-20, 0, 6], "elbow_R": [-14, 0, 0], "shoulder_L": [18, 0, -6],
+                "hip_L": [-24 * ls, 0, 0], "knee_L": [15 * ls, 0, 0], "hip_R": [20 * ls, 0, 0], "knee_R": [12 * ls, 0, 0],
             }, (3.0, 0.0), 0.0, 0.0),
             ("arms_up", {
                 "chest": [-4, 0, 0], "head": [-4, 0, 4],
