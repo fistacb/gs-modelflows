@@ -1,0 +1,233 @@
+"""3-layer surface-sliding movable eyes and skin-matched thin eyelids for gs-rig-v3.
+
+Self-contained geometry helpers (no external skill import required):
+  - Layer 0: Sclera / eye-opening base flush with local quadric face surface z(x, y)
+  - Layer 1: Surface-sliding iris + pupil + highlight sampled directly from front.png
+  - Layer 2: Skin-matched thin eyelid shell + curved lash line sitting between iris and bangs
+"""
+import numpy as np
+from scipy.ndimage import map_coordinates
+from scipy.spatial.transform import Rotation
+from scipy.special import expit, logit
+
+SH = 1.0 / np.sqrt(4.0 * np.pi)
+
+
+def check(cond, msg):
+    if not cond:
+        raise ValueError(msg)
+
+
+def columns(v, key, count):
+    return np.stack([v[f"{key}_{i}"] for i in range(count)], axis=1).astype(float)
+
+
+def unpack(v, basis, scale, origin):
+    p = np.column_stack([v[k] for k in "xyz"]) @ basis.T * scale + origin
+    r = Rotation.from_quat(np.roll(columns(v, "rot", 4), -1, axis=1)).as_matrix()
+    axes = (basis @ r) * (scale * np.exp(columns(v, "scale", 3)))[:, None, :]
+    cov = axes @ axes.transpose(0, 2, 1)
+    rgb = np.clip(0.5 + SH * columns(v, "f_dc", 3), 0.0, 1.0)
+    return p, cov, rgb, expit(v["opacity"])
+
+
+def pack(v, ids, p, cov, basis, scale, origin):
+    xyz = (p - origin) @ basis / scale
+    values, frames = np.linalg.eigh(basis.T @ cov @ basis / (scale ** 2))
+    check(np.isfinite(xyz).all() and np.all(values > 0), "invalid surface or covariance")
+    frames[:, :, 0] *= np.linalg.det(frames)[:, None]
+    quat = np.roll(Rotation.from_matrix(frames).as_quat(), 1, axis=1)
+    for i, key in enumerate("xyz"):
+        v[key][ids] = xyz[:, i]
+        v[f"scale_{i}"][ids] = np.log(values[:, i]) / 2.0
+    for i in range(4):
+        v[f"rot_{i}"][ids] = quat[:, i]
+
+
+def fit_quadric_surface(pts_xyz):
+    """Fit smooth z(x, y) quadric around face centroid; returns eval_surface(x, y) -> (pos, normal)."""
+    check(len(pts_xyz) >= 12, "too few face points to fit local quadric surface")
+    cx, cy = float(np.median(pts_xyz[:, 0])), float(np.median(pts_xyz[:, 1]))
+    u = pts_xyz[:, 0] - cx
+    v = pts_xyz[:, 1] - cy
+    z = pts_xyz[:, 2]
+    A = np.column_stack([np.ones_like(u), u, v, u * u, u * v, v * v])
+    reg = np.diag([0.0, 1e-4, 1e-4, 1e-2, 1e-2, 1e-2])
+    coef = np.linalg.solve(A.T @ A + reg, A.T @ z)
+
+    def eval_surface(x, y):
+        x = np.asarray(x, float)
+        y = np.asarray(y, float)
+        uu = x - cx
+        vv = y - cy
+        zz = (coef[0] + coef[1] * uu + coef[2] * vv
+              + coef[3] * uu * uu + coef[4] * uu * vv + coef[5] * vv * vv)
+        dz_dx = coef[1] + 2.0 * coef[3] * uu + coef[4] * vv
+        dz_dy = coef[2] + coef[4] * uu + 2.0 * coef[5] * vv
+        nx, ny, nz = -dz_dx, -dz_dy, np.ones_like(zz)
+        nlen = np.sqrt(nx * nx + ny * ny + nz * nz)
+        normal = np.stack([nx / nlen, ny / nlen, nz / nlen], axis=-1)
+        pos = np.stack([x, y, zz], axis=-1)
+        return pos, normal
+
+    return eval_surface
+
+
+def make_patch_splats(dtype, frame, pos, normal, step_x, step_y, rgb, opacity):
+    n = len(pos)
+    if n == 0:
+        return np.zeros(0, dtype=dtype)
+    up = np.broadcast_to(np.array([0.0, 1.0, 0.0]), normal.shape)
+    tx = np.cross(up, normal)
+    tx /= np.maximum(np.linalg.norm(tx, axis=-1, keepdims=True), 1e-8)
+    ty = np.cross(normal, tx)
+    ty /= np.maximum(np.linalg.norm(ty, axis=-1, keepdims=True), 1e-8)
+    axes = np.stack([tx * (0.65 * step_x), ty * (0.65 * step_y), normal * (0.28 * min(step_x, step_y))], axis=-1)
+    cov = axes @ axes.transpose(0, 2, 1)
+    new = np.zeros(n, dtype=dtype)
+    pack(new, slice(None), pos, cov, *frame)
+    for i in range(3):
+        new[f"f_dc_{i}"] = (np.clip(rgb[:, i], 0.0, 1.0) - 0.5) / SH
+    new["opacity"] = logit(np.broadcast_to(opacity, (n,)).clip(0.001, 0.999))
+    return new
+
+
+def sample_rgb(img_rgb, x, y):
+    return np.stack([
+        map_coordinates(img_rgb[:, :, c], [y, x], order=1, mode="nearest")
+        for c in range(3)
+    ], axis=-1)
+
+
+def prepare_eye_rig(v_all, frame, front_rgb, eye_cfg, exclude_mask=None):
+    """Fit face quadric surface, resolve eye specs, and compute shallow eye removal mask."""
+    p_all, _, _, op_all = unpack(v_all, *frame)
+    vis = op_all > 0.1
+    if exclude_mask is not None:
+        vis = vis & (~exclude_mask)
+    fx0, fy0, fx1, fy1 = [float(x) for x in eye_cfg["face_box"]]
+    m_face_box = vis & (p_all[:, 0] >= fx0) & (p_all[:, 0] <= fx1) & (p_all[:, 1] >= fy0) & (p_all[:, 1] <= fy1)
+    check(m_face_box.sum() >= 12, "too few visible points in eyes.face_box")
+    face_front_z = float(np.percentile(p_all[m_face_box, 2], 70))
+    m_face_surf = m_face_box & (np.abs(p_all[:, 2] - face_front_z) <= float(eye_cfg.get("surface_z_band", 18.0)))
+    surf_fn = fit_quadric_surface(p_all[m_face_surf])
+
+    # Sample neutral eyelid skin color from front.png
+    if "skin_rgb" in eye_cfg:
+        skin_rgb = np.array(eye_cfg["skin_rgb"], float)
+    else:
+        sx0, sy0, sx1, sy1 = [int(x) for x in eye_cfg["skin_sample_box"]]
+        skin_rgb = front_rgb[sy0:sy1, sx0:sx1].mean(axis=(0, 1))
+    lash_rgb = np.array(eye_cfg.get("lash_rgb", [0.28, 0.17, 0.15]), float)
+    lid_offset = float(eye_cfg.get("lid_offset", 1.35))
+    iris_offset = float(eye_cfg.get("iris_offset", 0.75))
+    pitch = float(eye_cfg.get("pitch", 0.75))
+
+    resolved = []
+    surf_p_all, _ = surf_fn(p_all[:, 0], p_all[:, 1])
+    dz_surf = np.abs(p_all[:, 2] - surf_p_all[:, 2])
+    drop_mask = np.zeros(len(v_all), dtype=bool)
+    shallow_band = float(eye_cfg.get("shallow_remove_z", 10.0))
+
+    for item in eye_cfg["items"]:
+        sp = dict(
+            name=item["name"],
+            open_center=[float(x) for x in item["open_center"]],
+            open_radii=[float(x) for x in item["open_radii"]],
+            iris_center=[float(x) for x in item["iris_center"]],
+            iris_radii=[float(x) for x in item["iris_radii"]],
+            img_offset=[float(x) for x in item.get("img_offset", [0.0, 0.0])],
+            sclera_rgb=[float(x) for x in item.get("sclera_rgb", [0.96, 0.94, 0.92])],
+            skin_rgb=skin_rgb.tolist(),
+            lash_rgb=lash_rgb.tolist(),
+            lid_offset=lid_offset,
+            iris_offset=iris_offset,
+            pitch=pitch,
+        )
+        cx, cy = sp["open_center"]
+        rx, ry = sp["open_radii"]
+        u = (p_all[:, 0] - cx) / (rx * 1.02)
+        v = (p_all[:, 1] - cy) / (ry * 1.02)
+        m_drop = ((u * u + v * v) <= 1.0) & (dz_surf < shallow_band)
+        if exclude_mask is not None:
+            m_drop &= ~exclude_mask
+        drop_mask |= m_drop
+        resolved.append(sp)
+
+    return surf_fn, resolved, drop_mask
+
+
+def build_eye_layers(v_dtype, frame, front_rgb, surf_fn, eye_spec, gaze=(0.0, 0.0), blink=0.0):
+    """Build Layer 0 (sclera bg), Layer 1 (sliding iris), Layer 2 (skin-matched thin eyelid)."""
+    cx, cy = eye_spec["open_center"]
+    rx, ry = eye_spec["open_radii"]
+    icx, icy = eye_spec["iris_center"]
+    irx, iry = eye_spec["iris_radii"]
+    img_offset = eye_spec["img_offset"]
+    sclera_rgb = np.array(eye_spec["sclera_rgb"], float)
+    skin_rgb = np.array(eye_spec["skin_rgb"], float)
+    lash_rgb = np.array(eye_spec["lash_rgb"], float)
+    pitch = float(eye_spec.get("pitch", 0.75))
+    iris_offset = float(eye_spec.get("iris_offset", 0.75))
+    lid_offset = float(eye_spec.get("lid_offset", 1.35))
+
+    # Layer 0: sclera / eye-opening base
+    xs = np.arange(cx - rx * 1.15, cx + rx * 1.15 + 1e-6, pitch)
+    ys = np.arange(cy - ry * 1.15, cy + ry * 1.15 + 1e-6, pitch)
+    gx, gy = np.meshgrid(xs, ys)
+    u_n = (gx - cx) / rx
+    v_n = (gy - cy) / ry
+    r2 = u_n * u_n + v_n * v_n
+    m0 = r2 <= 1.05
+    p0, n0 = surf_fn(gx[m0], gy[m0])
+    p0 = p0 - 0.2 * n0
+    edge = np.clip((np.sqrt(r2[m0]) - 0.72) / 0.33, 0.0, 1.0)[:, None]
+    top_shadow = np.clip((0.15 - v_n[m0]) / 1.15, 0.0, 1.0)[:, None] * 0.14
+    rgb0 = sclera_rgb * (1.0 - top_shadow) * (1.0 - edge) + skin_rgb * edge
+    s_bg = make_patch_splats(v_dtype, frame, p0, n0, pitch, pitch, rgb0, np.full(len(p0), 0.96))
+
+    # Layer 1: surface-sliding iris sampled from front.png
+    du, dv = gaze
+    step_i = pitch * 0.85
+    ixs = np.arange(icx - irx * 1.1, icx + irx * 1.1 + 1e-6, step_i)
+    iys = np.arange(icy - iry * 1.1, icy + iry * 1.1 + 1e-6, step_i)
+    igx, igy = np.meshgrid(ixs, iys)
+    iu = (igx - icx) / irx
+    iv = (igy - icy) / iry
+    mi = (iu * iu + iv * iv) <= 1.0
+    irgb = sample_rgb(front_rgb, igx[mi] + img_offset[0], igy[mi] + img_offset[1])
+    tx = igx[mi] + du
+    ty = igy[mi] + dv
+    tu = (tx - cx) / (rx * 0.98)
+    tv = (ty - cy) / (ry * 0.98)
+    tr = np.sqrt(tu * tu + tv * tv)
+    inside = tr <= 1.02
+    tx, ty, irgb, tr = tx[inside], ty[inside], irgb[inside], tr[inside]
+    p1, n1 = surf_fn(tx, ty)
+    p1 = p1 + iris_offset * n1
+    op1 = np.clip((1.02 - tr) / 0.12, 0.0, 1.0) * 0.97
+    s_iris = make_patch_splats(v_dtype, frame, p1, n1, step_i, step_i, irgb, op1)
+
+    # Layer 2: thin skin-matched eyelid shell + curved lash line
+    lid_bottom_v = -0.82 + blink * 1.70
+    exs = np.arange(cx - rx * 1.22, cx + rx * 1.22 + 1e-6, pitch)
+    eys = np.arange(cy - ry * 1.22, cy + ry * 1.22 + 1e-6, pitch)
+    egx, egy = np.meshgrid(exs, eys)
+    eu = (egx - cx) / rx
+    ev = (egy - cy) / ry
+    arch_amp = 0.24 * (1.0 - blink) - 0.16 * blink
+    curve_v = lid_bottom_v - arch_amp * (1.0 - np.clip(eu * eu, 0.0, 1.2))
+    er2 = eu * eu + ev * ev
+    dist_to_lash = ev - curve_v
+    is_lash = np.abs(dist_to_lash) <= 0.14
+    ml = ((er2 <= 1.20) & is_lash) if blink <= 0.02 else ((er2 <= 1.25) & (ev <= curve_v + 0.16) & (ev >= -1.20))
+    lx, ly = egx[ml], egy[ml]
+    ldist = dist_to_lash[ml]
+    ler = np.sqrt(er2[ml])
+    p2, n2 = surf_fn(lx, ly)
+    p2 = p2 + lid_offset * n2
+    lash_w = np.clip(1.0 - np.abs(ldist) / 0.15, 0.0, 1.0)[:, None]
+    rgb2 = skin_rgb * (1.0 - lash_w) + lash_rgb * lash_w
+    op2 = np.clip((1.12 - ler) / 0.22, 0.0, 1.0) * 0.96
+    s_lid = make_patch_splats(v_dtype, frame, p2, n2, pitch, pitch, rgb2, op2)
+    return s_bg, s_iris, s_lid

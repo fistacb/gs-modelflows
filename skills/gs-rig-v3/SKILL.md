@@ -1,0 +1,38 @@
+---
+name: gs-rig-v3
+description: gs-modeling-v3 で整えた静的3DGS PLYを入力に、正面計測ボーン・4接合タイプ多層ケージ（draped/slung/rooted/cinched）・部位バリアDQS・3層サーフェス可動アイ＆肌色薄い瞼で、既存互換の v1/ リグパッケージを構築する。Use for rigging v3 static 3DGS characters with layered cages and surface-sliding eyes.
+---
+
+# GS Rig v3
+
+## 役割と前提
+
+- 入力は `gs-modeling-v3` の確定出力ディレクトリ（`final.ply`, `qa.json`, `front.png`, 必要なら `ids/*.npy`）。未整列・未クリーンな生PLYをそのままリグ付けしない。
+- 自動色推定や固定頭身テンプレートに頼らず、登録済み正面座標（`qa.json`）上の計測と明示パーツIDで骨格・ケージ・可動アイを構築する。
+- 出力は既存の `v1/` 契約（Z-up / -Y正面 / height=1.0 / `master.ply`, `rig_skeleton.json`, `skin_weights.npz`, `cages.json`, `meta.json`, `eyes/`）と互換。既存の `gs-to-sprite` / `gs-pose-from-ref` / `gs-stage` へそのまま渡せる。
+- 環境は Python 3.10+ で `python -m pip install -r requirements.txt`（`gs-modeling-v3` と同一 venv で動作）。出力先は未作成ディレクトリを指定（上書き不可）。
+
+## 手順
+
+1. **パーツIDを切り出す**（既に v3 の `attach` で分離済みの `.npy` があればそのまま流用可）：
+   `scripts/select_parts.py` で 2Dポリゴン・矩形・奥行き・色・3D連結成分・除外IDを組み合わせて `.npy` 保存する（`--out` 指定時は軽量サマリJSONのみ出力）。
+
+```sh
+python scripts/select_parts.py work/project/pass03/attach.npz --box 64 224 -20 156 310 120 --exclude work/project/ids/tube.npy --out work/project/ids/apron.npy
+```
+
+2. **リグ計画（`rig_plan.json`）を書く**：
+   [リグ計画形式](references/rig_plan.md) を読み、`joints`（正面2D計測点）、`parts`（各パーツの `.npy` と接合タイプ `draped` / `slung` / `rooted` / `cinched`）、任意で `eyes`（3層サーフェス可動アイ）を記述する。
+
+3. **リグ生成＋ポーズQA＋`v1/` 出力を実行する**：
+
+```sh
+python scripts/run_rig.py work/project/pass03 work/project/rig01 --plan rig_plan.json
+```
+
+## 採否と目視確認
+
+- `rig_qa.png`（`neutral`, `walk_step`, `arms_up`, `bow_wink` × `0° / 45° / 90°`）と `eyes_qa.png`（視線移動・ウインク・両目閉じ）を目視確認する。
+- 確認項目：①剛体パーツ（`slung`）が1ミリも歪んでいないか、②腕上げ・歩行で脇腹・股・手袋境界にちぎれがないか、③衣服（`draped`）が脚を逃がしているか、④閉じ瞼が素の肌色に馴染み前髪の奥に収まっているか。
+- 境界ちぎれが出たらウェイトをごまかさず、`select_parts.py` でパーツID境界（ポリゴン・色・除外）を直して再実行する。
+- 開発用チェック：`python -B scripts/test_cli.py`（合成データで全機能テスト、数秒で完了）。

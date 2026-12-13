@@ -1,0 +1,599 @@
+"""4-layer auto-cage rig builder, DQS skinning, v1/ exporter, and QA/movie renderer for gs-rig-v3."""
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw
+from plyfile import PlyData, PlyElement
+from scipy.spatial import cKDTree
+from scipy.spatial.transform import Rotation
+
+import surface_eyes as se
+
+
+VALID_MODES = ("draped", "slung", "cinched", "rooted")
+REQUIRED_JOINTS = (
+    "pelvis", "chest", "neck", "head",
+    "shoulder_R", "elbow_R", "shoulder_L", "elbow_L",
+    "hip_R", "knee_R", "hip_L", "knee_L",
+)
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def load_ids(spec, n: int, base: Path, record: dict) -> np.ndarray:
+    if isinstance(spec, (str, Path)):
+        path = (base / spec).resolve()
+        se.check(path.is_file(), f"part ID file not found: {spec}")
+        suffix = path.suffix.lower()
+        if suffix == ".npy":
+            a = np.load(path, allow_pickle=False)
+        elif suffix == ".json":
+            raw = json.loads(path.read_text(encoding="utf-8-sig"))
+            if isinstance(raw, dict) and "ids" in raw:
+                raw = raw["ids"]
+            a = np.asarray(raw)
+        elif suffix == ".txt":
+            toks = []
+            for line in path.read_text(encoding="utf-8-sig").splitlines():
+                line = line.split("#", 1)[0].strip()
+                if line:
+                    toks.extend(t for t in line.replace(",", " ").split() if t)
+            a = np.array([int(t) for t in toks], dtype=int)
+        else:
+            raise ValueError(f"unsupported ID file format: {spec}")
+        record[str(spec)] = sha256(path)
+    else:
+        a = np.asarray(spec)
+    a = a.ravel()
+    se.check(len(a) > 0 and a.dtype.kind in "iu" and a.min() >= 0 and a.max() < n,
+             f"invalid part IDs: {spec}")
+    return np.unique(a.astype(np.int64))
+
+
+def classify_attachment(part_pts: np.ndarray, parent_pts: np.ndarray) -> dict:
+    """Compute contact & shape diagnostics and suggest an attachment mode."""
+    tree = cKDTree(parent_pts)
+    dists, idx = tree.query(part_pts, k=1)
+    contact_mask = dists < 10.0
+    contact_ratio = float(contact_mask.mean()) if len(part_pts) else 0.0
+    anchor = part_pts[int(np.argmin(dists))].tolist()
+    centered = part_pts - part_pts.mean(axis=0)
+    if len(part_pts) >= 4:
+        eigvals = np.sort(np.linalg.eigvalsh(np.cov(centered.T)))[::-1]
+        elongation = float(np.sqrt(max(eigvals[0], 0.0) / max(eigvals[1], 1e-6)))
+        thickness = float(np.sqrt(max(eigvals[2], 0.0) / max(eigvals[0], 1e-6)))
+    else:
+        elongation, thickness = 1.0, 1.0
+    if thickness < 0.25 and contact_ratio > 0.25:
+        suggested = "draped"
+    elif elongation > 2.0 and contact_ratio < 0.25:
+        suggested = "cinched" if contact_mask.any() else "rooted"
+    elif contact_ratio < 0.22:
+        suggested = "slung"
+    else:
+        suggested = "rooted"
+    return dict(
+        suggested_mode=suggested,
+        contact_ratio=round(contact_ratio, 3),
+        elongation=round(elongation, 2),
+        thickness=round(thickness, 2),
+        anchor=[round(float(v), 2) for v in anchor],
+        bbox_min=part_pts.min(axis=0).round(2).tolist(),
+        bbox_max=part_pts.max(axis=0).round(2).tolist(),
+    )
+
+
+def smoothstep(t):
+    t = np.clip(t, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def fk_transforms(bones: dict, local_rots_deg: dict) -> dict:
+    world_R, world_pos = {}, {}
+    for name, b in bones.items():
+        par = b["parent"]
+        p_rest = np.array(b["pos"], float)
+        r_loc = Rotation.from_euler("xyz", local_rots_deg.get(name, [0.0, 0.0, 0.0]), degrees=True).as_matrix()
+        if par is None:
+            world_R[name] = r_loc
+            world_pos[name] = p_rest
+        else:
+            p_par = np.array(bones[par]["pos"], float)
+            world_R[name] = world_R[par] @ r_loc
+            world_pos[name] = world_pos[par] + world_R[par] @ (p_rest - p_par)
+    return {
+        name: (world_R[name], world_pos[name] - world_R[name] @ np.array(b["pos"], float), world_pos[name])
+        for name, b in bones.items()
+    }
+
+
+def apply_dqs(p_rest, cov_rest, bone_names, weights, bone_maps):
+    n, k = len(p_rest), len(bone_names)
+    q_r = np.zeros((k, 4), float)
+    q_d = np.zeros((k, 4), float)
+    for j, name in enumerate(bone_names):
+        R, t, _ = bone_maps[name]
+        qx, qy, qz, qw = Rotation.from_matrix(R).as_quat()
+        if qw < 0:
+            qw, qx, qy, qz = -qw, -qx, -qy, -qz
+        q_r[j] = [qw, qx, qy, qz]
+        tx, ty, tz = t
+        q_d[j] = 0.5 * np.array([
+            -(tx * qx + ty * qy + tz * qz),
+            tx * qw + ty * qz - tz * qy,
+            ty * qw + tz * qx - tx * qz,
+            tz * qw + tx * qy - ty * qx,
+        ])
+    dom = np.argmax(weights, axis=1)
+    dots = np.einsum("ni,ji->nj", q_r[dom], q_r)
+    w_signed = weights * np.where(dots >= 0, 1.0, -1.0)
+    br = w_signed @ q_r
+    bd = w_signed @ q_d
+    norm = np.maximum(np.linalg.norm(br, axis=1, keepdims=True), 1e-12)
+    br /= norm
+    bd /= norm
+    bd -= np.sum(br * bd, axis=1, keepdims=True) * br
+
+    w, x, y, z = br[:, 0], br[:, 1], br[:, 2], br[:, 3]
+    R_out = np.empty((n, 3, 3), float)
+    R_out[:, 0, 0] = 1 - 2 * (y * y + z * z)
+    R_out[:, 0, 1] = 2 * (x * y - w * z)
+    R_out[:, 0, 2] = 2 * (x * z + w * y)
+    R_out[:, 1, 0] = 2 * (x * y + w * z)
+    R_out[:, 1, 1] = 1 - 2 * (x * x + z * z)
+    R_out[:, 1, 2] = 2 * (y * z - w * x)
+    R_out[:, 2, 0] = 2 * (x * z - w * y)
+    R_out[:, 2, 1] = 2 * (y * z + w * x)
+    R_out[:, 2, 2] = 1 - 2 * (x * x + y * y)
+
+    dw, dx, dy, dz = bd[:, 0], bd[:, 1], bd[:, 2], bd[:, 3]
+    t_out = np.column_stack([
+        2 * (-dw * x + dx * w - dy * z + dz * y),
+        2 * (-dw * y + dy * w - dz * x + dx * z),
+        2 * (-dw * z + dz * w - dx * y + dy * x),
+    ])
+    p_out = np.einsum("nij,nj->ni", R_out, p_rest) + t_out
+    cov_out = R_out @ cov_rest @ R_out.transpose(0, 2, 1)
+    return p_out, cov_out
+
+
+def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.ndarray):
+    """Build skeleton, 4-mode auto-cages, region-barriered DQS weights, and optional 3-layer eyes."""
+    p_orig, _, _, op_orig = se.unpack(v_orig, *frame)
+    n_orig = len(v_orig)
+    id_files = {}
+
+    # 1. Resolve all part IDs on v_orig first
+    raw_parts = []
+    rigid_mask_orig = np.zeros(n_orig, dtype=bool)
+    for item in plan.get("parts", []):
+        mode = item["mode"]
+        se.check(mode in VALID_MODES, f"unknown attachment mode {mode!r}, expected one of {VALID_MODES}")
+        ids = load_ids(item["ids"], n_orig, base_dir, id_files)
+        raw_parts.append(dict(item, _ids=ids))
+        if mode == "slung":
+            rigid_mask_orig[ids] = True
+
+    # 2. Optional 3-layer surface movable eyes (shallow removal on non-slung body)
+    eye_bundle = None
+    keep_mask = np.ones(n_orig, dtype=bool)
+    if plan.get("eyes"):
+        surf_fn, eye_specs, eye_drop = se.prepare_eye_rig(
+            v_orig, frame, front_rgb, plan["eyes"], exclude_mask=rigid_mask_orig
+        )
+        keep_mask = ~eye_drop
+        eye_bundle = dict(surf_fn=surf_fn, specs=eye_specs, removed=int(eye_drop.sum()))
+
+    # Remap indices after shallow eye removal
+    new_idx = np.full(n_orig, -1, dtype=np.int64)
+    new_idx[keep_mask] = np.arange(int(keep_mask.sum()), dtype=np.int64)
+    v_base = v_orig[keep_mask].copy()
+    p, cov, rgb, op = se.unpack(v_base, *frame)
+    vis = op > 0.1
+
+    parts = []
+    special_mask = np.zeros(len(v_base), dtype=bool)
+    slung_mask = np.zeros(len(v_base), dtype=bool)
+    for item in raw_parts:
+        mapped = new_idx[item["_ids"]]
+        mapped = mapped[mapped >= 0]
+        se.check(len(mapped) > 0, f"part {item['name']} has no remaining points")
+        pm = np.zeros(len(v_base), dtype=bool)
+        pm[mapped] = True
+        special_mask |= pm
+        if item["mode"] == "slung":
+            slung_mask |= pm
+        parts.append(dict(item, ids_mapped=mapped, mask=pm))
+
+    # 3. Layer 0: Skeleton from front-2D measured joints + body-core median depth
+    body_core_vis = vis & (~slung_mask)
+    if not body_core_vis.any():
+        body_core_vis = vis
+
+    def resolve_joint(pt, r=16.0):
+        arr = [float(x) for x in pt]
+        if len(arr) == 3:
+            return arr
+        se.check(len(arr) == 2, "joint must be [x, y] or [x, y, z]")
+        x0, y0 = arr
+        m = body_core_vis & (np.hypot(p[:, 0] - x0, p[:, 1] - y0) <= r)
+        z0 = float(np.median(p[m, 2])) if m.sum() >= 8 else float(np.median(p[body_core_vis, 2]))
+        return [x0, y0, z0]
+
+    j_in = plan["joints"]
+    for req in REQUIRED_JOINTS:
+        se.check(req in j_in, f"missing required joint: {req}")
+
+    parent_map = {
+        "pelvis": None, "chest": "pelvis", "neck": "chest", "head": "neck",
+        "shoulder_R": "chest", "elbow_R": "shoulder_R",
+        "shoulder_L": "chest", "elbow_L": "shoulder_L",
+        "hip_R": "pelvis", "knee_R": "hip_R",
+        "hip_L": "pelvis", "knee_L": "hip_L",
+    }
+    bones = {name: {"parent": parent_map[name], "pos": resolve_joint(j_in[name])} for name in REQUIRED_JOINTS}
+
+    # 4. Auto-generate secondary cage bones & diagnostics for each part
+    core_pts = p[vis & (~special_mask)]
+    if not len(core_pts):
+        core_pts = p[vis]
+    cages = []
+    for part in parts:
+        par = part["parent"]
+        se.check(par in bones, f"unknown parent bone {par!r} for part {part['name']}")
+        part_pts = p[part["mask"] & vis] if (part["mask"] & vis).any() else p[part["mask"]]
+        diag = classify_attachment(part_pts, core_pts)
+        bname = f"part_{part['name']}"
+        if "anchor" in part:
+            anchor = [float(x) for x in part["anchor"]]
+        elif part["mode"] == "draped":
+            hinge_y = float(part.get("hinge_y", part_pts[:, 1].min()))
+            anchor = [float(np.median(part_pts[:, 0])), hinge_y, float(np.percentile(part_pts[:, 2], 70))]
+        else:
+            anchor = diag["anchor"]
+        bones[bname] = {"parent": par, "pos": anchor}
+        part["bone_name"] = bname
+        part["anchor_pos"] = anchor
+        cages.append(dict(
+            name=part["name"],
+            bone=bname,
+            parent=par,
+            mode=part["mode"],
+            count=int(len(part["ids_mapped"])),
+            anchor=anchor,
+            diagnostics=diag,
+        ))
+
+    # 5. Layer 1: Body Core weights with strict region barriers
+    bone_names = list(bones.keys())
+    bidx = {name: i for i, name in enumerate(bone_names)}
+    W = np.zeros((len(v_base), len(bone_names)), float)
+
+    cx = float(plan.get("center_x", bones["pelvis"]["pos"][0]))
+    reg = plan.get("regions", {})
+    head_y = float(reg.get("head_y", bones["neck"]["pos"][1] + 8.0))
+    arm_x_R = float(reg.get("arm_x_R", bones["shoulder_R"]["pos"][0]))
+    arm_x_L = float(reg.get("arm_x_L", bones["shoulder_L"]["pos"][0]))
+    arm_y0, arm_y1 = [float(x) for x in reg.get("arm_y_range", [bones["shoulder_R"]["pos"][1] - 12.0, bones["pelvis"]["pos"][1] + 45.0])]
+    leg_y = float(reg.get("leg_y", bones["hip_R"]["pos"][1] - 6.0))
+
+    is_core = ~special_mask
+    # Head / neck
+    m_head = is_core & (p[:, 1] < head_y)
+    t_nk = smoothstep((p[m_head, 1] - (head_y - 20.0)) / 20.0)
+    W[m_head, bidx["head"]] = 1.0 - t_nk
+    W[m_head, bidx["neck"]] = t_nk * 0.6
+    W[m_head, bidx["chest"]] = t_nk * 0.4
+
+    # Arms (strictly separated from torso)
+    sh_R_x, el_R_x = bones["shoulder_R"]["pos"][0], bones["elbow_R"]["pos"][0]
+    m_arm_R = is_core & (~m_head) & (p[:, 1] >= arm_y0) & (p[:, 1] <= arm_y1) & (p[:, 0] < arm_x_R)
+    span_R = max(abs(sh_R_x - el_R_x), 4.0)
+    t_sh_R = smoothstep((arm_x_R - p[m_arm_R, 0]) / max(span_R * 0.6, 4.0))
+    t_el_R = smoothstep((el_R_x + span_R * 0.25 - p[m_arm_R, 0]) / max(span_R, 4.0))
+    W[m_arm_R, bidx["chest"]] = 1.0 - t_sh_R
+    W[m_arm_R, bidx["shoulder_R"]] = t_sh_R * (1.0 - t_el_R)
+    W[m_arm_R, bidx["elbow_R"]] = t_sh_R * t_el_R
+
+    sh_L_x, el_L_x = bones["shoulder_L"]["pos"][0], bones["elbow_L"]["pos"][0]
+    m_arm_L = is_core & (~m_head) & (p[:, 1] >= arm_y0) & (p[:, 1] <= arm_y1) & (p[:, 0] > arm_x_L)
+    span_L = max(abs(el_L_x - sh_L_x), 4.0)
+    t_sh_L = smoothstep((p[m_arm_L, 0] - arm_x_L) / max(span_L * 0.6, 4.0))
+    t_el_L = smoothstep((p[m_arm_L, 0] - (el_L_x - span_L * 0.25)) / max(span_L, 4.0))
+    W[m_arm_L, bidx["chest"]] = 1.0 - t_sh_L
+    W[m_arm_L, bidx["shoulder_L"]] = t_sh_L * (1.0 - t_el_L)
+    W[m_arm_L, bidx["elbow_L"]] = t_sh_L * t_el_L
+
+    # Legs (strict L/R barrier at center_x)
+    kn_R_y, kn_L_y = bones["knee_R"]["pos"][1], bones["knee_L"]["pos"][1]
+    leg_blend = max((kn_R_y - leg_y) * 0.45, 4.0)
+    m_leg_R = is_core & (~m_head) & (~m_arm_R) & (p[:, 1] > leg_y) & (p[:, 0] < cx)
+    t_hR = smoothstep((p[m_leg_R, 1] - leg_y) / leg_blend)
+    t_kR = smoothstep((p[m_leg_R, 1] - (kn_R_y - leg_blend * 0.5)) / leg_blend)
+    W[m_leg_R, bidx["pelvis"]] = 1.0 - t_hR
+    W[m_leg_R, bidx["hip_R"]] = t_hR * (1.0 - t_kR)
+    W[m_leg_R, bidx["knee_R"]] = t_hR * t_kR
+
+    m_leg_L = is_core & (~m_head) & (~m_arm_L) & (p[:, 1] > leg_y) & (p[:, 0] >= cx)
+    t_hL = smoothstep((p[m_leg_L, 1] - leg_y) / leg_blend)
+    t_kL = smoothstep((p[m_leg_L, 1] - (kn_L_y - leg_blend * 0.5)) / leg_blend)
+    W[m_leg_L, bidx["pelvis"]] = 1.0 - t_hL
+    W[m_leg_L, bidx["hip_L"]] = t_hL * (1.0 - t_kL)
+    W[m_leg_L, bidx["knee_L"]] = t_hL * t_kL
+
+    # Torso center
+    m_torso = is_core & (~m_head) & (~m_arm_R) & (~m_arm_L) & (~m_leg_R) & (~m_leg_L)
+    ch_y, pel_y = bones["chest"]["pos"][1], bones["pelvis"]["pos"][1]
+    t_tor = smoothstep((p[m_torso, 1] - ch_y) / max(pel_y - ch_y, 4.0))
+    W[m_torso, bidx["chest"]] = 1.0 - t_tor
+    W[m_torso, bidx["pelvis"]] = t_tor
+
+    # 6. Assign Layer 2 & 3 part weights by attachment mode
+    for part in parts:
+        pm = part["mask"]
+        par_i = bidx[part["parent"]]
+        part_i = bidx[part["bone_name"]]
+        mode = part["mode"]
+        pts_p = p[pm]
+        anchor = np.array(part["anchor_pos"], float)
+        if mode == "slung":
+            # 100% rigid prop cage: zero distortion
+            W[pm, part_i] = 1.0
+        elif mode == "draped":
+            hinge_y = float(part.get("hinge_y", anchor[1]))
+            span_y = float(part.get("blend_span", max(pts_p[:, 1].max() - hinge_y, 4.0) * 0.6))
+            t = smoothstep((pts_p[:, 1] - hinge_y) / max(span_y, 1e-3))
+            W[pm, par_i] = 1.0 - t
+            W[pm, part_i] = t
+        elif mode == "cinched":
+            dist = np.linalg.norm(pts_p - anchor, axis=1)
+            max_d = max(float(np.percentile(dist, 95)), 1.0)
+            t = smoothstep(dist / max_d)
+            W[pm, par_i] = 1.0 - t
+            W[pm, part_i] = t
+        elif mode == "rooted":
+            dist = np.linalg.norm(pts_p - anchor, axis=1)
+            max_d = max(float(np.percentile(dist, 95)), 1.0)
+            max_tip = float(part.get("max_tip_weight", 0.65))
+            t = max_tip * smoothstep(dist / max_d)
+            W[pm, par_i] = 1.0 - t
+            W[pm, part_i] = t
+
+    wsum = W.sum(axis=1)
+    se.check(np.allclose(wsum, 1.0, atol=1e-5), f"unassigned vertices detected: {(np.abs(wsum-1)>1e-5).sum()}")
+    return dict(
+        v_base=v_base, p=p, cov=cov, rgb=rgb, op=op,
+        bones=bones, bone_names=bone_names, weights=W,
+        cages=cages, eye_bundle=eye_bundle, id_files=id_files,
+        center_x=cx,
+    )
+
+
+def render_cloud(cloud, view, angle):
+    p, cov, rgb, alpha = cloud
+    size, focus, zoom = view
+    r = Rotation.from_euler("y", angle, degrees=True).as_matrix()
+    xyz = (p - focus) @ r.T * zoom + (size - 1) / 2
+    proj = zoom * r[:2]
+    s = proj @ cov @ proj.T + 0.3 * np.eye(2)
+    inv = np.linalg.inv(s)
+    span = np.ceil(3.5 * np.sqrt(s.diagonal(axis1=1, axis2=2))).astype(int)
+    pic = np.full((size, size, 3), 0.93, np.float32)
+    axis = np.arange(size)
+    for i in xyz[:, 2].argsort():
+        if alpha[i] < 1 / 255:
+            continue
+        x, y, _ = xyz[i]
+        w, h = span[i]
+        u, t = round(x), round(y)
+        a, b = max(0, u - w), min(size, u + w + 1)
+        c, d = max(0, t - h), min(size, t + h + 1)
+        if b <= a or d <= c:
+            continue
+        X, Y = axis[a:b] - x, axis[c:d, None] - y
+        f, g, j = inv[i].ravel()[[0, 1, 3]]
+        weight = alpha[i] * np.exp(-0.5 * (f * X * X + Y * (2 * g * X + j * Y)))
+        patch = pic[c:d, a:b]
+        patch += (rgb[i] - patch) * weight[:, :, None]
+    return Image.fromarray(np.uint8(np.clip(pic, 0, 1) * 255))
+
+
+def compose_pose_cloud(rig: dict, frame, front_rgb, rots: dict, gaze=(0.0, 0.0), blink_R=0.0, blink_L=0.0):
+    bmaps = fk_transforms(rig["bones"], rots)
+    p_def, cov_def = apply_dqs(rig["p"], rig["cov"], rig["bone_names"], rig["weights"], bmaps)
+    if rig["eye_bundle"] is None:
+        return (p_def, cov_def, rig["rgb"], rig["op"])
+    eb = rig["eye_bundle"]
+    eye_parts = []
+    for sp in eb["specs"]:
+        bl = blink_R if "R" in sp["name"] else blink_L
+        s_bg, s_iris, s_lid = se.build_eye_layers(rig["v_base"].dtype, frame, front_rgb, eb["surf_fn"], sp, gaze=gaze, blink=bl)
+        eye_parts.extend([s_bg, s_iris, s_lid])
+    v_eyes = np.concatenate(eye_parts)
+    pe, cove, rgbe, ope = se.unpack(v_eyes, *frame)
+    R_h, t_h, _ = bmaps["head"]
+    pe_def = pe @ R_h.T + t_h
+    cove_def = R_h @ cove @ R_h.T
+    return (
+        np.vstack([p_def, pe_def]),
+        np.concatenate([cov_def, cove_def], axis=0),
+        np.vstack([rig["rgb"], rgbe]),
+        np.concatenate([rig["op"], ope]),
+    )
+
+
+def default_secondary_rots(rig: dict, base_rots: dict) -> dict:
+    """Attach mode-aware secondary motions automatically to part_* bones."""
+    rots = dict(base_rots)
+    leg_fwd = min(rots.get("hip_L", [0])[0], rots.get("hip_R", [0])[0])  # negative X = forward step
+    chest_x = rots.get("chest", [0])[0]
+    for c in rig["cages"]:
+        b = c["bone"]
+        if b in rots:
+            continue
+        mode = c["mode"]
+        if mode == "draped" and leg_fwd < -5.0:
+            rots[b] = [leg_fwd * 0.7, 0.0, 0.0]
+        elif mode == "cinched":
+            rots[b] = [-leg_fwd * 0.55 - chest_x * 0.4, 0.0, 0.0]
+        elif mode == "rooted":
+            rots[b] = [-chest_x * 0.35, 0.0, 0.0]
+    return rots
+
+
+def export_v1_package(out_dir: Path, rig: dict, frame, front_rgb, meta_extra: dict):
+    """Export Z-up, -Y-forward, height=1.0, Z_min=0 v1/ compatible package."""
+    v1_dir = out_dir / "v1"
+    v1_dir.mkdir(parents=True, exist_ok=True)
+    eyes_dir = v1_dir / "eyes"
+
+    # Build neutral eye splats and merge into master
+    v_base = rig["v_base"]
+    eye_chunks = []
+    if rig["eye_bundle"] is not None:
+        eyes_dir.mkdir(exist_ok=True)
+        eb = rig["eye_bundle"]
+        PlyData([PlyElement.describe(v_base, "vertex")], text=False).write(str(eyes_dir / "base_no_eyes.ply"))
+        for sp in eb["specs"]:
+            s_bg, s_iris, s_lid = se.build_eye_layers(v_base.dtype, frame, front_rgb, eb["surf_fn"], sp)
+            PlyData([PlyElement.describe(s_bg, "vertex")], text=False).write(str(eyes_dir / f"{sp['name']}_bg.ply"))
+            PlyData([PlyElement.describe(s_iris, "vertex")], text=False).write(str(eyes_dir / f"{sp['name']}_iris.ply"))
+            PlyData([PlyElement.describe(s_lid, "vertex")], text=False).write(str(eyes_dir / f"{sp['name']}_lid.ply"))
+            eye_chunks.extend([s_bg, s_iris, s_lid])
+
+    v_master_reg = np.concatenate([v_base, *eye_chunks]) if eye_chunks else v_base.copy()
+    p_m, cov_m, rgb_m, op_m = se.unpack(v_master_reg, *frame)
+
+    # Extend weights for eye splats (100% rigid on head bone)
+    W_master = rig["weights"]
+    if eye_chunks:
+        n_eye = sum(len(c) for c in eye_chunks)
+        W_eye = np.zeros((n_eye, len(rig["bone_names"])), float)
+        W_eye[:, rig["bone_names"].index("head")] = 1.0
+        W_master = np.vstack([W_master, W_eye])
+
+    # Normalize to v1 Z-up, -Y-forward, height=1.0, Z_min=0, body center X=0
+    vis = op_m > 0.1
+    y_top, y_bot = float(np.percentile(p_m[vis, 1], 0.2)), float(np.percentile(p_m[vis, 1], 99.8))
+    h_px = max(y_bot - y_top, 1e-6)
+    s_v1 = 1.0 / h_px
+    cx = rig["center_x"]
+    cz = float(np.median(p_m[vis, 2]))
+
+    # Linear map from front-pixel (x right, y down, z camera) -> v1 (x right, y back, z up)
+    M = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, -1.0, 0.0]], float)
+    def to_v1_pos(pts):
+        return np.column_stack([(pts[:, 0] - cx) * s_v1, -(pts[:, 2] - cz) * s_v1, (y_bot - pts[:, 1]) * s_v1])
+
+    p_v1 = to_v1_pos(p_m)
+    cov_v1 = (s_v1 ** 2) * (M @ cov_m @ M.T)
+
+    # Pack into v1 master.ply (identity basis, scale=1, origin=0)
+    v_v1 = v_master_reg.copy()
+    se.pack(v_v1, slice(None), p_v1, cov_v1, np.eye(3), 1.0, np.zeros(3))
+    PlyData([PlyElement.describe(v_v1, "vertex")], text=False).write(str(v1_dir / "master.ply"))
+
+    # Export rig_skeleton.json in v1 Z-up coordinates
+    skel_bones = {}
+    for name, b in rig["bones"].items():
+        pos_v1 = to_v1_pos(np.array([b["pos"]], float))[0].tolist()
+        skel_bones[name] = {"parent": b["parent"], "head": [round(x, 5) for x in pos_v1]}
+    (v1_dir / "rig_skeleton.json").write_text(
+        json.dumps({"coordinate_system": "Z-up, -Y-forward", "bones": skel_bones}, indent=2), encoding="utf-8"
+    )
+
+    # Export compact skin_weights.npz
+    np.savez_compressed(
+        v1_dir / "skin_weights.npz",
+        bone_names=np.array(rig["bone_names"]),
+        weights=W_master.astype(np.float32),
+    )
+
+    # Export cages.json and meta.json
+    (v1_dir / "cages.json").write_text(json.dumps({"cages": rig["cages"]}, indent=2), encoding="utf-8")
+    meta = dict(
+        schema="gs-rig-v3/v1-compat",
+        points=int(len(v_v1)),
+        bones=len(rig["bone_names"]),
+        cages=len(rig["cages"]),
+        surface_eyes=rig["eye_bundle"] is not None,
+        normalization=dict(scale=s_v1, center_x=cx, center_z=cz, y_bottom=y_bot),
+        master_sha256=sha256(v1_dir / "master.ply"),
+        id_files=rig["id_files"],
+        **meta_extra,
+    )
+    (v1_dir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    return v1_dir
+
+
+def render_test_movie(out_mp4: Path, rig: dict, frame, front_rgb, frames: int = 48, size: int = 384, fps: int = 16):
+    """Render a smooth animated test movie showcasing walk, arms-up, wink, gaze, and layered cages."""
+    import imageio_ffmpeg
+
+    p = rig["p"]
+    vis = rig["op"] > 0.1
+    focus = np.array([
+        0.5 * (p[vis, 0].min() + p[vis, 0].max()),
+        0.5 * (p[vis, 1].min() + p[vis, 1].max()),
+        float(np.median(p[vis, 2])),
+    ])
+    span = float(max(np.ptp(p[vis, 0]), np.ptp(p[vis, 1])) * 1.28)
+    view = (size, focus, size / span)
+
+    enc = imageio_ffmpeg.write_frames(
+        str(out_mp4), (size, size), fps=fps, codec="libx264",
+        pix_fmt_out="yuv420p", macro_block_size=2, output_params=["-movflags", "+faststart"]
+    )
+    enc.send(None)
+    try:
+        for i in range(frames):
+            u = i / max(frames, 1)  # 0..1 loop
+            # Gentle camera orbit: -35 deg -> +35 deg -> -35 deg
+            yaw = 35.0 * np.sin(2.0 * np.pi * u)
+            # Phase 1 (0..0.55): cheerful walk cycle; Phase 2 (0.55..1.0): wave arms + wink
+            if u < 0.55:
+                ph = (u / 0.55) * 2.0 * np.pi * 2.0  # 2 full steps
+                s = np.sin(ph)
+                base_rots = {
+                    "pelvis":     [0.0, 5.0 * s, 0.0],
+                    "chest":      [0.0, -7.0 * s, 0.0],
+                    "head":       [0.0, 4.0 * s, 3.0 * np.sin(ph * 0.5)],
+                    "shoulder_R": [-22.0 * s, 0.0, 6.0],
+                    "elbow_R":    [-12.0 * max(s, 0.0), 0.0, 0.0],
+                    "shoulder_L": [22.0 * s, 0.0, -6.0],
+                    "elbow_L":    [-12.0 * max(-s, 0.0), 0.0, 0.0],
+                    "hip_L":      [-24.0 * s, 0.0, 0.0],
+                    "knee_L":     [16.0 * max(s, 0.0), 0.0, 0.0],
+                    "hip_R":      [24.0 * s, 0.0, 0.0],
+                    "knee_R":     [16.0 * max(-s, 0.0), 0.0, 0.0],
+                }
+                gaze = (2.8 * np.sin(ph * 0.5), 0.0)
+                bl_r, bl_l = 0.0, 0.0
+            else:
+                v = (u - 0.55) / 0.45  # 0..1
+                env = np.sin(np.pi * v)  # smooth in/out
+                base_rots = {
+                    "chest":      [10.0 * env, 0.0, 0.0],
+                    "head":       [6.0 * env, 0.0, -6.0 * env],
+                    "shoulder_R": [0.0, 0.0, 48.0 * env],
+                    "elbow_R":    [0.0, 0.0, 14.0 * env],
+                    "shoulder_L": [0.0, 0.0, -48.0 * env],
+                    "elbow_L":    [0.0, 0.0, -14.0 * env],
+                }
+                gaze = (3.2 * env, -1.0 * env)
+                # Wink on left eye during middle of phase 2
+                bl_r = 0.0
+                bl_l = float(np.clip((env - 0.45) / 0.35, 0.0, 1.0))
+
+            rots = default_secondary_rots(rig, base_rots)
+            cloud = compose_pose_cloud(rig, frame, front_rgb, rots, gaze=gaze, blink_R=bl_r, blink_L=bl_l)
+            img = render_cloud(cloud, view, yaw)
+            enc.send(img.tobytes())
+    finally:
+        enc.close()
+    with out_mp4.open("rb") as f:
+        se.check(f.read(8)[4:] == b"ftyp", "MP4 encoding failed")
