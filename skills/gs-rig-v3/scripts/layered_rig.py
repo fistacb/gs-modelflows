@@ -253,6 +253,15 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
         elif part["mode"] == "draped":
             hinge_y = float(part.get("hinge_y", part_pts[:, 1].min()))
             anchor = [float(np.median(part_pts[:, 0])), hinge_y, float(np.percentile(part_pts[:, 2], 70))]
+        elif part["mode"] == "cinched":
+            # Pin cinched parts (ribbons/belts) near their upper knot closest to parent core
+            y_cut = float(np.percentile(part_pts[:, 1], 30))
+            top_pts = part_pts[part_pts[:, 1] <= y_cut]
+            if len(top_pts) >= 2:
+                d_top, _ = cKDTree(core_pts).query(top_pts, k=1)
+                anchor = top_pts[int(np.argmin(d_top))].tolist()
+            else:
+                anchor = diag["anchor"]
         else:
             anchor = diag["anchor"]
         bones[bname] = {"parent": par, "pos": anchor}
@@ -363,6 +372,34 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
             W[pm, par_i] = 1.0 - t
             W[pm, part_i] = t
 
+    # 7. Short-range kNN weight smoothing within non-rigid connected strata to eliminate seam mesh/gaps
+    # Keep slung rigid props untouched and never bleed across left/right leg barrier
+    smooth_r = float(plan.get("weight_smooth_radius", 8.0))
+    if smooth_r > 0 and len(p) > 20:
+        non_rigid = ~slung_mask
+        groups = [
+            np.where(non_rigid & (p[:, 1] <= leg_y + 8.0))[0],
+            np.where(non_rigid & (p[:, 1] > leg_y + 8.0) & (p[:, 0] < cx))[0],
+            np.where(non_rigid & (p[:, 1] > leg_y + 8.0) & (p[:, 0] >= cx))[0],
+        ]
+        W_sm = W.copy()
+        for g_idx in groups:
+            if len(g_idx) < 12:
+                continue
+            k_nn = min(10, len(g_idx))
+            tree_g = cKDTree(p[g_idx])
+            dists, nbrs = tree_g.query(p[g_idx], k=k_nn)
+            # Gaussian spatial kernel truncated at smooth_r (0 beyond smooth_r so separated parts never mix)
+            kw = np.where(dists <= smooth_r, np.exp(-0.5 * (dists / (smooth_r * 0.45)) ** 2), 0.0)
+            kw_sum = np.maximum(kw.sum(axis=1, keepdims=True), 1e-12)
+            kw /= kw_sum
+            Wg = W_sm[g_idx]
+            for _ in range(2):
+                Wg = np.einsum("nk,nkb->nb", kw, Wg[nbrs])
+                Wg /= np.maximum(Wg.sum(axis=1, keepdims=True), 1e-12)
+            W_sm[g_idx] = Wg
+        W = W_sm
+
     wsum = W.sum(axis=1)
     se.check(np.allclose(wsum, 1.0, atol=1e-5), f"unassigned vertices detected: {(np.abs(wsum-1)>1e-5).sum()}")
     return dict(
@@ -437,11 +474,12 @@ def default_secondary_rots(rig: dict, base_rots: dict) -> dict:
             continue
         mode = c["mode"]
         if mode == "draped" and leg_fwd < -5.0:
-            rots[b] = [leg_fwd * 0.7, 0.0, 0.0]
+            # Gentle clearance lift so garment follows leg without lifting off like a rigid board
+            rots[b] = [leg_fwd * 0.35, 0.0, 0.0]
         elif mode == "cinched":
-            rots[b] = [-leg_fwd * 0.55 - chest_x * 0.4, 0.0, 0.0]
+            rots[b] = [-leg_fwd * 0.40 - chest_x * 0.30, 0.0, 0.0]
         elif mode == "rooted":
-            rots[b] = [-chest_x * 0.35, 0.0, 0.0]
+            rots[b] = [-chest_x * 0.30, 0.0, 0.0]
     return rots
 
 
@@ -530,8 +568,8 @@ def export_v1_package(out_dir: Path, rig: dict, frame, front_rgb, meta_extra: di
     return v1_dir
 
 
-def render_test_movie(out_mp4: Path, rig: dict, frame, front_rgb, frames: int = 48, size: int = 384, fps: int = 16):
-    """Render a smooth animated test movie showcasing walk, arms-up, wink, gaze, and layered cages."""
+def render_test_movie(out_mp4: Path, rig: dict, frame, front_rgb, frames: int = 72, size: int = 384, fps: int = 16):
+    """Render a full 360-degree turntable test movie cycling through gaze, walk, twist/bow, arms-up, and wink/blink."""
     import imageio_ffmpeg
 
     p = rig["p"]
@@ -541,58 +579,90 @@ def render_test_movie(out_mp4: Path, rig: dict, frame, front_rgb, frames: int = 
         0.5 * (p[vis, 1].min() + p[vis, 1].max()),
         float(np.median(p[vis, 2])),
     ])
-    span = float(max(np.ptp(p[vis, 0]), np.ptp(p[vis, 1])) * 1.28)
+    span = float(max(np.ptp(p[vis, 0]), np.ptp(p[vis, 1])) * 1.30)
     view = (size, focus, size / span)
 
     enc = imageio_ffmpeg.write_frames(
-        str(out_mp4), (size, size), fps=fps, codec="libx264",
+        str(out_mp4), (size, size + 24), fps=fps, codec="libx264",
         pix_fmt_out="yuv420p", macro_block_size=2, output_params=["-movflags", "+faststart"]
     )
     enc.send(None)
     try:
         for i in range(frames):
-            u = i / max(frames, 1)  # 0..1 loop
-            # Gentle camera orbit: -35 deg -> +35 deg -> -35 deg
-            yaw = 35.0 * np.sin(2.0 * np.pi * u)
-            # Phase 1 (0..0.55): cheerful walk cycle; Phase 2 (0.55..1.0): wave arms + wink
-            if u < 0.55:
-                ph = (u / 0.55) * 2.0 * np.pi * 2.0  # 2 full steps
-                s = np.sin(ph)
+            u = i / max(frames, 1)  # 0..1 full 360 deg orbit
+            yaw = 360.0 * u
+            base_rots = {}
+            gaze = (0.0, 0.0)
+            bl_r, bl_l = 0.0, 0.0
+
+            if u < 0.12:
+                # Phase 1: Neutral + gaze check
+                v = u / 0.12
+                label = "idle + gaze"
+                gaze = (3.5 * np.sin(2.0 * np.pi * v), 0.0)
+                base_rots = {"head": [4.0 * np.sin(np.pi * v), 6.0 * np.sin(2.0 * np.pi * v), 0.0]}
+            elif u < 0.48:
+                # Phase 2: Walk cycle across front-side-back (checks legs, apron, ribbons, rigid back tube)
+                v = (u - 0.12) / 0.36
+                label = "walk cycle"
+                env = np.sin(np.pi * np.clip(v * 5.0, 0.0, 0.5)) * np.sin(np.pi * np.clip((1.0 - v) * 5.0, 0.0, 0.5))
+                ph = v * 2.0 * np.pi * 2.5
+                s = np.sin(ph) * env
                 base_rots = {
                     "pelvis":     [0.0, 5.0 * s, 0.0],
                     "chest":      [0.0, -7.0 * s, 0.0],
-                    "head":       [0.0, 4.0 * s, 3.0 * np.sin(ph * 0.5)],
-                    "shoulder_R": [-22.0 * s, 0.0, 6.0],
+                    "head":       [0.0, 4.0 * s, 0.0],
+                    "shoulder_R": [-22.0 * s, 0.0, 6.0 * env],
                     "elbow_R":    [-12.0 * max(s, 0.0), 0.0, 0.0],
-                    "shoulder_L": [22.0 * s, 0.0, -6.0],
+                    "shoulder_L": [22.0 * s, 0.0, -6.0 * env],
                     "elbow_L":    [-12.0 * max(-s, 0.0), 0.0, 0.0],
                     "hip_L":      [-24.0 * s, 0.0, 0.0],
                     "knee_L":     [16.0 * max(s, 0.0), 0.0, 0.0],
                     "hip_R":      [24.0 * s, 0.0, 0.0],
                     "knee_R":     [16.0 * max(-s, 0.0), 0.0, 0.0],
                 }
-                gaze = (2.8 * np.sin(ph * 0.5), 0.0)
-                bl_r, bl_l = 0.0, 0.0
-            else:
-                v = (u - 0.55) / 0.45  # 0..1
-                env = np.sin(np.pi * v)  # smooth in/out
+            elif u < 0.72:
+                # Phase 3: Torso twist + bow/lean (back & opposite side check)
+                v = (u - 0.48) / 0.24
+                label = "twist + bow"
+                env = np.sin(np.pi * v)
+                tw = np.sin(2.0 * np.pi * v)
                 base_rots = {
-                    "chest":      [10.0 * env, 0.0, 0.0],
-                    "head":       [6.0 * env, 0.0, -6.0 * env],
-                    "shoulder_R": [0.0, 0.0, 48.0 * env],
+                    "chest":      [-16.0 * env, 16.0 * tw, 0.0],
+                    "head":       [-8.0 * env, -10.0 * tw, 0.0],
+                    "shoulder_R": [10.0 * env, 0.0, 12.0 * env],
+                    "shoulder_L": [10.0 * env, 0.0, -12.0 * env],
+                }
+            elif u < 0.88:
+                # Phase 4: Arms up (checks armpit / waist pouch / brush pocket isolation)
+                v = (u - 0.72) / 0.16
+                label = "arms up"
+                env = np.sin(np.pi * v)
+                base_rots = {
+                    "chest":      [6.0 * env, 0.0, 0.0],
+                    "head":       [4.0 * env, 0.0, 4.0 * env],
+                    "shoulder_R": [0.0, 0.0, 50.0 * env],
                     "elbow_R":    [0.0, 0.0, 14.0 * env],
-                    "shoulder_L": [0.0, 0.0, -48.0 * env],
+                    "shoulder_L": [0.0, 0.0, -50.0 * env],
                     "elbow_L":    [0.0, 0.0, -14.0 * env],
                 }
-                gaze = (3.2 * env, -1.0 * env)
-                # Wink on left eye during middle of phase 2
-                bl_r = 0.0
-                bl_l = float(np.clip((env - 0.45) / 0.35, 0.0, 1.0))
+            else:
+                # Phase 5: Return to front + wink & full blink
+                v = (u - 0.88) / 0.12
+                label = "wink + blink"
+                env = np.sin(np.pi * v)
+                base_rots = {"head": [4.0 * env, 0.0, -5.0 * env]}
+                if v < 0.5:
+                    bl_l = float(np.sin(np.pi * (v / 0.5)))
+                else:
+                    bl_r = bl_l = float(np.sin(np.pi * ((v - 0.5) / 0.5)))
 
             rots = default_secondary_rots(rig, base_rots)
             cloud = compose_pose_cloud(rig, frame, front_rgb, rots, gaze=gaze, blink_R=bl_r, blink_L=bl_l)
-            img = render_cloud(cloud, view, yaw)
-            enc.send(img.tobytes())
+            frame_img = Image.new("RGB", (size, size + 24), "#203342")
+            ImageDraw.Draw(frame_img).text((8, 5), f"{label}  /  {yaw:5.1f} deg", fill="white")
+            frame_img.paste(render_cloud(cloud, view, yaw), (0, 24))
+            enc.send(frame_img.tobytes())
     finally:
         enc.close()
     with out_mp4.open("rb") as f:
