@@ -1,0 +1,325 @@
+{
+  "raw_hash": "FROM_CURRENT_RUN",
+  "front_hash": "FROM_CURRENT_SOURCE",
+  "registration": {
+    "pixels_per_unit": 40,
+    "origin": [
+      40,
+      40,
+      0
+    ]
+  },
+  "freeze": [
+    0
+  ],
+  "qa": {
+    "size": 128,
+    "frames": 4
+  },
+  "contour": {
+    "observed": {
+      "source": "synthetic alpha edges",
+      "matches": [
+        [
+          20,
+          20,
+          19,
+          20
+        ],
+        [
+          60,
+          20,
+          61,
+          20
+        ],
+        [
+          20,
+          60,
+          20,
+          59
+        ],
+        [
+          60,
+          60,
+          60,
+          59
+        ]
+      ]
+    },
+    "assumed": {
+      "reason": "local compact support in test grid",
+      "radius": 32,
+      "regularization": 0.05
+    }
+  },
+  "face": {
+    "profile": "side.png",
+    "approved": true,
+    "profile_hash": "FROM_APPROVED_SIDE",
+    "observed": {
+      "source": "synthetic paired widths and right rim",
+      "sections": [
+        [
+          25,
+          30,
+          40,
+          50,
+          20,
+          48
+        ],
+        [
+          32,
+          28,
+          40,
+          52,
+          30,
+          51
+        ],
+        [
+          39,
+          29,
+          40,
+          51,
+          40,
+          56
+        ],
+        [
+          46,
+          31,
+          40,
+          49,
+          50,
+          50
+        ],
+        [
+          53,
+          35,
+          40,
+          45,
+          60,
+          46
+        ]
+      ],
+      "replace": [
+        12
+      ]
+    },
+    "assumed": {
+      "reason": "synthetic curved patch with receding edges",
+      "origin_depth": 4,
+      "across": [
+        -1,
+        -0.5,
+        0,
+        0.5,
+        1
+      ],
+      "vertical": [
+        [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          -1,
+          0,
+          0,
+          0,
+          -1
+        ],
+        [
+          -2,
+          0,
+          0,
+          0,
+          -2
+        ],
+        [
+          -3,
+          0,
+          0,
+          0,
+          -3
+        ],
+        [
+          -4,
+          0,
+          0,
+          0,
+          -4
+        ]
+      ],
+      "recess": [
+        [
+          8,
+          2,
+          0,
+          2,
+          8
+        ],
+        [
+          9,
+          5,
+          0,
+          5,
+          9
+        ],
+        [
+          12,
+          6,
+          0,
+          6,
+          12
+        ],
+        [
+          7,
+          3,
+          0,
+          3,
+          7
+        ],
+        [
+          5,
+          2,
+          0,
+          2,
+          5
+        ]
+      ],
+      "profile_mix": [
+        [
+          0.6,
+          0.1,
+          0,
+          0.1,
+          0.6
+        ],
+        [
+          0.6,
+          0.1,
+          0,
+          0.1,
+          0.6
+        ],
+        [
+          0.6,
+          0.1,
+          0,
+          0.1,
+          0.6
+        ],
+        [
+          0.6,
+          0.1,
+          0,
+          0.1,
+          0.6
+        ],
+        [
+          0.6,
+          0.1,
+          0,
+          0.1,
+          0.6
+        ]
+      ],
+      "pitch": 1,
+      "opacity": 0.95,
+      "inset": 1
+    }
+  },
+  "hair": [
+    {
+      "observed": {
+        "source": "synthetic endpoint clusters after patch",
+        "start": [
+          1,
+          2
+        ],
+        "end": [
+          3,
+          4
+        ]
+      },
+      "assumed": {
+        "reason": "assume arched path",
+        "via": [
+          [
+            47,
+            8,
+            1
+          ]
+        ],
+        "up": [
+          0,
+          0,
+          1
+        ],
+        "radii": [
+          [
+            2,
+            2
+          ],
+          [
+            3,
+            2
+          ],
+          [
+            2,
+            2
+          ]
+        ],
+        "pitch": 1,
+        "fibers": 12,
+        "opacity": 0.9
+      }
+    }
+  ],
+  "fringe": {
+    "observed": {
+      "source": "selected test fibers after join",
+      "ids": [
+        1,
+        2,
+        3
+      ],
+      "matches": [
+        [
+          30,
+          20,
+          30,
+          21
+        ],
+        [
+          40,
+          20,
+          40,
+          21
+        ],
+        [
+          50,
+          20,
+          50,
+          21
+        ]
+      ],
+      "current_lift": [
+        5,
+        7,
+        5
+      ]
+    },
+    "assumed": {
+      "reason": "leave positive clearance",
+      "desired_lift": [
+        4,
+        4,
+        4
+      ],
+      "radius": 23,
+      "regularization": 0.1
+    }
+  }
+}

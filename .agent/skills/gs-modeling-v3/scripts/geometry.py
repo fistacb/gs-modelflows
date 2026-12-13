@@ -1,0 +1,200 @@
+"""All geometry is in registered front pixels, with positive depth toward the camera."""
+import numpy as np
+from scipy.interpolate import CubicSpline, PchipInterpolator
+from scipy.ndimage import map_coordinates
+from scipy.spatial.transform import Rotation
+from scipy.special import expit, logit
+
+SH = 1 / np.sqrt(4 * np.pi)
+
+
+def check(test, message):
+    if not test:
+        raise ValueError(message)
+
+
+def columns(v, key, count):
+    return np.stack([v[f"{key}_{i}"] for i in range(count)], axis=1).astype(float)
+
+
+def unpack(v, basis, scale, origin):
+    p = np.column_stack([v[key] for key in "xyz"]) @ basis.T * scale + origin
+    r = Rotation.from_quat(np.roll(columns(v, "rot", 4), -1, axis=1)).as_matrix()
+    axes = (basis @ r) * (scale * np.exp(columns(v, "scale", 3)))[:, None, :]
+    cov = axes @ axes.transpose(0, 2, 1)
+    rgb = np.clip(.5 + SH * columns(v, "f_dc", 3), 0, 1)
+    return p, cov, rgb, expit(v["opacity"])
+
+
+def pack(v, ids, p, cov, basis, scale, origin):
+    xyz = (p - origin) @ basis / scale
+    values, frames = np.linalg.eigh(basis.T @ cov @ basis / scale**2)
+    check(np.isfinite(xyz).all() and np.all(values > 0), "invalid surface or covariance")
+    frames[:, :, 0] *= np.linalg.det(frames)[:, None]
+    quat = np.roll(Rotation.from_matrix(frames).as_quat(), 1, axis=1)
+    for i, key in enumerate("xyz"):
+        v[key][ids] = xyz[:, i]
+        v[f"scale_{i}"][ids] = np.log(values[:, i]) / 2
+    for i in range(4):
+        v[f"rot_{i}"][ids] = quat[:, i]
+
+
+def indices(values, n, empty=False):
+    a = np.asarray(values)
+    if empty and not a.size:
+        return np.empty(0, int)
+    check(a.ndim == 1 and a.dtype.kind in "iu" and len(a) and
+          a.min() >= 0 and a.max() < n and len(np.unique(a)) == len(a), "invalid point IDs")
+    return a
+
+
+def warp(v, frame, ids, transform):
+    p, cov, _, _ = unpack(v, *frame)
+    u = p[ids]
+    jac = np.stack([(transform(u + e) - transform(u - e)) / .02
+                    for e in np.eye(3) * .01], axis=2)
+    det = np.linalg.det(jac)
+    check(np.all(det > 0), "fold detected at a selected center, revise constraints")
+    moved = transform(u)
+    hit = (np.linalg.norm(moved-u, axis=1)>1e-9) | (np.max(abs(jac-np.eye(3)),axis=(1,2))>1e-8)
+    check(hit.any(), "no points affected, check frame and selection")
+    pack(v, ids[hit], moved[hit], (jac @ cov[ids] @ jac.transpose(0, 2, 1))[hit], *frame)
+    return dict(count=int(hit.sum()), min_det=float(det.min()),
+                max_motion=float(np.linalg.norm(moved - u, axis=1).max()))
+
+
+def deform(v, frame, cfg, fringe=False, frozen=()):
+    obs, prior = cfg["observed"], cfg["assumed"]
+    rows = np.asarray(obs["matches"], float)
+    radius = float(prior["radius"])
+    reg = float(prior["regularization"])
+    check(rows.ndim == 2 and rows.shape[1] == 4 and len(rows) >= 3 and
+          radius > 0 and reg > 0, "expected 3+ [current x,y, design x,y] and positive smoothing")
+    src = rows[:, :2]
+    delta = rows[:, 2:] - src
+    if fringe:
+        # Depth offsets from scalp measurements. Lateral flow comes from landmark matches.
+        dz = np.asarray(prior["desired_lift"]) - np.asarray(obs["current_lift"])
+        check(dz.shape == (len(rows),), "one lift per landmark required")
+        delta = np.column_stack([delta, dz])
+    else:
+        delta = np.column_stack([delta, np.zeros(len(rows))])
+
+    def kernel(u):
+        r = np.linalg.norm(u[:, None, :2] - src, axis=2) / radius
+        return np.maximum(1 - r, 0)**4 * (4*r + 1)
+
+    weights = np.linalg.solve(kernel(src) + reg*np.eye(len(rows)), delta)
+
+    def transform(u):
+        return np.vstack([chunk + kernel(chunk) @ weights
+                          for chunk in np.array_split(u, 1 + len(u)//4096)])
+
+    ids = indices(obs["ids"], len(v)) if fringe else np.arange(len(v))
+    ids = np.setdiff1d(ids, frozen)
+    check(len(ids)>0, "no unlocked points")
+    return warp(v, frame, ids, transform)
+
+
+def unit(v):
+    norm = np.linalg.norm(v, axis=-1, keepdims=True)
+    check(np.all(norm > 1e-8), "degenerate tangent or repeated control")
+    return v / norm
+
+
+def append_surface(v, frame, surface, rgb, opacity, closed=False):
+    # Tangent-plane sampling and a thin normal component retain curved anisotropic detail.
+    dv = np.gradient(surface, axis=0)
+    du = ((np.roll(surface, -1, 1) - np.roll(surface, 1, 1)) / 2
+          if closed else np.gradient(surface, axis=1))
+    normal = unit(np.cross(du, dv))
+    thick = np.minimum(np.linalg.norm(du, axis=2), np.linalg.norm(dv, axis=2))
+    axes = np.stack([.61*du, .61*dv, .23*normal*thick[:, :, None]], axis=-1).reshape(-1, 3, 3)
+    new = np.zeros(len(axes), dtype=v.dtype)
+    pack(new, slice(None), surface.reshape(-1, 3), axes @ axes.transpose(0, 2, 1), *frame)
+    for i in range(3):
+        new[f"f_dc_{i}"] = (rgb[:, :, i].ravel() - .5) / SH
+    new["opacity"] = logit(np.broadcast_to(opacity, surface.shape[:2]).ravel().clip(.001, .999))
+    return np.concatenate([v, new])
+
+
+def sample(image, x, y):
+    return np.stack([map_coordinates(c, [y, x], order=1, mode="nearest")
+                     for c in image.transpose(2, 0, 1)[:3]], axis=-1)
+
+
+def face(v, frame, cfg, front, side, out):
+    obs, prior = cfg["observed"], cfg["assumed"]
+    rows = np.asarray(obs["sections"], float)
+    check(rows.ndim == 2 and len(rows) >= 4 and rows.shape[1] == 6,
+          "need 4+ [front_y,left,center,right,profile_y,rim_x]")
+    y, left, mid, right, sy, rim = rows.T
+    check(np.all(np.diff(y) > 0) and np.all(np.diff(sy) > 0) and
+          np.all((left >= 0) & (left < mid) & (mid < right) & (right < front.shape[1])) and
+          0 <= y[0] < y[-1] < len(front) and 0 <= sy[0] < sy[-1] < len(side) and
+          np.all((rim >= 0) & (rim < side.shape[1])), "bad section order or image bounds")
+    across = np.asarray(prior["across"], float)
+    check(across[0] == -1 and across[-1] == 1 and 0 in across and np.all(np.diff(across)>0),
+          "across must span -1 to +1 and contain zero")
+    ratio = (y[-1]-y[0])/(sy[-1]-sy[0])
+    depth = prior["origin_depth"] + (rim-rim[0])*ratio
+    pitch = float(prior["pitch"])
+    check(pitch > 0, "pitch must be positive")
+    Y = np.linspace(y[0], y[-1], max(4, int(np.ceil(np.ptp(y)/pitch))+1))
+    U = np.linspace(-1, 1, max(5, 2*int(np.ceil(max(right-left)/pitch/2))+1))
+
+    def field(key):
+        values = np.asarray(prior[key], float)
+        check(values.shape == (len(rows), len(across)), "section matrix mismatch: "+key)
+        return PchipInterpolator(y, PchipInterpolator(across, values, axis=1)(U))(Y)
+
+    def curve(a):
+        return PchipInterpolator(y, a)(Y)[:, None]
+
+    X = curve(mid) + U*np.where(U < 0, curve(mid-left), curve(right-mid))
+    H = Y[:, None] + field("vertical")
+    recess = field("recess")
+    check(np.allclose(recess[:, len(U)//2], 0) and np.min(recess) >= 0,
+          "zero center recess and nonnegative side recess required")
+    Z = curve(depth)-recess
+    surface = np.stack([X,H,Z], axis=-1)
+    # Sample inward near edges rather than duplicating the drawn silhouette.
+    inset = float(prior["inset"])
+    check(0 <= inset < min((mid-left).min(), (right-mid).min()), "invalid rim inset")
+    rgb = sample(front, X-inset*U, np.clip(H, y[0], y[-1]-inset))
+    blend = np.clip(field("profile_mix"), 0, 1)[:, :, None]
+    rgb = rgb*(1-blend) + sample(side, curve(rim)-(recess+inset)/ratio,
+                                curve(sy)+(H-Y[:, None])/ratio)*blend
+    np.savez(out/"surface.npz", xyz=surface, normals=unit(np.cross(
+        np.gradient(surface, axis=1), np.gradient(surface, axis=0))))
+    drop = indices(obs["replace"], len(v), empty=True)
+    return append_surface(np.delete(v, drop), frame, surface, rgb, prior["opacity"])
+
+
+def join(v, frame, spec):
+    obs, prior = spec["observed"], spec["assumed"]
+    p, _, colors, _ = unpack(v, *frame)
+    roots = [indices(obs[key], len(v)) for key in ("start", "end")]
+    a,b = [np.median(p[i], axis=0) for i in roots]
+    knots = np.vstack([a, *prior["via"], b])
+    distance = np.r_[0, np.cumsum(np.linalg.norm(np.diff(knots, axis=0), axis=1))]
+    check(prior["pitch"] > 0 and prior["fibers"] >= 5, "invalid join sampling")
+    path = CubicSpline(distance, knots, bc_type="natural")
+    t = np.linspace(0, distance[-1], max(5, int(np.ceil(distance[-1]/prior["pitch"]))+1))
+    tangent = unit(path(t, 1))
+    # Parallel transport across bends.
+    normal = [unit(np.cross(tangent[0], prior["up"]))]
+    for axis in tangent[1:]:
+        normal.append(unit(normal[-1]-axis*np.dot(normal[-1], axis)))
+    normal = np.array(normal)
+    radii = PchipInterpolator(distance, prior["radii"])(t)
+    check(radii.shape == (len(t),2) and np.all(radii>0), "two positive radii per knot")
+    theta = np.linspace(0, 2*np.pi, prior["fibers"], endpoint=False)
+    surface = (path(t)[:,None] + np.cos(theta)[None,:,None]*(normal*radii[:,0:1])[:,None]
+               + np.sin(theta)[None,:,None]*(np.cross(tangent,normal)*radii[:,1:2])[:,None])
+    # Preserve measured longitudinal variations using actual root colors.
+    def palette(ids):
+        return colors[ids[np.arange(len(theta)) % len(ids)]]
+    mix = (t/distance[-1])[:,None,None]
+    rgb = (1-mix)*palette(roots[0]) + mix*palette(roots[1])
+    return append_surface(v, frame, surface, rgb, prior["opacity"], closed=True)
