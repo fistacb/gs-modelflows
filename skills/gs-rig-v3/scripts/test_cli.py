@@ -104,7 +104,7 @@ def main():
         res = subprocess.run([
             sys.executable, "-B", str(HERE / "run_rig.py"),
             str(v3_dir), str(out_dir), "--plan", str(plan_path),
-            "--movie-frames", "6", "--movie-size", "128",
+            "--auto-repair", "--movie-frames", "6", "--movie-size", "128",
         ], capture_output=True, text=True)
         assert res.returncode == 0, res.stderr
 

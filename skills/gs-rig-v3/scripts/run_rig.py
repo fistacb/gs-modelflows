@@ -21,6 +21,7 @@ def main():
     ap.add_argument("--movie-size", type=int, default=384, help="movie square resolution (even, default 384)")
     ap.add_argument("--skip-qa", action="store_true", help="skip PNG QA sheets and only export v1/")
     ap.add_argument("--diagnose-only", action="store_true", help="run render-free geometric self-check and export v1/ only")
+    ap.add_argument("--auto-repair", action="store_true", help="automatically repair arm stragglers and center-seam cloth splits before export")
     args = ap.parse_args()
 
     se.check(not args.out.exists(), f"output directory already exists: {args.out}")
@@ -48,7 +49,14 @@ def main():
     v_orig = PlyData.read(str(ply_in))["vertex"].data.copy()
 
     rig = lr.build_layered_rig(v_orig, frame, plan, args.plan.parent, front_rgb)
-    diag = lr.diagnose_rig(rig)
+    if args.auto_repair:
+        rep = lr.auto_repair_weights(rig)
+        diag = rep["diagnostics"]
+        diag["auto_repair"] = {k: v for k, v in rep.items() if k != "diagnostics"}
+        print(f"Auto-repair: arm_pts={rep['repaired_arm_points']}, seam_pts={rep['repaired_seam_points']}, "
+              f"tear_ratio {rep['before_worst_tear_ratio']} -> {rep['after_worst_tear_ratio']}")
+    else:
+        diag = lr.diagnose_rig(rig)
     v1_dir = lr.export_v1_package(
         args.out, rig, frame, front_rgb,
         meta_extra=dict(source_dir=str(args.v3_dir), source_ply_hash=src_hash),
@@ -85,7 +93,7 @@ def main():
                 "shoulder_R": [-10, 0, 12], "shoulder_L": [-10, 0, -12],
             }, (0.0, 0.0), 0.0, 1.0),
         ]
-        angles = [0, 45, 90]
+        angles = [0, 45, 90, 180]
         canvas = Image.new("RGB", (len(angles) * tile, len(poses) * (tile + 24)), "#203342")
         pen = ImageDraw.Draw(canvas)
         for r_i, (pname, brots, gaze, bl_r, bl_l) in enumerate(poses):

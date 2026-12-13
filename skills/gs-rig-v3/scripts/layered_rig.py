@@ -234,9 +234,18 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
     parts = []
     special_mask = np.zeros(len(v_base), dtype=bool)
     slung_mask = np.zeros(len(v_base), dtype=bool)
+    reg_pre = plan.get("regions", {})
+    arm_poly_guard = np.zeros(len(v_base), dtype=bool)
+    if "arm_poly_R" in reg_pre:
+        arm_poly_guard |= point_in_poly(p[:, :2], reg_pre["arm_poly_R"])
+    if "arm_poly_L" in reg_pre:
+        arm_poly_guard |= point_in_poly(p[:, :2], reg_pre["arm_poly_L"])
     for item in raw_parts:
         mapped = new_idx[item["_ids"]]
         mapped = mapped[mapped >= 0]
+        # Explicit arm_poly takes priority over waist/ribbon parts so gloves are never stolen
+        if item.get("parent") not in ("shoulder_R", "elbow_R", "shoulder_L", "elbow_L") and item["mode"] != "rooted" and item["name"] != "back_tube":
+            mapped = mapped[~arm_poly_guard[mapped]]
         se.check(len(mapped) > 0, f"part {item['name']} has no remaining points")
         pm = np.zeros(len(v_base), dtype=bool)
         pm[mapped] = True
@@ -641,6 +650,87 @@ def diagnose_rig(rig: dict) -> dict:
         max_rigid_drift=round(max_rigid_drift, 6),
         leg_cross_bleed=round(cross_bleed, 6),
         poses=pose_reports,
+    )
+
+
+def auto_repair_weights(rig: dict) -> dict:
+    """Render-free automatic weight repair driven by test-pose geometric tearing:
+    1. Detects glove/arm-tip stragglers left behind in arms_up and transfers them to their nearest arm neighbors.
+    2. Detects center-seam cloth splits in walk_step (e.g. back skirt split by L/R leg barrier) and smoothly blends them.
+    """
+    p = rig["p"]
+    W = rig["weights"]
+    bidx = {name: i for i, name in enumerate(rig["bone_names"])}
+    slung_mask = rig.get("slung_mask", np.zeros(len(p), dtype=bool))
+    cx = rig["center_x"]
+    leg_y = rig.get("leg_y", 250.0)
+
+    before_diag = diagnose_rig(rig)
+    repaired_arm = 0
+    repaired_seam = 0
+
+    # --- Repair 1: Arms-up fingertip stragglers ---
+    arm_bones = [bidx[n] for n in ("shoulder_R", "elbow_R", "shoulder_L", "elbow_L") if n in bidx]
+    arm_w = W[:, arm_bones].sum(axis=1)
+    is_arm = (arm_w > 0.5) & (~slung_mask)
+    if is_arm.sum() >= 10:
+        rots_up = default_secondary_rots(rig, {
+            "chest": [-4, 0, 0], "shoulder_R": [0, 0, 56], "elbow_R": [0, 0, 14],
+            "shoulder_L": [0, 0, -56], "elbow_L": [0, 0, -14],
+        })
+        p_up, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], rots_up))
+        arm_idx = np.where(is_arm)[0]
+        non_arm_idx = np.where((~is_arm) & (~slung_mask) & (p[:, 1] > rig["bones"]["neck"]["pos"][1]))[0]
+        if len(non_arm_idx):
+            tree_arm = cKDTree(p[arm_idx])
+            d_rest, nn = tree_arm.query(p[non_arm_idx], k=1)
+            # Points very close to glove/arm at rest (< 6.5px) that get ripped away (> 20px) when arms rise
+            d_pose = np.linalg.norm(p_up[non_arm_idx] - p_up[arm_idx[nn]], axis=1)
+            # Only repair outer lateral points (outside torso core |x - cx| > 42) so torso itself is untouched
+            stragglers = (d_rest < 6.5) & (d_pose > 20.0) & (np.abs(p[non_arm_idx, 0] - cx) > 42.0)
+            if stragglers.any():
+                s_idx = non_arm_idx[stragglers]
+                W[s_idx] = W[arm_idx[nn[stragglers]]]
+                repaired_arm = int(len(s_idx))
+
+    # --- Repair 2: Walk-step center-seam cloth split (e.g. back skirt split by L/R leg barrier) ---
+    rots_walk = default_secondary_rots(rig, {
+        "pelvis": [0, 6, 0], "chest": [2, -8, 0], "shoulder_R": [-22, 0, 6], "shoulder_L": [20, 0, -6],
+        "hip_L": [-26, 0, 0], "knee_L": [16, 0, 0], "hip_R": [20, 0, 0], "knee_R": [12, 0, 0],
+    })
+    p_wk, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], rots_walk))
+    # Check pairs straddling x = center_x in the skirt/upper-thigh band (leg_y .. knee_y)
+    knee_y = 0.5 * (rig["bones"]["knee_R"]["pos"][1] + rig["bones"]["knee_L"]["pos"][1])
+    band = (~slung_mask) & (p[:, 1] >= leg_y - 4.0) & (p[:, 1] <= knee_y + 4.0)
+    left_band = np.where(band & (p[:, 0] >= cx) & (p[:, 0] <= cx + 22.0))[0]
+    right_band = np.where(band & (p[:, 0] < cx) & (p[:, 0] >= cx - 22.0))[0]
+    if len(left_band) >= 5 and len(right_band) >= 5:
+        tree_r = cKDTree(p[right_band])
+        d0, nn_r = tree_r.query(p[left_band], k=1)
+        d1 = np.linalg.norm(p_wk[left_band] - p_wk[right_band[nn_r]], axis=1)
+        split = (d0 < 6.5) & (d1 > 16.0)
+        if split.sum() >= 5:
+            # Smoothly bridge the split skirt band by blending hip_L/hip_R/pelvis across center_x!
+            y_split_max = float(np.percentile(p[left_band[split], 1], 95))
+            seam_m = band & (p[:, 1] <= y_split_max + 4.0) & (np.abs(p[:, 0] - cx) <= 28.0)
+            seam_idx = np.where(seam_m)[0]
+            if len(seam_idx):
+                # Distance from center_x -> smooth 0..1 blend between pelvis-anchored draped average
+                lr = smoothstep((p[seam_idx, 0] - (cx - 24.0)) / 48.0)
+                w_pel = np.clip(1.0 - 0.55 * smoothstep((p[seam_idx, 1] - (leg_y - 4.0)) / max(y_split_max - leg_y + 8.0, 8.0)), 0.35, 1.0)
+                W[seam_idx] = 0.0
+                W[seam_idx, bidx["pelvis"]] = w_pel
+                W[seam_idx, bidx["hip_R"]] = (1.0 - w_pel) * (1.0 - lr)
+                W[seam_idx, bidx["hip_L"]] = (1.0 - w_pel) * lr
+                repaired_seam = int(len(seam_idx))
+
+    after_diag = diagnose_rig(rig)
+    return dict(
+        repaired_arm_points=repaired_arm,
+        repaired_seam_points=repaired_seam,
+        before_worst_tear_ratio=before_diag["worst_tear_ratio"],
+        after_worst_tear_ratio=after_diag["worst_tear_ratio"],
+        diagnostics=after_diag,
     )
 
 
