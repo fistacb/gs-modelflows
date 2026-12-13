@@ -235,17 +235,27 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
     special_mask = np.zeros(len(v_base), dtype=bool)
     slung_mask = np.zeros(len(v_base), dtype=bool)
     reg_pre = plan.get("regions", {})
-    arm_poly_guard = np.zeros(len(v_base), dtype=bool)
-    if "arm_poly_R" in reg_pre:
-        arm_poly_guard |= point_in_poly(p[:, :2], reg_pre["arm_poly_R"])
-    if "arm_poly_L" in reg_pre:
-        arm_poly_guard |= point_in_poly(p[:, :2], reg_pre["arm_poly_L"])
+    arm_ids_R_mapped = None
+    arm_ids_L_mapped = None
+    arm_guard = np.zeros(len(v_base), dtype=bool)
+    if "arm_ids_R" in reg_pre:
+        a_r = new_idx[load_ids(reg_pre["arm_ids_R"], n_orig, base_dir, id_files)]
+        arm_ids_R_mapped = a_r[a_r >= 0]
+        arm_guard[arm_ids_R_mapped] = True
+    elif "arm_poly_R" in reg_pre:
+        arm_guard |= point_in_poly(p[:, :2], reg_pre["arm_poly_R"])
+    if "arm_ids_L" in reg_pre:
+        a_l = new_idx[load_ids(reg_pre["arm_ids_L"], n_orig, base_dir, id_files)]
+        arm_ids_L_mapped = a_l[a_l >= 0]
+        arm_guard[arm_ids_L_mapped] = True
+    elif "arm_poly_L" in reg_pre:
+        arm_guard |= point_in_poly(p[:, :2], reg_pre["arm_poly_L"])
     for item in raw_parts:
         mapped = new_idx[item["_ids"]]
         mapped = mapped[mapped >= 0]
-        # Explicit arm_poly takes priority over waist/ribbon parts so gloves are never stolen
+        # Explicit arm_ids / arm_poly takes priority over waist/ribbon parts so gloves are never stolen
         if item.get("parent") not in ("shoulder_R", "elbow_R", "shoulder_L", "elbow_L") and item["mode"] != "rooted" and item["name"] != "back_tube":
-            mapped = mapped[~arm_poly_guard[mapped]]
+            mapped = mapped[~arm_guard[mapped]]
         se.check(len(mapped) > 0, f"part {item['name']} has no remaining points")
         pm = np.zeros(len(v_base), dtype=bool)
         pm[mapped] = True
@@ -364,9 +374,13 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
     W[m_head, bidx["neck"]] = t_nk * 0.6
     W[m_head, bidx["chest"]] = t_nk * 0.4
 
-    # Arms (strictly separated from torso via explicit 2D polygon cut-plane if provided, else box)
+    # Arms (strictly separated from torso via explicit arm_ids, 2D polygon cut-plane, or box)
     sh_R_x, el_R_x = bones["shoulder_R"]["pos"][0], bones["elbow_R"]["pos"][0]
-    if "arm_poly_R" in reg:
+    if arm_ids_R_mapped is not None:
+        m_arm_R = np.zeros(len(v_base), dtype=bool)
+        m_arm_R[arm_ids_R_mapped] = True
+        m_arm_R &= is_core & (~m_head)
+    elif "arm_poly_R" in reg:
         m_arm_R = is_core & (~m_head) & point_in_poly(p[:, :2], reg["arm_poly_R"])
     else:
         m_arm_R = is_core & (~m_head) & (p[:, 1] >= arm_y0) & (p[:, 1] <= arm_y1) & (p[:, 0] < arm_x_R)
@@ -378,7 +392,11 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
     W[m_arm_R, bidx["elbow_R"]] = t_sh_R * t_el_R
 
     sh_L_x, el_L_x = bones["shoulder_L"]["pos"][0], bones["elbow_L"]["pos"][0]
-    if "arm_poly_L" in reg:
+    if arm_ids_L_mapped is not None:
+        m_arm_L = np.zeros(len(v_base), dtype=bool)
+        m_arm_L[arm_ids_L_mapped] = True
+        m_arm_L &= is_core & (~m_head)
+    elif "arm_poly_L" in reg:
         m_arm_L = is_core & (~m_head) & point_in_poly(p[:, :2], reg["arm_poly_L"])
     else:
         m_arm_L = is_core & (~m_head) & (p[:, 1] >= arm_y0) & (p[:, 1] <= arm_y1) & (p[:, 0] > arm_x_L)
@@ -684,10 +702,10 @@ def auto_repair_weights(rig: dict) -> dict:
         if len(non_arm_idx):
             tree_arm = cKDTree(p[arm_idx])
             d_rest, nn = tree_arm.query(p[non_arm_idx], k=1)
-            # Points very close to glove/arm at rest (< 6.5px) that get ripped away (> 20px) when arms rise
+            # Points very close to glove/arm at rest (< 6.5px) AND color-similar (never steal red ribbons!)
             d_pose = np.linalg.norm(p_up[non_arm_idx] - p_up[arm_idx[nn]], axis=1)
-            # Only repair outer lateral points (outside torso core |x - cx| > 42) so torso itself is untouched
-            stragglers = (d_rest < 6.5) & (d_pose > 20.0) & (np.abs(p[non_arm_idx, 0] - cx) > 42.0)
+            d_rgb = np.linalg.norm(rig["rgb"][non_arm_idx] - rig["rgb"][arm_idx[nn]], axis=1)
+            stragglers = (d_rest < 6.5) & (d_pose > 20.0) & (d_rgb < 0.16) & (np.abs(p[non_arm_idx, 0] - cx) > 42.0)
             if stragglers.any():
                 s_idx = non_arm_idx[stragglers]
                 W[s_idx] = W[arm_idx[nn[stragglers]]]

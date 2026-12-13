@@ -95,6 +95,24 @@ def main():
         s_hair = sel("--box", "15", "11", "-3", "25", "25", "3", "--out", str(ids_dir / "hair.npy"))
         assert s_hair["total"] == 16
 
+        # Test multi-seed Lab+3D geodesic segmentation (--segment)
+        seg_cfg = {
+            "k": 6, "color_weight": 4.0, "max_edge": 25.0,
+            "exclude": ["ids/pack.npy"],
+            "seeds": {
+                "body": {"box": [34, 24, -4, 46, 40, 4]},
+                "ribbon": {"box": [17, 43, -3, 25, 63, 3]},
+            }
+        }
+        seg_path = tmp / "seg.json"
+        seg_path.write_text(json.dumps(seg_cfg), encoding="utf-8")
+        seg_res = subprocess.run([sys.executable, "-B", str(HERE / "select_parts.py"),
+                                  str(v3_dir / "attach.npz"), "--segment", str(seg_path),
+                                  "--out-dir", str(tmp / "seg_out")], capture_output=True, text=True)
+        assert seg_res.returncode == 0, seg_res.stderr
+        seg_sum = json.loads(seg_res.stdout)
+        assert seg_sum["ribbon"]["total"] >= 16 and (tmp / "seg_out" / "body.npy").is_file()
+
         plan = json.loads((HERE.parent / "references" / "synthetic_rig.json").read_text(encoding="utf-8"))
         plan["source_ply_hash"] = lr.sha256(v3_dir / "final.ply")
         plan_path = tmp / "rig_plan.json"
