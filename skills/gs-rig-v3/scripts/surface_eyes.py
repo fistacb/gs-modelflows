@@ -100,43 +100,129 @@ def sample_rgb(img_rgb, x, y):
 
 
 def prepare_eye_rig(v_all, frame, front_rgb, eye_cfg, exclude_mask=None):
-    """Fit face quadric surface, resolve eye specs, and compute shallow eye removal mask."""
-    p_all, _, _, op_all = unpack(v_all, *frame)
+    """Fit front-skin quadric surface, auto-measure bangs depth clearance & resolution scale,
+    refine iris centers from front.png, and compute shallow eye removal mask.
+    """
+    p_all, _, rgb_all, op_all = unpack(v_all, *frame)
     vis = op_all > 0.1
     if exclude_mask is not None:
         vis = vis & (~exclude_mask)
-    fx0, fy0, fx1, fy1 = [float(x) for x in eye_cfg["face_box"]]
-    m_face_box = vis & (p_all[:, 0] >= fx0) & (p_all[:, 0] <= fx1) & (p_all[:, 1] >= fy0) & (p_all[:, 1] <= fy1)
-    check(m_face_box.sum() >= 12, "too few visible points in eyes.face_box")
-    face_front_z = float(np.percentile(p_all[m_face_box, 2], 70))
-    m_face_surf = m_face_box & (np.abs(p_all[:, 2] - face_front_z) <= float(eye_cfg.get("surface_z_band", 18.0)))
-    surf_fn = fit_quadric_surface(p_all[m_face_surf])
 
-    # Sample neutral eyelid skin color from front.png
+    # Measure model height h_px for resolution-independent defaults (no fixed 300px magic numbers!)
+    y_lo, y_hi = np.percentile(p_all[vis, 1], [1.0, 99.0]) if vis.sum() >= 16 else (p_all[:, 1].min(), p_all[:, 1].max())
+    h_px = max(float(y_hi - y_lo), 1.0)
+    px_unit = h_px / 300.0
+
+    # Sample neutral eyelid skin color from front.png FIRST so we can isolate actual face skin splats
     if "skin_rgb" in eye_cfg:
         skin_rgb = np.array(eye_cfg["skin_rgb"], float)
     else:
         sx0, sy0, sx1, sy1 = [int(x) for x in eye_cfg["skin_sample_box"]]
         skin_rgb = front_rgb[sy0:sy1, sx0:sx1].mean(axis=(0, 1))
     lash_rgb = np.array(eye_cfg.get("lash_rgb", [0.28, 0.17, 0.15]), float)
-    lid_offset = float(eye_cfg.get("lid_offset", 1.35))
-    iris_offset = float(eye_cfg.get("iris_offset", 0.75))
-    pitch = float(eye_cfg.get("pitch", 0.75))
+
+    fx0, fy0, fx1, fy1 = [float(x) for x in eye_cfg["face_box"]]
+    m_face_box = vis & (p_all[:, 0] >= fx0) & (p_all[:, 0] <= fx1) & (p_all[:, 1] >= fy0) & (p_all[:, 1] <= fy1)
+    check(m_face_box.sum() >= 12, "too few visible points in eyes.face_box")
+
+    # Isolate front-facing skin splats inside face_box (immune to hat brim, bangs, and back-of-head!)
+    skin_dist = np.linalg.norm(rgb_all - skin_rgb[None, :], axis=1)
+    m_skin_box = m_face_box & (skin_dist < 0.24)
+    z_band = float(eye_cfg.get("surface_z_band", 16.0 * px_unit))
+    if m_skin_box.sum() >= 24:
+        face_front_z = float(np.percentile(p_all[m_skin_box, 2], 82))
+        m_face_surf = m_skin_box & (np.abs(p_all[:, 2] - face_front_z) <= z_band)
+        if m_face_surf.sum() < 12:
+            m_face_surf = m_skin_box
+    else:
+        face_front_z = float(np.percentile(p_all[m_face_box, 2], 70))
+        m_face_surf = m_face_box & (np.abs(p_all[:, 2] - face_front_z) <= z_band)
+    surf_fn = fit_quadric_surface(p_all[m_face_surf])
+
+    # Measure actual bangs-to-skin depth gap so iris & eyelid ALWAYS sit strictly behind bangs!
+    surf_p_all, _ = surf_fn(p_all[:, 0], p_all[:, 1])
+    dz_signed = p_all[:, 2] - surf_p_all[:, 2]
+    m_bangs = m_face_box & (skin_dist >= 0.24) & (dz_signed > 1.5 * px_unit) & (dz_signed < 28.0 * px_unit)
+    gap_bangs = float(np.percentile(dz_signed[m_bangs], 25)) if m_bangs.sum() >= 12 else (4.0 * px_unit)
+    auto_iris_off = float(np.clip(0.28 * gap_bangs, 0.4 * px_unit, 1.2 * px_unit))
+    auto_lid_off = float(np.clip(0.55 * gap_bangs, 0.9 * px_unit, 2.2 * px_unit))
+
+    iris_offset = float(eye_cfg.get("iris_offset", auto_iris_off))
+    lid_offset = float(eye_cfg.get("lid_offset", auto_lid_off))
+    # Clamp even explicit offsets so they never poke in front of measured bangs
+    if m_bangs.sum() >= 12 and eye_cfg.get("clamp_behind_bangs", True):
+        lid_offset = min(lid_offset, max(0.8 * px_unit, 0.72 * gap_bangs))
+        iris_offset = min(iris_offset, max(0.4 * px_unit, 0.55 * lid_offset))
+
+    pitch = float(eye_cfg.get("pitch", 0.75 * px_unit))
+    dz_surf = np.abs(dz_signed)
+    drop_mask = np.zeros(len(v_all), dtype=bool)
+    shallow_band = float(eye_cfg.get("shallow_remove_z", 10.0 * px_unit))
+    auto_refine = bool(eye_cfg.get("auto_refine", True))
+    h_img, w_img = front_rgb.shape[:2]
 
     resolved = []
-    surf_p_all, _ = surf_fn(p_all[:, 0], p_all[:, 1])
-    dz_surf = np.abs(p_all[:, 2] - surf_p_all[:, 2])
-    drop_mask = np.zeros(len(v_all), dtype=bool)
-    shallow_band = float(eye_cfg.get("shallow_remove_z", 10.0))
-
     for item in eye_cfg["items"]:
+        oc = [float(x) for x in item["open_center"]]
+        orad = [float(x) for x in item["open_radii"]]
+        ic = [float(x) for x in item["iris_center"]]
+        irad = [float(x) for x in item["iris_radii"]]
+        img_off = [float(x) for x in item.get("img_offset", [0.0, 0.0])]
+
+        # Auto-refine iris_center from dark iris pixels in front.png AND snap to actual 3D face-surface iris splats
+        # (automatically compensates for any 2D-to-3D shift introduced by align/auto_upright or IDOL camera offset!)
+        if auto_refine and h_img > 0 and w_img > 0:
+            ic2d = [ic[0], ic[1]]
+            x0 = max(0, int(ic[0] - irad[0] * 1.15))
+            x1 = min(w_img, int(ic[0] + irad[0] * 1.15) + 1)
+            y0 = max(0, int(ic[1] - irad[1] * 1.15))
+            y1 = min(h_img, int(ic[1] + irad[1] * 1.15) + 1)
+            if x1 > x0 + 2 and y1 > y0 + 2:
+                patch = front_rgb[y0:y1, x0:x1]
+                luma = 0.299 * patch[:, :, 0] + 0.587 * patch[:, :, 1] + 0.114 * patch[:, :, 2]
+                # Exclude bright sclera & skin; weight by darkness of iris/pupil
+                w_dark = np.clip(0.68 - luma, 0.0, 1.0) ** 2
+                if float(w_dark.sum()) > 1e-3:
+                    yy, xx = np.mgrid[y0:y1, x0:x1]
+                    rx_c = float((xx * w_dark).sum() / w_dark.sum())
+                    ry_c = float((yy * w_dark).sum() / w_dark.sum())
+                    ic2d[0] = float(np.clip(rx_c, ic[0] - 0.45 * orad[0], ic[0] + 0.45 * orad[0]))
+                    ic2d[1] = float(np.clip(ry_c, ic[1] - 0.45 * orad[1], ic[1] + 0.45 * orad[1]))
+
+            # Snap 3D open_center & iris_center onto the actual dark iris splats on the aligned 3D face surface
+            m3_eye = (
+                vis
+                & (np.abs(p_all[:, 0] - ic[0]) <= orad[0] * 1.35)
+                & (np.abs(p_all[:, 1] - ic[1]) <= orad[1] * 1.65)
+                & (dz_signed >= -shallow_band)
+                & (dz_signed <= 4.5 * px_unit)
+            )
+            if m3_eye.sum() >= 12:
+                l3 = 0.299 * rgb_all[m3_eye, 0] + 0.587 * rgb_all[m3_eye, 1] + 0.114 * rgb_all[m3_eye, 2]
+                w3 = np.clip(0.58 - l3, 0.0, 1.0) ** 2
+                if float(w3.sum()) > 1e-3:
+                    ic3d_x = float((p_all[m3_eye, 0] * w3).sum() / w3.sum())
+                    ic3d_y = float((p_all[m3_eye, 1] * w3).sum() / w3.sum())
+                    ic3d_x = float(np.clip(ic3d_x, ic[0] - 0.85 * orad[0], ic[0] + 0.85 * orad[0]))
+                    ic3d_y = float(np.clip(ic3d_y, ic[1] - 0.85 * orad[1], ic[1] + 0.85 * orad[1]))
+                    dx_3d = ic3d_x - ic[0]
+                    dy_3d = ic3d_y - ic[1]
+                    oc = [oc[0] + dx_3d, oc[1] + dy_3d]
+                    ic = [ic3d_x, ic3d_y]
+                    # Keep front.png texture sampling locked to the unshifted 2D iris center
+                    img_off = [img_off[0] + (ic2d[0] - ic3d_x), img_off[1] + (ic2d[1] - ic3d_y)]
+                else:
+                    ic = ic2d
+            else:
+                ic = ic2d
+
         sp = dict(
             name=item["name"],
-            open_center=[float(x) for x in item["open_center"]],
-            open_radii=[float(x) for x in item["open_radii"]],
-            iris_center=[float(x) for x in item["iris_center"]],
-            iris_radii=[float(x) for x in item["iris_radii"]],
-            img_offset=[float(x) for x in item.get("img_offset", [0.0, 0.0])],
+            open_center=oc,
+            open_radii=orad,
+            iris_center=ic,
+            iris_radii=irad,
+            img_offset=img_off,
             sclera_rgb=[float(x) for x in item.get("sclera_rgb", [0.96, 0.94, 0.92])],
             skin_rgb=skin_rgb.tolist(),
             lash_rgb=lash_rgb.tolist(),
@@ -185,7 +271,7 @@ def build_eye_layers(v_dtype, frame, front_rgb, surf_fn, eye_spec, gaze=(0.0, 0.
     r2 = u_n * u_n + v_n * v_n
     m0 = r2 <= 1.05
     p0, n0 = surf_fn(gx[m0], gy[m0])
-    p0 = p0 - 0.2 * n0
+    p0 = p0 - 0.25 * pitch * n0
     edge = np.clip((np.sqrt(r2[m0]) - 0.72) / 0.33, 0.0, 1.0)[:, None]
     top_shadow = np.clip((0.15 - v_n[m0]) / 1.15, 0.0, 1.0)[:, None] * 0.14
     rgb0 = sclera_rgb * (1.0 - top_shadow) * (1.0 - edge) + skin_rgb * edge

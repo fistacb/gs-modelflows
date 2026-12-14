@@ -78,18 +78,19 @@ def main():
         span = float(max(np.ptp(rig["p"][vis, 0]), np.ptp(rig["p"][vis, 1])) * 1.25)
         view = (tile, focus, tile / span)
         ls = rig.get("leg_scale", 1.0)
+        u = float(rig.get("px_unit", 1.0))
         poses = [
             ("neutral", {}, (0.0, 0.0), 0.0, 0.0),
             ("walk_step", {
                 "pelvis": [0, 5, 0], "chest": [2, -7, 0], "head": [0, 4, 0],
                 "shoulder_R": [-20, 0, 6], "elbow_R": [-14, 0, 0], "shoulder_L": [18, 0, -6],
                 "hip_L": [-24 * ls, 0, 0], "knee_L": [15 * ls, 0, 0], "hip_R": [20 * ls, 0, 0], "knee_R": [12 * ls, 0, 0],
-            }, (3.0, 0.0), 0.0, 0.0),
+            }, (3.0 * u, 0.0), 0.0, 0.0),
             ("arms_up", {
                 "chest": [-4, 0, 0], "head": [-4, 0, 4],
                 "shoulder_R": [0, 0, 56], "elbow_R": [0, 0, 14],
                 "shoulder_L": [0, 0, -56], "elbow_L": [0, 0, -14],
-            }, (3.5, -1.2), 0.0, 0.0),
+            }, (3.5 * u, -1.2 * u), 0.0, 0.0),
             ("wink_look", {
                 "chest": [14, 0, 0], "head": [8, 0, -6],
                 "shoulder_R": [-10, 0, 12], "shoulder_L": [-10, 0, -12],
@@ -114,11 +115,11 @@ def main():
             mx = float(np.mean([s["iris_center"][0] for s in specs]))
             my = float(np.mean([s["iris_center"][1] for s in specs]))
             mp, _ = rig["eye_bundle"]["surf_fn"](np.array([mx]), np.array([my]))
-            e_span = max(abs(specs[-1]["iris_center"][0] - specs[0]["iris_center"][0]) * 2.3, 24.0)
-            e_view = (etile, np.array([mx, my + 2.0, float(mp[0, 2]) - 4.0]), etile / e_span)
+            e_span = max(abs(specs[-1]["iris_center"][0] - specs[0]["iris_center"][0]) * 2.3, 24.0 * u)
+            e_view = (etile, np.array([mx, my + 2.0 * u, float(mp[0, 2]) - 4.0 * u]), etile / e_span)
             e_states = [
                 ("neutral", (0.0, 0.0), 0.0, 0.0),
-                ("look_right", (3.8, 0.0), 0.0, 0.0),
+                ("look_right", (3.8 * u, 0.0), 0.0, 0.0),
                 ("wink_L", (0.0, 0.0), 0.0, 1.0),
                 ("blink_closed", (0.0, 0.0), 1.0, 1.0),
             ]

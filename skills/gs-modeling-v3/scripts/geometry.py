@@ -87,14 +87,40 @@ def rigid_transform(v, frame, ids, pivot, rot_mat, delta):
 
 def align(v, frame, cfg, frozen=()):
     prior = cfg["assumed"]
-    angles = np.asarray(prior.get("rotate_deg", [0.0, 0.0, 0.0]), float)
+    ids = np.setdiff1d(np.arange(len(v)), frozen)
+    check(len(ids) > 0, "no unlocked points")
+    p, _, _, op = unpack(v, *frame)
+    measured_pitch = None
+    if prior.get("auto_upright"):
+        # Measure pitch lean directly from body-core Z(y) slices (scale-free, zero pixel magic numbers)
+        vis = op[ids] > 0.15
+        pts = p[ids][vis] if vis.sum() >= 32 else p[ids]
+        y_lo, y_hi = np.percentile(pts[:, 1], [1.0, 99.0])
+        x_lo, x_hi = np.percentile(pts[:, 0], [5.0, 95.0])
+        h_y = max(float(y_hi - y_lo), 1e-4)
+        cx = 0.5 * float(x_lo + x_hi)
+        half_w = 0.22 * max(float(x_hi - x_lo), 1e-4)
+        core = np.abs(pts[:, 0] - cx) <= half_w
+        ys_s, zs_s = [], []
+        edges = np.linspace(y_lo + 0.35 * h_y, y_lo + 0.96 * h_y, 9)
+        for a, b in zip(edges[:-1], edges[1:]):
+            m = core & (pts[:, 1] >= a) & (pts[:, 1] < b)
+            if m.sum() >= 12:
+                ys_s.append(0.5 * (a + b))
+                zs_s.append(float(np.median(pts[m, 2])))
+        if len(ys_s) >= 3:
+            slope, _ = np.polyfit(np.array(ys_s), np.array(zs_s), 1)
+            measured_pitch = float(np.degrees(np.arctan(slope)))
+            base_angles = np.asarray(prior.get("rotate_deg", [0.0, 0.0, 0.0]), float)
+            angles = base_angles + np.array([-measured_pitch, 0.0, 0.0])
+        else:
+            angles = np.asarray(prior.get("rotate_deg", [0.0, 0.0, 0.0]), float)
+    else:
+        angles = np.asarray(prior.get("rotate_deg", [0.0, 0.0, 0.0]), float)
     delta = np.asarray(prior.get("translate", [0.0, 0.0, 0.0]), float)
     check(angles.shape == (3,) and np.isfinite(angles).all() and
           delta.shape == (3,) and np.isfinite(delta).all(),
           "align requires finite 3D rotate_deg and translate")
-    ids = np.setdiff1d(np.arange(len(v)), frozen)
-    check(len(ids) > 0, "no unlocked points")
-    p, _, _, _ = unpack(v, *frame)
     if "pivot" in prior:
         pivot = np.asarray(prior["pivot"], float)
         check(pivot.shape == (3,) and np.isfinite(pivot).all(), "invalid align pivot")
@@ -102,7 +128,10 @@ def align(v, frame, cfg, frozen=()):
         pivot = (p[ids].min(axis=0) + p[ids].max(axis=0)) / 2
     rot_mat = Rotation.from_euler("xyz", angles, degrees=True).as_matrix()
     count = rigid_transform(v, frame, ids, pivot, rot_mat, delta)
-    return dict(count=count, rotate_deg=angles.tolist(), translate=delta.tolist(), pivot=pivot.tolist())
+    out = dict(count=count, rotate_deg=angles.tolist(), translate=delta.tolist(), pivot=pivot.tolist())
+    if measured_pitch is not None:
+        out["measured_pitch_deg"] = round(measured_pitch, 3)
+    return out
 
 
 def prune(v, cfg, frozen=(), base=None, record=None):

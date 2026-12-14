@@ -57,11 +57,11 @@ def load_ids(spec, n: int, base: Path, record: dict) -> np.ndarray:
     return np.unique(a.astype(np.int64))
 
 
-def classify_attachment(part_pts: np.ndarray, parent_pts: np.ndarray) -> dict:
+def classify_attachment(part_pts: np.ndarray, parent_pts: np.ndarray, contact_thresh: float = 10.0) -> dict:
     """Compute contact & shape diagnostics and suggest an attachment mode."""
     tree = cKDTree(parent_pts)
     dists, idx = tree.query(part_pts, k=1)
-    contact_mask = dists < 10.0
+    contact_mask = dists < float(contact_thresh)
     contact_ratio = float(contact_mask.mean()) if len(part_pts) else 0.0
     anchor = part_pts[int(np.argmin(dists))].tolist()
     centered = part_pts - part_pts.mean(axis=0)
@@ -242,6 +242,7 @@ def solve_harmonic_weights(
     cx: float,
     leg_y: float,
     max_edge: float = 14.0,
+    px_unit: float = 1.0,
 ) -> np.ndarray:
     """Screened-Harmonic Laplacian diffusion (L + alpha*P) W = alpha*P W_init over 3D kNN graph.
     Eliminates hard coordinate cut-lines (e.g. y=leg_y) while preserving anatomical barriers (underarm & inner legs).
@@ -250,6 +251,7 @@ def solve_harmonic_weights(
     n = len(idx)
     if n < 20:
         return W_init
+    u = float(px_unit)
     ps = p[idx]
     k_nn = min(10, n)
     d3, nbr = cKDTree(ps).query(ps, k=k_nn)
@@ -259,7 +261,7 @@ def solve_harmonic_weights(
 
     # Anatomical edge barriers:
     # 1) Never connect lower arms (below shoulder) directly to torso/skirt
-    sh_y = 0.5 * (bones["shoulder_R"]["pos"][1] + bones["shoulder_L"]["pos"][1]) + 10.0
+    sh_y = 0.5 * (bones["shoulder_R"]["pos"][1] + bones["shoulder_L"]["pos"][1]) + 10.0 * u
     is_aR = m_arm_R[idx]
     is_aL = m_arm_L[idx]
     arm_cross = ((is_aR[src] != is_aR[dst]) | (is_aL[src] != is_aL[dst])) & (
@@ -284,16 +286,16 @@ def solve_harmonic_weights(
     head_y = bones["neck"]["pos"][1]
     pin = np.full(n, 0.02, dtype=float)  # light regularization keeps disconnected specks well-posed
     # Pin head & upper torso
-    pin[ps[:, 1] < head_y - 4.0] = 8.0
+    pin[ps[:, 1] < head_y - 4.0 * u] = 8.0
     # Pin lower boots / shins (below knee)
-    pin[ps[:, 1] > knee_y + 6.0] = 8.0
+    pin[ps[:, 1] > knee_y + 6.0 * u] = 8.0
     # Pin outer arms (elbows/gloves)
     el_R_x, el_L_x = bones["elbow_R"]["pos"][0], bones["elbow_L"]["pos"][0]
-    pin[is_aR & (ps[:, 0] < el_R_x + 4.0)] = 8.0
-    pin[is_aL & (ps[:, 0] > el_L_x - 4.0)] = 8.0
+    pin[is_aR & (ps[:, 0] < el_R_x + 4.0 * u)] = 8.0
+    pin[is_aL & (ps[:, 0] > el_L_x - 4.0 * u)] = 8.0
     # Pin center chest above belt
-    pin[(~is_aR) & (~is_aL) & (ps[:, 1] >= head_y + 8.0) & (ps[:, 1] <= pel_y - 4.0)] = 4.0
-    # Transition band (pel_y - 4 .. knee_y + 6) stays nearly free (pin=0.02) -> pure smooth Harmonic diffusion!
+    pin[(~is_aR) & (~is_aL) & (ps[:, 1] >= head_y + 8.0 * u) & (ps[:, 1] <= pel_y - 4.0 * u)] = 4.0
+    # Transition band (pel_y - 4u .. knee_y + 6u) stays nearly free (pin=0.02) -> pure smooth Harmonic diffusion!
 
     M = (L + diags(pin)).tocsc()
     rhs = (pin[:, None]) * W_init[idx]
@@ -301,10 +303,10 @@ def solve_harmonic_weights(
     if W_sol.ndim == 1:
         W_sol = W_sol[:, None]
     W_sol = np.clip(W_sol, 0.0, None)
-    # Enforce zero opposite-leg cross-bleed below leg_y + 8 so L/R boots never pull each other via pelvis U-turn
+    # Enforce zero opposite-leg cross-bleed below leg_y + 8u so L/R boots never pull each other via pelvis U-turn
     bidx = {name: i for i, name in enumerate(bones.keys())}
-    r_leg = (ps[:, 1] > leg_y + 8.0) & (ps[:, 0] < cx)
-    l_leg = (ps[:, 1] > leg_y + 8.0) & (ps[:, 0] >= cx)
+    r_leg = (ps[:, 1] > leg_y + 8.0 * u) & (ps[:, 0] < cx)
+    l_leg = (ps[:, 1] > leg_y + 8.0 * u) & (ps[:, 0] >= cx)
     W_sol[r_leg, bidx["hip_L"]] = 0.0
     W_sol[r_leg, bidx["knee_L"]] = 0.0
     W_sol[l_leg, bidx["hip_R"]] = 0.0
@@ -316,15 +318,16 @@ def solve_harmonic_weights(
     return W_out
 
 
-def build_strain_neighbors(p: np.ndarray, slung_mask: np.ndarray) -> dict | None:
+def build_strain_neighbors(p: np.ndarray, slung_mask: np.ndarray, px_unit: float = 1.0) -> dict | None:
     """Precompute rest-pose local neighbor pairs for fast anisotropic strain-aware covariance stretching."""
     if len(p) < 8:
         return None
+    u = float(px_unit)
     k = min(5, len(p))
     d0, nbr = cKDTree(p).query(p, k=k)
     nbr = nbr[:, 1:]
     r0 = d0[:, 1:]
-    valid = (~slung_mask[:, None]) & (r0 > 0.5) & (r0 < 8.0)
+    valid = (~slung_mask[:, None]) & (r0 > 0.5 * u) & (r0 < 8.0 * u)
     return dict(nbr=nbr, r0=np.maximum(r0, 1e-6), valid=valid)
 
 
@@ -520,8 +523,14 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
     body_core_vis = vis & (~slung_mask)
     if not body_core_vis.any():
         body_core_vis = vis
+    # Scale-free pixel unit derived from measured visible character height (1.0 at 300px height)
+    h_px = float(np.percentile(p[vis, 1], 99.5) - np.percentile(p[vis, 1], 0.5)) if vis.any() else float(np.ptp(p[:, 1]))
+    h_px = max(h_px, 1.0)
+    px_unit = max(h_px / 300.0, 0.25)
 
-    def resolve_joint(pt, r=16.0):
+    def resolve_joint(pt, r=None):
+        if r is None:
+            r = 16.0 * px_unit
         arr = [float(x) for x in pt]
         if len(arr) == 3:
             return arr
@@ -553,7 +562,7 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
         par = part["parent"]
         se.check(par in bones, f"unknown parent bone {par!r} for part {part['name']}")
         part_pts = p[part["mask"] & vis] if (part["mask"] & vis).any() else p[part["mask"]]
-        diag = classify_attachment(part_pts, core_pts)
+        diag = classify_attachment(part_pts, core_pts, contact_thresh=10.0 * px_unit)
         bname = f"part_{part['name']}"
         if part["mode"] == "draped" and bool(part.get("split_lr", True)):
             hinge_y = float(part.get("hinge_y", part_pts[:, 1].min()))
@@ -612,16 +621,20 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
 
     cx = float(plan.get("center_x", bones["pelvis"]["pos"][0]))
     reg = plan.get("regions", {})
-    head_y = float(reg.get("head_y", bones["neck"]["pos"][1] + 8.0))
+    head_y = float(reg.get("head_y", bones["neck"]["pos"][1] + 8.0 * px_unit))
     arm_x_R = float(reg.get("arm_x_R", bones["shoulder_R"]["pos"][0]))
     arm_x_L = float(reg.get("arm_x_L", bones["shoulder_L"]["pos"][0]))
-    arm_y0, arm_y1 = [float(x) for x in reg.get("arm_y_range", [bones["shoulder_R"]["pos"][1] - 12.0, bones["pelvis"]["pos"][1] + 45.0])]
-    leg_y = float(reg.get("leg_y", bones["hip_R"]["pos"][1] - 6.0))
+    arm_y0, arm_y1 = [float(x) for x in reg.get(
+        "arm_y_range",
+        [bones["shoulder_R"]["pos"][1] - 12.0 * px_unit, bones["pelvis"]["pos"][1] + 45.0 * px_unit],
+    )]
+    leg_y = float(reg.get("leg_y", bones["hip_R"]["pos"][1] - 6.0 * px_unit))
 
     is_core = ~special_mask
     # Head / neck
     m_head = is_core & (p[:, 1] < head_y)
-    t_nk = smoothstep((p[m_head, 1] - (head_y - 20.0)) / 20.0)
+    nk_span = 20.0 * px_unit
+    t_nk = smoothstep((p[m_head, 1] - (head_y - nk_span)) / nk_span)
     W[m_head, bidx["head"]] = 1.0 - t_nk
     W[m_head, bidx["neck"]] = t_nk * 0.6
     W[m_head, bidx["chest"]] = t_nk * 0.4
@@ -636,9 +649,10 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
         m_arm_R = is_core & (~m_head) & point_in_poly(p[:, :2], reg["arm_poly_R"])
     else:
         m_arm_R = is_core & (~m_head) & (p[:, 1] >= arm_y0) & (p[:, 1] <= arm_y1) & (p[:, 0] < arm_x_R)
-    span_R = max(abs(sh_R_x - el_R_x), 4.0)
-    t_sh_R = smoothstep((arm_x_R - p[m_arm_R, 0]) / max(span_R * 0.6, 4.0))
-    t_el_R = smoothstep((el_R_x + span_R * 0.25 - p[m_arm_R, 0]) / max(span_R, 4.0))
+    min_span = 4.0 * px_unit
+    span_R = max(abs(sh_R_x - el_R_x), min_span)
+    t_sh_R = smoothstep((arm_x_R - p[m_arm_R, 0]) / max(span_R * 0.6, min_span))
+    t_el_R = smoothstep((el_R_x + span_R * 0.25 - p[m_arm_R, 0]) / max(span_R, min_span))
     W[m_arm_R, bidx["chest"]] = 1.0 - t_sh_R
     W[m_arm_R, bidx["shoulder_R"]] = t_sh_R * (1.0 - t_el_R)
     W[m_arm_R, bidx["elbow_R"]] = t_sh_R * t_el_R
@@ -652,16 +666,16 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
         m_arm_L = is_core & (~m_head) & point_in_poly(p[:, :2], reg["arm_poly_L"])
     else:
         m_arm_L = is_core & (~m_head) & (p[:, 1] >= arm_y0) & (p[:, 1] <= arm_y1) & (p[:, 0] > arm_x_L)
-    span_L = max(abs(el_L_x - sh_L_x), 4.0)
-    t_sh_L = smoothstep((p[m_arm_L, 0] - arm_x_L) / max(span_L * 0.6, 4.0))
-    t_el_L = smoothstep((p[m_arm_L, 0] - (el_L_x - span_L * 0.25)) / max(span_L, 4.0))
+    span_L = max(abs(el_L_x - sh_L_x), min_span)
+    t_sh_L = smoothstep((p[m_arm_L, 0] - arm_x_L) / max(span_L * 0.6, min_span))
+    t_el_L = smoothstep((p[m_arm_L, 0] - (el_L_x - span_L * 0.25)) / max(span_L, min_span))
     W[m_arm_L, bidx["chest"]] = 1.0 - t_sh_L
     W[m_arm_L, bidx["shoulder_L"]] = t_sh_L * (1.0 - t_el_L)
     W[m_arm_L, bidx["elbow_L"]] = t_sh_L * t_el_L
 
     # Legs (strict L/R barrier at center_x)
     kn_R_y, kn_L_y = bones["knee_R"]["pos"][1], bones["knee_L"]["pos"][1]
-    leg_blend = max((kn_R_y - leg_y) * 0.45, 4.0)
+    leg_blend = max((kn_R_y - leg_y) * 0.45, min_span)
     m_leg_R = is_core & (~m_head) & (~m_arm_R) & (p[:, 1] > leg_y) & (p[:, 0] < cx)
     t_hR = smoothstep((p[m_leg_R, 1] - leg_y) / leg_blend)
     t_kR = smoothstep((p[m_leg_R, 1] - (kn_R_y - leg_blend * 0.5)) / leg_blend)
@@ -679,7 +693,7 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
     # Torso center
     m_torso = is_core & (~m_head) & (~m_arm_R) & (~m_arm_L) & (~m_leg_R) & (~m_leg_L)
     ch_y, pel_y = bones["chest"]["pos"][1], bones["pelvis"]["pos"][1]
-    t_tor = smoothstep((p[m_torso, 1] - ch_y) / max(pel_y - ch_y, 4.0))
+    t_tor = smoothstep((p[m_torso, 1] - ch_y) / max(pel_y - ch_y, min_span))
     W[m_torso, bidx["chest"]] = 1.0 - t_tor
     W[m_torso, bidx["pelvis"]] = t_tor
 
@@ -731,7 +745,8 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
         free_mask = (~slung_mask) & (~cinched_mask)
         W = solve_harmonic_weights(
             p, W, free_mask, m_arm_R, m_arm_L, bones, cx, leg_y,
-            max_edge=float(plan.get("harmonic_max_edge", 14.0)),
+            max_edge=float(plan.get("harmonic_max_edge", 14.0 * px_unit)),
+            px_unit=px_unit,
         )
 
     # 8. Optional occlusion-backing patches (inner thigh / behind-apron shorts so stepping legs never expose hollow shell)
@@ -833,8 +848,9 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
         cages=cages, sockets=sockets, head_bounds=head_bounds,
         eye_bundle=eye_bundle, id_files=id_files,
         center_x=cx, leg_y=leg_y, slung_mask=slung_mask,
+        px_unit=px_unit, h_px=h_px,
         leg_scale=leg_motion_scale(bones, p),
-        strain_nbr=build_strain_neighbors(p, slung_mask),
+        strain_nbr=build_strain_neighbors(p, slung_mask, px_unit=px_unit),
         v1_norm=dict(scale=s_v1, center_x=cx, center_z=cz_med, y_bottom=y_bot),
     )
 
@@ -1084,21 +1100,22 @@ def diagnose_rig(rig: dict) -> dict:
     p_s = p[sample_idx]
     dom_s = np.argmax(W[sample_idx], axis=1)
 
-    # Build close rest-pose neighbor pairs (< 5.0px) within non-slung points that share similar rest proximity
+    # Build close rest-pose neighbor pairs (< 5.0 * px_unit) within non-slung points that share similar rest proximity
+    u = float(rig.get("px_unit", 1.0))
     tree = cKDTree(p_s)
     k = min(5, len(p_s))
     d0, nbr = tree.query(p_s, k=k)
     src_i = np.repeat(np.arange(len(p_s)), k - 1)
     dst_i = nbr[:, 1:].ravel()
     rest_d = d0[:, 1:].ravel()
-    valid_pair = (rest_d > 0.5) & (rest_d < 5.0)
+    valid_pair = (rest_d > 0.5 * u) & (rest_d < 5.0 * u)
     src_i, dst_i, rest_d = src_i[valid_pair], dst_i[valid_pair], rest_d[valid_pair]
 
     # Leg cross-bleed check
     bidx = {name: i for i, name in enumerate(rig["bone_names"])}
-    leg_y, cx = rig.get("leg_y", 250.0), rig["center_x"]
-    m_rleg = (p[:, 1] > leg_y + 12.0) & (p[:, 0] < cx - 2.0) & (~rig.get("slung_mask", np.zeros(len(p), bool)))
-    m_lleg = (p[:, 1] > leg_y + 12.0) & (p[:, 0] > cx + 2.0) & (~rig.get("slung_mask", np.zeros(len(p), bool)))
+    leg_y, cx = rig.get("leg_y", 250.0 * u), rig["center_x"]
+    m_rleg = (p[:, 1] > leg_y + 12.0 * u) & (p[:, 0] < cx - 2.0 * u) & (~rig.get("slung_mask", np.zeros(len(p), bool)))
+    m_lleg = (p[:, 1] > leg_y + 12.0 * u) & (p[:, 0] > cx + 2.0 * u) & (~rig.get("slung_mask", np.zeros(len(p), bool)))
     cross_bleed = 0.0
     if m_rleg.any():
         cross_bleed = max(cross_bleed, float(W[m_rleg, bidx["hip_L"]].max() + W[m_rleg, bidx["knee_L"]].max()))
@@ -1128,8 +1145,8 @@ def diagnose_rig(rig: dict) -> dict:
         if len(src_i):
             def_d = np.linalg.norm(p_def_s[src_i] - p_def_s[dst_i], axis=1)
             stretch = def_d / rest_d
-            # Flag severe tearing: rest neighbors pulled apart by >3x and >12px
-            tears = (stretch > 3.0) & (def_d > 12.0)
+            # Flag severe tearing: rest neighbors pulled apart by >3x and >12 * px_unit
+            tears = (stretch > 3.0) & (def_d > 12.0 * u)
             tear_ratio = float(tears.mean())
             worst_pos = p_s[src_i[int(np.argmax(def_d))]].round(1).tolist() if tears.any() else None
             pose_reports[pname] = dict(
@@ -1172,8 +1189,9 @@ def auto_repair_weights(rig: dict) -> dict:
     W = rig["weights"]
     bidx = {name: i for i, name in enumerate(rig["bone_names"])}
     slung_mask = rig.get("slung_mask", np.zeros(len(p), dtype=bool))
+    u = float(rig.get("px_unit", 1.0))
     cx = rig["center_x"]
-    leg_y = rig.get("leg_y", 250.0)
+    leg_y = rig.get("leg_y", 250.0 * u)
 
     before_diag = diagnose_rig(rig)
     repaired_arm = 0
@@ -1192,10 +1210,15 @@ def auto_repair_weights(rig: dict) -> dict:
         "hip_L": [-24 * ls, 0, 0], "knee_L": [15 * ls, 0, 0], "hip_R": [20 * ls, 0, 0], "knee_R": [12 * ls, 0, 0],
     })
 
-    # --- Repair 1: Arms-up fingertip stragglers (color-guarded) ---
+    # --- Repair 1: Arms-up fingertip stragglers (color-guarded, scale-free) ---
     arm_bones = [bidx[n] for n in ("shoulder_R", "elbow_R", "shoulder_L", "elbow_L") if n in bidx]
     arm_w = W[:, arm_bones].sum(axis=1)
     is_arm = (arm_w > 0.5) & (~slung_mask)
+    sh_dx = min(
+        abs(rig["bones"]["shoulder_R"]["pos"][0] - cx),
+        abs(rig["bones"]["shoulder_L"]["pos"][0] - cx),
+    )
+    arm_cx_min = max(sh_dx * 0.85, 24.0 * u)
     if is_arm.sum() >= 10:
         p_up, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_up))
         arm_idx = np.where(is_arm)[0]
@@ -1205,7 +1228,7 @@ def auto_repair_weights(rig: dict) -> dict:
             d_rest, nn = tree_arm.query(p[non_arm_idx], k=1)
             d_pose = np.linalg.norm(p_up[non_arm_idx] - p_up[arm_idx[nn]], axis=1)
             d_rgb = np.linalg.norm(rig["rgb"][non_arm_idx] - rig["rgb"][arm_idx[nn]], axis=1)
-            stragglers = (d_rest < 6.5) & (d_pose > 20.0) & (d_rgb < 0.16) & (np.abs(p[non_arm_idx, 0] - cx) > 42.0)
+            stragglers = (d_rest < 6.5 * u) & (d_pose > 20.0 * u) & (d_rgb < 0.16) & (np.abs(p[non_arm_idx, 0] - cx) > arm_cx_min)
             if stragglers.any():
                 s_idx = non_arm_idx[stragglers]
                 W[s_idx] = W[arm_idx[nn[stragglers]]]
@@ -1213,21 +1236,21 @@ def auto_repair_weights(rig: dict) -> dict:
 
     # --- Repair 2: Walk-step center-seam cloth split (skirt band only, keeping lower legs separated) ---
     p_wk, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_walk))
-    band = (~slung_mask) & (p[:, 1] >= leg_y - 16.0) & (p[:, 1] <= leg_y + 10.0)
-    left_band = np.where(band & (p[:, 0] >= cx) & (p[:, 0] <= cx + 22.0))[0]
-    right_band = np.where(band & (p[:, 0] < cx) & (p[:, 0] >= cx - 22.0))[0]
+    band = (~slung_mask) & (p[:, 1] >= leg_y - 16.0 * u) & (p[:, 1] <= leg_y + 10.0 * u)
+    left_band = np.where(band & (p[:, 0] >= cx) & (p[:, 0] <= cx + 22.0 * u))[0]
+    right_band = np.where(band & (p[:, 0] < cx) & (p[:, 0] >= cx - 22.0 * u))[0]
     if len(left_band) >= 5 and len(right_band) >= 5:
         tree_r = cKDTree(p[right_band])
         d0, nn_r = tree_r.query(p[left_band], k=1)
         d1 = np.linalg.norm(p_wk[left_band] - p_wk[right_band[nn_r]], axis=1)
-        split = (d0 < 6.5) & (d1 > 16.0)
+        split = (d0 < 6.5 * u) & (d1 > 16.0 * u)
         if split.sum() >= 5:
             y_split_max = float(np.percentile(p[left_band[split], 1], 95))
-            seam_m = band & (p[:, 1] <= y_split_max + 2.0) & (np.abs(p[:, 0] - cx) <= 26.0)
+            seam_m = band & (p[:, 1] <= y_split_max + 2.0 * u) & (np.abs(p[:, 0] - cx) <= 26.0 * u)
             seam_idx = np.where(seam_m)[0]
             if len(seam_idx):
-                lr = smoothstep((p[seam_idx, 0] - (cx - 24.0)) / 48.0)
-                w_pel = np.clip(1.0 - 0.50 * smoothstep((p[seam_idx, 1] - (leg_y - 16.0)) / max(y_split_max - leg_y + 18.0, 8.0)), 0.40, 1.0)
+                lr = smoothstep((p[seam_idx, 0] - (cx - 24.0 * u)) / (48.0 * u))
+                w_pel = np.clip(1.0 - 0.50 * smoothstep((p[seam_idx, 1] - (leg_y - 16.0 * u)) / max(y_split_max - leg_y + 18.0 * u, 8.0 * u)), 0.40, 1.0)
                 W[seam_idx] = 0.0
                 W[seam_idx, bidx["pelvis"]] = w_pel
                 W[seam_idx, bidx["hip_R"]] = (1.0 - w_pel) * (1.0 - lr)
@@ -1247,7 +1270,7 @@ def auto_repair_weights(rig: dict) -> dict:
         d_rest_f = d0_f[:, 1:].ravel()
         # Keep unique undirected pairs with close rest distance AND similar color (same garment/skin surface!)
         same_col = np.linalg.norm(rgb_f[src_l] - rgb_f[dst_l], axis=1) < 0.16
-        cand = (src_l < dst_l) & (d_rest_f > 0.5) & (d_rest_f < 4.5) & same_col
+        cand = (src_l < dst_l) & (d_rest_f > 0.5 * u) & (d_rest_f < 4.5 * u) & same_col
         src_g, dst_g, dr_g = free_idx[src_l[cand]], free_idx[dst_l[cand]], d_rest_f[cand]
 
         if len(src_g):
@@ -1256,10 +1279,14 @@ def auto_repair_weights(rig: dict) -> dict:
             dw_wk = np.linalg.norm(p_wk[src_g] - p_wk[dst_g], axis=1)
             dw_up = np.linalg.norm(p_up[src_g] - p_up[dst_g], axis=1)
             d_max = np.maximum(dw_wk, dw_up)
-            torn = (d_max > 10.0) & (d_max / dr_g > 2.5)
-            # Never blend across lower leg L/R barrier (y > leg_y + 10)
-            cross_leg = (p[src_g, 1] > leg_y + 10.0) & (p[dst_g, 1] > leg_y + 10.0) & ((p[src_g, 0] - cx) * (p[dst_g, 0] - cx) < 0)
-            torn &= ~cross_leg
+            torn = (d_max > 10.0 * u) & (d_max / dr_g > 2.5)
+            # Never blend or bridge across lower leg L/R barrier (y > leg_y + 10 * u)
+            # OR across the anatomical arm-vs-torso/pouch barrier below shoulder!
+            cross_leg = (p[src_g, 1] > leg_y + 10.0 * u) & (p[dst_g, 1] > leg_y + 10.0 * u) & ((p[src_g, 0] - cx) * (p[dst_g, 0] - cx) < 0)
+            sh_y_bar = 0.5 * (rig["bones"]["shoulder_R"]["pos"][1] + rig["bones"]["shoulder_L"]["pos"][1]) + 10.0 * u
+            is_arm_now = (W[:, arm_bones].sum(axis=1) > 0.5) if arm_bones else np.zeros(len(p), dtype=bool)
+            cross_arm = (is_arm_now[src_g] != is_arm_now[dst_g]) & ((p[src_g, 1] > sh_y_bar) | (p[dst_g, 1] > sh_y_bar))
+            torn &= (~cross_leg) & (~cross_arm)
             if torn.any():
                 ti, tj = src_g[torn], dst_g[torn]
                 smoothed_seam_pairs = int(len(ti))
@@ -1276,7 +1303,7 @@ def auto_repair_weights(rig: dict) -> dict:
                 still_wide = np.maximum(
                     np.linalg.norm(p_wk2[ti] - p_wk2[tj], axis=1),
                     np.linalg.norm(p_up2[ti] - p_up2[tj], axis=1),
-                ) > 11.0
+                ) > 11.0 * u
                 if still_wide.any():
                     bi, bj = ti[still_wide], tj[still_wide]
                     if len(bi) > 600:
@@ -1333,9 +1360,9 @@ def auto_repair_weights(rig: dict) -> dict:
                 return small, n_isl
 
             # Check which points were part of the main body at rest, but detach into small floating islands in poses
-            rest_small, _ = find_detached_islands(p[non_rigid_idx], radius=6.5, max_island_pts=200)
-            up_small, n_isl_up = find_detached_islands(p_up3[non_rigid_idx], radius=5.5, max_island_pts=200)
-            wk_small, n_isl_wk = find_detached_islands(p_wk3[non_rigid_idx], radius=5.5, max_island_pts=200)
+            rest_small, _ = find_detached_islands(p[non_rigid_idx], radius=6.5 * u, max_island_pts=200)
+            up_small, n_isl_up = find_detached_islands(p_up3[non_rigid_idx], radius=5.5 * u, max_island_pts=200)
+            wk_small, n_isl_wk = find_detached_islands(p_wk3[non_rigid_idx], radius=5.5 * u, max_island_pts=200)
 
             # Flag points that detach into small clumps in either pose (or were already tiny strays)
             fl_sub = up_small | wk_small | rest_small
@@ -1366,7 +1393,7 @@ def auto_repair_weights(rig: dict) -> dict:
                 pruned_floaters = n_fl
 
     # Refresh strain neighbors after any bridge additions or floater pruning
-    rig["strain_nbr"] = build_strain_neighbors(rig["p"], rig["slung_mask"])
+    rig["strain_nbr"] = build_strain_neighbors(rig["p"], rig["slung_mask"], px_unit=u)
     after_diag = diagnose_rig(rig)
     return dict(
         repaired_arm_points=repaired_arm,
@@ -1537,7 +1564,7 @@ def render_test_movie(out_mp4: Path, rig: dict, frame, front_rgb, frames: int = 
                 # Phase 1: Neutral + gaze check
                 v = u / 0.12
                 label = "idle + gaze"
-                gaze = (3.5 * np.sin(2.0 * np.pi * v), 0.0)
+                gaze = (3.5 * float(rig.get("px_unit", 1.0)) * np.sin(2.0 * np.pi * v), 0.0)
                 base_rots = {"head": [4.0 * np.sin(np.pi * v), 6.0 * np.sin(2.0 * np.pi * v), 0.0]}
             elif u < 0.48:
                 # Phase 2: Walk cycle scaled to character leg proportions
