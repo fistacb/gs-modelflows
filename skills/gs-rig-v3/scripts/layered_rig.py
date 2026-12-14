@@ -1277,29 +1277,44 @@ def auto_repair_weights(rig: dict) -> dict:
         "hip_L": [-24 * ls, 0, 0], "knee_L": [15 * ls, 0, 0], "hip_R": [20 * ls, 0, 0], "knee_R": [12 * ls, 0, 0],
     })
 
-    # --- Repair 1: Arms-up fingertip stragglers (color-guarded, scale-free) ---
+    # --- Repair 1: Iterative arms-up fingertip stragglers (color-guarded, bounded by skeleton arm reach!) ---
     arm_bones = [bidx[n] for n in ("shoulder_R", "elbow_R", "shoulder_L", "elbow_L") if n in bidx]
-    arm_w = W[:, arm_bones].sum(axis=1)
-    is_arm = (arm_w > 0.5) & (~slung_mask)
     sh_dx = min(
         abs(rig["bones"]["shoulder_R"]["pos"][0] - cx),
         abs(rig["bones"]["shoulder_L"]["pos"][0] - cx),
     )
     arm_cx_min = max(sh_dx * 0.85, 24.0 * u)
-    if is_arm.sum() >= 10:
+    # Bound downward propagation by anatomical forearm reach (elbow_y + 1.15 * upper_arm_len) so hip bags are never grabbed
+    arm_len_R = float(np.linalg.norm(np.array(rig["bones"]["elbow_R"]["pos"][:2]) - np.array(rig["bones"]["shoulder_R"]["pos"][:2])))
+    arm_len_L = float(np.linalg.norm(np.array(rig["bones"]["elbow_L"]["pos"][:2]) - np.array(rig["bones"]["shoulder_L"]["pos"][:2])))
+    hand_y_max = max(
+        rig["bones"]["elbow_R"]["pos"][1] + 1.25 * arm_len_R,
+        rig["bones"]["elbow_L"]["pos"][1] + 1.25 * arm_len_L,
+    )
+    for _ in range(3):
+        arm_w = W[:, arm_bones].sum(axis=1)
+        is_arm = (arm_w > 0.5) & (~slung_mask)
+        if is_arm.sum() < 10:
+            break
         p_up, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_up))
         arm_idx = np.where(is_arm)[0]
-        non_arm_idx = np.where((~is_arm) & (~slung_mask) & (p[:, 1] > rig["bones"]["neck"]["pos"][1]))[0]
-        if len(non_arm_idx):
-            tree_arm = cKDTree(p[arm_idx])
-            d_rest, nn = tree_arm.query(p[non_arm_idx], k=1)
-            d_pose = np.linalg.norm(p_up[non_arm_idx] - p_up[arm_idx[nn]], axis=1)
-            d_rgb = np.linalg.norm(rig["rgb"][non_arm_idx] - rig["rgb"][arm_idx[nn]], axis=1)
-            stragglers = (d_rest < 6.5 * u) & (d_pose > 20.0 * u) & (d_rgb < 0.16) & (np.abs(p[non_arm_idx, 0] - cx) > arm_cx_min)
-            if stragglers.any():
-                s_idx = non_arm_idx[stragglers]
-                W[s_idx] = W[arm_idx[nn[stragglers]]]
-                repaired_arm = int(len(s_idx))
+        non_arm_idx = np.where(
+            (~is_arm) & (~slung_mask)
+            & (p[:, 1] > rig["bones"]["neck"]["pos"][1])
+            & (p[:, 1] <= hand_y_max)
+        )[0]
+        if not len(non_arm_idx):
+            break
+        tree_arm = cKDTree(p[arm_idx])
+        d_rest, nn = tree_arm.query(p[non_arm_idx], k=1)
+        d_pose = np.linalg.norm(p_up[non_arm_idx] - p_up[arm_idx[nn]], axis=1)
+        d_rgb = np.linalg.norm(rig["rgb"][non_arm_idx] - rig["rgb"][arm_idx[nn]], axis=1)
+        stragglers = (d_rest < 6.5 * u) & (d_pose > 20.0 * u) & (d_rgb < 0.16) & (np.abs(p[non_arm_idx, 0] - cx) > arm_cx_min)
+        if not stragglers.any():
+            break
+        s_idx = non_arm_idx[stragglers]
+        W[s_idx] = W[arm_idx[nn[stragglers]]]
+        repaired_arm += int(len(s_idx))
 
     # --- Repair 2: Walk-step center-seam cloth split (skirt band only, keeping lower legs separated) ---
     p_wk, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_walk))

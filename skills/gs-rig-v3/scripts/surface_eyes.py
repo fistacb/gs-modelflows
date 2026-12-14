@@ -304,23 +304,24 @@ def prepare_eye_rig(v_all, frame, front_rgb, eye_cfg, exclude_mask=None):
         if exclude_mask is not None:
             on_face_shell &= ~exclude_mask
         m_rep = ((u * u + v * v) <= 1.0) & on_face_shell
-        # Grow onto connected dark lash contour touching the eye opening (never jumps across skin to eyebrows)
+        # Grow onto connected dark lash contour + its anti-aliased brown fringe touching the eye opening
+        # (never jumps across skin to eyebrows, and never touches hair/bangs)
         u_raw = (p_all[:, 0] - cx) / rx
         v_raw = (p_all[:, 1] - cy) / ry
         luma_all = 0.299 * rgb_all[:, 0] + 0.587 * rgb_all[:, 1] + 0.114 * rgb_all[:, 2]
         skin_luma = float(0.299 * skin_rgb[0] + 0.587 * skin_rgb[1] + 0.114 * skin_rgb[2])
         cand_lash = (
             on_face_shell & (~m_rep)
-            & ((u_raw * u_raw + v_raw * v_raw) <= 1.75 ** 2)
+            & ((u_raw * u_raw + v_raw * v_raw) <= 1.85 ** 2)
             & (v_raw <= 0.35)
-            & (luma_all < skin_luma * 0.72)
+            & (luma_all < skin_luma * 0.86)
         )
         if m_rep.any() and cand_lash.any():
             from scipy.spatial import cKDTree
             lash_idx = np.where(cand_lash)[0]
             seed_pts = p_all[m_rep]
             step_r = max(3.2 * pitch, 2.5 * px_unit)
-            for _ in range(3):
+            for _ in range(5):
                 if not len(lash_idx):
                     break
                 d_l, _ = cKDTree(seed_pts).query(p_all[lash_idx], k=1)
