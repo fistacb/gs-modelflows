@@ -85,6 +85,23 @@ def rigid_transform(v, frame, ids, pivot, rot_mat, delta):
     return int(len(ids))
 
 
+def _longest_run_width(mask_2d, y0, y1):
+    """Median width of the longest contiguous opaque horizontal run per row in [y0, y1).
+    Automatically ignores detached props (rods, orbs, weapons, wings) floating behind the body.
+    """
+    ws = []
+    h = mask_2d.shape[0]
+    for y in range(max(0, int(y0)), min(h, int(y1))):
+        row = mask_2d[y]
+        if not row.any():
+            continue
+        padded = np.r_[False, row, False]
+        starts = np.where(~padded[:-1] & padded[1:])[0]
+        ends = np.where(padded[:-1] & ~padded[1:])[0]
+        ws.append(int((ends - starts).max()))
+    return float(np.median(ws)) if ws else 0.0
+
+
 def _apply_side_thickness(v, frame, ids, side_path, strength=0.75, max_z_scale=1.65):
     """Restore Z-depth thickness from an approved side-view RGBA silhouette without altering front (x, y)
     or widening the dark 2D ink-outline seam along z_mid.
@@ -115,10 +132,10 @@ def _apply_side_thickness(v, frame, ids, side_path, strength=0.75, max_z_scale=1
 
     for k in range(n_bins):
         u0, u1 = edges[k], edges[k + 1]
-        ms = (ys >= ys0 + u0 * h_side) & (ys < ys0 + u1 * h_side)
+        d_side_px = _longest_run_width(alpha, ys0 + u0 * h_side, ys0 + u1 * h_side)
         mm = (pts[:, 1] >= ym0 + u0 * h_3d) & (pts[:, 1] < ym0 + u1 * h_3d)
-        if ms.sum() >= 16 and mm.sum() >= 16:
-            d_side = float(np.percentile(xs[ms], 96) - np.percentile(xs[ms], 4)) / h_side
+        if d_side_px >= 4.0 and mm.sum() >= 16:
+            d_side = d_side_px / h_side
             d_3d = float(np.percentile(pts[mm, 2], 96) - np.percentile(pts[mm, 2], 4)) / h_3d
             if d_3d > 0.03:
                 ratio = d_side / d_3d
@@ -129,7 +146,7 @@ def _apply_side_thickness(v, frame, ids, side_path, strength=0.75, max_z_scale=1
             z_spans[k] = max(float(np.percentile(pts[mm, 2], 92) - np.percentile(pts[mm, 2], 8)), 1.0)
 
     # Smooth profile along height so head -> torso -> boots transitions are C-infinity smooth
-    s_smooth = gaussian_filter1d(raw_scales, sigma=1.8, mode="nearest")
+    s_smooth = gaussian_filter1d(raw_scales, sigma=1.4, mode="nearest")
     z_smooth = gaussian_filter1d(z_mids, sigma=2.0, mode="nearest")
     span_smooth = gaussian_filter1d(z_spans, sigma=1.8, mode="nearest")
     y_knots = ym0 + u_centers * h_3d
@@ -147,14 +164,16 @@ def _apply_side_thickness(v, frame, ids, side_path, strength=0.75, max_z_scale=1
     p_new = p[ids].copy()
     p_new[:, 2] = zm_y + s_y * z_rel
 
-    # Seam-aware covariance Z scaling:
-    # Dark 2D front-outline splats sitting right at z_mid stay thin in Z (0.7x) so they never widen into a side crack,
-    # while bright front/back shell splats expand slightly extra (1.18 * s_y) to seamlessly bridge across z_mid.
+    # Smooth, continuous seam-aware covariance Z scaling (zero effect when s_y == 1.0):
+    # - Shell overlap boost scales smoothly with stretch amount (s_y - 1.0) so unstretched regions (head/face) never puff up.
+    # - Dark 2D front-outline splats right at z_mid stay unstretched proportionally to stretch amount.
+    stretch_amt = np.maximum(s_y - 1.0, 0.0)
     luma = 0.299 * rgb[ids, 0] + 0.587 * rgb[ids, 1] + 0.114 * rgb[ids, 2]
     luma_med = float(np.median(luma[vis])) if vis.any() else float(np.median(luma))
     near_mid = np.abs(z_rel) < (0.16 * sp_y)
-    dark_seam = near_mid & (luma < luma_med * 0.88) & (s_y > 1.08)
-    cov_z_scale = np.where(dark_seam, 0.70, s_y * np.where(s_y > 1.08, 1.18, 1.0))
+    dark_seam = near_mid & (luma < luma_med * 0.88) & (stretch_amt > 0.15)
+    seam_suppress = np.clip(1.0 - 0.45 * stretch_amt, 0.70, 1.0)
+    cov_z_scale = np.where(dark_seam, seam_suppress, s_y * (1.0 + 0.25 * stretch_amt))
 
     J = np.broadcast_to(np.eye(3), (len(ids), 3, 3)).copy()
     J[:, 2, 1] = dzm_dy * (1.0 - s_y) + ds_dy * z_rel
