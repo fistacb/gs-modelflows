@@ -48,34 +48,65 @@ $env:GS_SPARK_DIR = "C:\path\to\gs-modelflows\renderer\spark_demo"
 
 ---
 
-## 4. ローカル ComfyUI で画像から 3DGS を生成する
+## 4. 画像から 3DGS を生成する環境
 
-`gs-to-sprite` と `gs-to-mesh` は既存の `.ply` があれば ComfyUI **なし** で動作します。
-2D 画像から `step0_generate_ply.py` で新しく 3DGS `.ply` を生成する場合は、以下の手順で準備します：
+`gs-to-sprite` と `gs-to-mesh` は既存の `.ply` / `v1/` があれば生成器 **なし** で動作します。
+2D 画像から新しく 3DGS を生成する場合、**推奨の v3 フロー（`gs-modeling-v3` → `gs-rig-v3`）はローカル IDOL SDK を直接使うため ComfyUI は不要**です。
 
-ComfyUI（`>= 0.41.0`）をインストールし、ポート `8188` で起動します（別ポートを使う場合は `GS_COMFYUI_URL` を合わせてください）。
+### 4a. ローカル IDOL SDK（v3 推奨：ComfyUI 不要）
 
-**初回セットアップは既定の IDOL（4a）から。** IDOL だけを使うなら、TripoSplat のノードや重みは不要です。クローンやスキルのインストールだけでは、IDOL の SDK、ComfyUI ノード、モデルの重みは入りません。
+`gs-modeling-v3` は外部の ComfyUI サーバを経由せず、ローカル Python 環境の [speridlabs/idol-sdk](https://github.com/speridlabs/idol-sdk) を直接呼び出します：
 
-### 4a. IDOL（既定）
+1. 専用の Python 3.10+ venv（または同一環境）に CUDA 対応 PyTorch と [idol-sdk](https://github.com/speridlabs/idol-sdk) をインストールします（`pip install -e <idol-sdk>`）。
+2. Hugging Face で `facebook/dinov3-vith16plus-pretrain-lvd1689m` と `black-forest-labs/FLUX.2-dev` の利用条件に同意し、`hf auth login` します（重み `speridlabs/idol` は初回実行時に自動取得、VRAM は最大約 7.2 GB）。
+3. 別 venv に入れた場合は、環境変数 `GS_IDOL_PYTHON` にその Python 実行ファイルパスを設定します（任意で `HF_HOME` も指定可。既存キャッシュのみで動かす場合は `HF_HUB_OFFLINE=1`）：
+
+```bash
+# Linux/macOS
+export GS_IDOL_PYTHON="/path/to/idol-venv/bin/python"
+
+# PowerShell
+$env:GS_IDOL_PYTHON = "D:\tools\idol-venv\Scripts\python.exe"
+```
+
+4. `python check_env.py` で `"flow_readiness": { "gs-modeling-v3": true, "gs-rig-v3": true }` になることを確認します。
+
+**v3 の最小コマンド（正面透過 PNG → 静的 PLY → リグ付き `v1/`）**：
+
+```bash
+# 1. 新規 3DGS 生成（静的 PLY + QA シート出力）
+python skills/gs-modeling-v3/scripts/run.py front_rgba.png work/my-char/run01
+
+# 2. 計測ベースのリギング＆v1/ パッケージ出力（既存下流スキル互換）
+python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01 --plan work/my-char/rig_plan.json --auto-repair
+```
+
+> 単体動作チェック（実 IDOL を起動しない合成テスト）：
+> `python -B skills/gs-modeling-v3/scripts/test_cli.py` / `python -B skills/gs-rig-v3/scripts/test_cli.py`
+
+---
+
+### 4b. ローカル ComfyUI（任意：旧 v1 フロー / 静的プロップ / TripoSplat 用）
+
+旧 v1 フローの `skills/gs-modeling/scripts/step0_generate_ply.py` や TripoSplat を使う場合のみ、ComfyUI（`>= 0.41.0`）をポート `8188` で起動します（別ポートは `GS_COMFYUI_URL` で指定）。
+
+#### ComfyUI 内で IDOL を使う場合
 
 `step0_generate_ply.py` の既定は **speridlabs Idol** です（`"generator": "idol"`。`"generator": "triposplat"` または `--generator triposplat` で切り替え）。Idol は同梱のカスタムノード `IdolImageToSplat` で同じ ComfyUI の中で動きます：
 
 1. ComfyUI の Python 環境に [idol-sdk](https://github.com/speridlabs/idol-sdk) を入れます（`<venv>/python -m pip install -e <idol-sdk>`）。diffusers・huggingface_hub の版が変わることがあるので、先に `pip freeze` を控えてください。
 2. `skills/gs-modeling/resources/comfyui_nodes/ComfyUI-Idol` を ComfyUI の `custom_nodes` にコピーします（`--base-directory` で起動しているときは `<base-directory>/custom_nodes`）。
-3. Hugging Face で `facebook/dinov3-vith16plus-pretrain-lvd1689m` と `black-forest-labs/FLUX.2-dev` の利用条件に同意し、`hf auth login` します。Idol の重み（`speridlabs/idol`）とこれらのモデルは初回実行時にダウンロードされ、それぞれのライセンスに従います。使う前に各モデルカードを確認してください。
+3. Hugging Face で `facebook/dinov3-vith16plus-pretrain-lvd1689m` と `black-forest-labs/FLUX.2-dev` の利用条件に同意し、`hf auth login` します。
 4. （任意）Hugging Face のキャッシュを別の場所に置くときは、コピーしたノードの `idol_env.json` に `{"hf_home": "<パス>"}` を書きます。
 5. ComfyUI を再起動し、`/object_info/IdolImageToSplat` が空でないことを確かめます。
 
-VRAM は最大約 7.2 GB。Triton がない環境（Windows など）では `torch.compile` を自動で切ります。`step1_normalize.py` は PLY と同じ場所の `<stem>_camera.json` で Idol 出力を判別します。詳細は [IDOL生成の詳細](../skills/gs-modeling/references/stage2_generate.md)。
-
-動作確認には、リポジトリのルートで [設定テンプレート](../skills/gs-modeling/resources/character_config.template.json) を `character_config.json` としてコピーし、背景透過済みの入力を `front_rgba.png` として用意します。次のコマンドは生成器を指定していないので、上書き設定がなければ IDOL を使います。
+動作確認（旧 v1）：
 
 ```bash
 python skills/gs-modeling/scripts/step0_generate_ply.py --config character_config.json --image front_rgba.png --seed 46
 ```
 
-### 4b. TripoSplat（必要な場合のみ）
+#### TripoSplat を使う場合（任意）
 
 TripoSplat を使う場合は、設定の `"generator": "triposplat"`、または上の動作確認コマンドに `--generator triposplat` を追加します。優先順位は CLI の `--generator` → 環境変数 `GS_GENERATOR` → 設定ファイル → 既定の IDOL です。
 
