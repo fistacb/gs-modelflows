@@ -140,6 +140,23 @@ def main():
         with np.load(v1 / "skin_weights.npz") as sw:
             assert np.allclose(sw["weights"].sum(axis=1), 1.0, atol=1e-5)
 
+        # Verify hand sockets export, twist_free / upright_blend, head clearance, and smile-wink eyelids
+        skel = json.loads((v1 / "rig_skeleton.json").read_text(encoding="utf-8"))
+        assert "sockets" in skel and "hand_R" in skel["sockets"] and "hand_L" in skel["sockets"]
+        assert "forearm_v1" in skel["sockets"]["hand_R"]
+        v_orig = PlyData.read(str(v3_dir / "final.ply"))["vertex"].data.copy()
+        qa = json.loads((v3_dir / "qa.json").read_text(encoding="utf-8"))
+        frame = (np.array(qa["basis"], float), float(qa["pixels_per_unit"]), np.array(qa["origin"], float))
+        front_rgb = np.asarray(Image.open(v3_dir / "front.png").convert("RGBA"), float)[:, :, :3] / 255.0
+        rig_obj = lr.build_layered_rig(v_orig, frame, plan, plan_path.parent, front_rgb)
+        assert "head_bounds" in rig_obj and rig_obj["head_bounds"]["radius_v1"] > 0.0
+        pos_tf, R_tf = lr.evaluate_socket_v1(rig_obj, {"shoulder_R": [60, 0, 20]}, "hand_R", twist_free=True)
+        assert np.isclose(np.linalg.det(R_tf), 1.0, atol=1e-4) and np.isfinite(pos_tf).all()
+        adj_r, w_adj = lr.apply_head_clearance(rig_obj, {"shoulder_L": [20, 0, -55]}, "hand_L", upright_blend=0.88)
+        assert len(w_adj) == 3 and "shoulder_L" in adj_r
+        p_sm, _, _, _ = lr.compose_pose_cloud(rig_obj, frame, front_rgb, {}, blink_L=1.0, blink_style_L="smile")
+        assert len(p_sm) > len(rig_obj["p"])
+
         # Overwrite guard
         res_dup = subprocess.run([sys.executable, "-B", str(HERE / "run_rig.py"),
                                   str(v3_dir), str(out_dir), "--plan", str(plan_path)], capture_output=True)

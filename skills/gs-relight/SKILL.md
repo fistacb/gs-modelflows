@@ -5,8 +5,7 @@ description: >-
   Estimates smooth outward surface normals, 3D voxel self-shadowing, and exterior-only rim
   visibility, supporting both `--style anime` (cel-soft clean shadows, hue-preserved tinting)
   and `--style realistic` (PBR-inspired fantasy shading + optional auto-emissive gem glow),
-  while keeping geometry (xyz, scale, rot, opacity) 100% unchanged. Optional
-  view-dependent visor reflections for rendered Spark footage.
+  while keeping geometry (xyz, scale, rot, opacity) 100% unchanged.
 ---
 
 # `gs-relight` — 3DGS リライティング＆環境調和スキル
@@ -66,7 +65,8 @@ python scripts/relight_ply.py \
 - **主な追加引数**: `--face-protect <0.0-1.0>`（既定 `1.0`）/ `--ambient-scale <float>`（既定 `1.0`）/ Python API の `world_point_lights=[{"pos": [...], "color": [...], "strength": ..., "radius": ...}]`
 - **`gs-stage` との連携**: ステージのテーマ（夕焼け・洞窟・森林・夜景）に合わせたプリセット＆スタイルをキャラへ当ててから配置すると、シーンとの一体感が大きく向上する。
 
+## マルチプロップ・ステージ＆動画リライト時の注意
 
-## 動画のバイザー反射（任意）
-
-映り込みの依頼があるときは [バイザー反射の手順](references/visor-reflections.md) を参照する。描画済みの映像と Spark のカメラ・頭部トランスフォームを使う別パス。
+- `relight_ply.py` は **単体の人型キャラクター（高さ約1m）** を前提に中心軸からの外向き法線と 88³ ボクセルを組む設計のため、**複数プロップを結合した広域ステージ（10m四方等）へ丸ごとかけると地面・建物の法線が崩れる**。
+- ステージ全体をリライトする場合は、**①地面スプラットは法線 `(0, 0, +1)` 固定、②各プロップは配置前の単体状態で外向き法線を算出して配置回転行列で回す、③キャラは静止アニメ法線を毎フレームの実ワールド位置・`char_yaw` で回してステージと同じ太陽・環境光・3D点光源でシェーディングする** 構成にする。
+- `vork` の2パス（全体＋キャラ単体）16-bit深度で背景分離・水彩ポストをかける場合は、`vork` 深度の確率的ジッタでマスクに穴が開かないよう **深度へ 5×5 メディアンフィルタ＋マスクのモルフォロジー閉処理** を入れ、透過空ピクセル（`depth == 0.0`）を手前遮蔽と誤判定しない符号付き遮蔽判定を使う。

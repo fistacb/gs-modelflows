@@ -40,3 +40,10 @@ python scripts/run_rig.py work/project/pass03 work/project/rig01 --plan rig_plan
 - 確認項目：①剛体パーツ（`slung`）が1ミリも歪んでいないか、②腕上げ・歩行で脇腹・股・手袋境界にちぎれがないか、③衣服（`draped`）が脚を逃がしているか、④閉じ瞼が素の肌色に馴染み前髪の奥に収まっているか。
 - 境界ちぎれが出たらウェイトをごまかさず、`select_parts.py` でパーツID境界（ポリゴン・色・除外）を直して再実行する。
 - 開発用チェック：`python -B scripts/test_cli.py`（合成データで全機能テスト、数秒で完了）。
+
+## 動画・演技向け拡張機能
+
+- **ハンドソケット把持（`sockets`）**：`hand_R` / `hand_L`（親ボーン・掌位置・把持半径・前腕ベクトル）を自動検出し `v1/rig_skeleton.json` に出力。`attach_prop_to_socket()` は `twist_free=True`（ハンマー等の縦振り面保持）と `upright_blend`（剣・マグカップ等の上向き安定保持）に対応。
+- **自動頭部クリアランス（`apply_head_clearance()`）**：頭部＋帽子の実効半径 `head_bounds` を自動計測し、掲げた武器が帽子・顔に干渉しそうなときに肩外転と手首外向きチルトで自動回避する。
+- **笑顔ウィンク瞼（`blink_style="smile"`）**：通常の下げ瞼（`"neutral"`）に加え、上瞼＋頬の持ち上がりが目の中央で合わさる上に凸の `^` アーチを生成。閉眼時は裏の虹彩をフェードアウトして輪郭ノイズを防止。
+- **Kimodo BVH リターゲット（`scripts/retarget_kimodo_v3.py`）**：Blender 不要で Kimodo SOMA 30fps BVH を 12ボーンへ変換（T→Aポーズ腕補正・`leg_scale`・帽子のつば回避 `min_head_pitch_deg` 付き）。
