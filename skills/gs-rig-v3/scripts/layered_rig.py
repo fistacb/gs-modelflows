@@ -1316,6 +1316,27 @@ def auto_repair_weights(rig: dict) -> dict:
         W[s_idx] = W[arm_idx[nn[stragglers]]]
         repaired_arm += int(len(s_idx))
 
+    # Pass 1b: Also catch dark 2D ink-outline splats clinging directly to glove/arm tips (which fail d_rgb < 0.16)
+    arm_w = W[:, arm_bones].sum(axis=1)
+    is_arm = (arm_w > 0.5) & (~slung_mask)
+    if is_arm.sum() >= 10:
+        p_up, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_up))
+        arm_idx = np.where(is_arm)[0]
+        non_arm_idx = np.where(
+            (~is_arm) & (~slung_mask)
+            & (p[:, 1] > rig["bones"]["neck"]["pos"][1])
+            & (p[:, 1] <= hand_y_max)
+        )[0]
+        if len(non_arm_idx):
+            d_rest, nn = cKDTree(p[arm_idx]).query(p[non_arm_idx], k=1)
+            d_pose = np.linalg.norm(p_up[non_arm_idx] - p_up[arm_idx[nn]], axis=1)
+            luma_na = 0.299 * rig["rgb"][non_arm_idx, 0] + 0.587 * rig["rgb"][non_arm_idx, 1] + 0.114 * rig["rgb"][non_arm_idx, 2]
+            dark_outline = (d_rest < 4.5 * u) & (d_pose > 20.0 * u) & (luma_na < 0.42) & (np.abs(p[non_arm_idx, 0] - cx) > arm_cx_min)
+            if dark_outline.any():
+                s_idx = non_arm_idx[dark_outline]
+                W[s_idx] = W[arm_idx[nn[dark_outline]]]
+                repaired_arm += int(len(s_idx))
+
     # --- Repair 2: Walk-step center-seam cloth split (skirt band only, keeping lower legs separated) ---
     p_wk, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_walk))
     band = (~slung_mask) & (p[:, 1] >= leg_y - 16.0 * u) & (p[:, 1] <= leg_y + 10.0 * u)
@@ -1435,14 +1456,20 @@ def auto_repair_weights(rig: dict) -> dict:
                 counts = np.bincount(labels)
                 return n_comp, labels, int(np.argmax(counts))
 
+            # Derive connected-component radius from measured 3DGS point spacing (not a fixed 5.5*u!)
+            d_sp = cKDTree(p[non_rigid_idx]).query(p[non_rigid_idx], k=2)[0][:, 1]
+            p90_sp = float(np.percentile(d_sp, 90)) if len(d_sp) else (1.5 * u)
+            r_pose = float(np.clip(3.2 * p90_sp, 2.5 * u, 4.8 * u))
+            r_rest = r_pose * 1.25
+
             # Identify which points were part of the main connected body at rest
-            _, rest_lbl, rest_main = get_components(p[non_rigid_idx], radius=6.5 * u)
+            _, rest_lbl, rest_main = get_components(p[non_rigid_idx], radius=r_rest)
             rest_in_main = (rest_lbl == rest_main)
 
             # Pass 4a: Rebind any torn island (e.g. left-behind glove/fingertip clump) to its rest-pose neighbor in the main body!
             for pose_rots in (pose_up, pose_walk):
                 p_pose, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_rots))
-                n_c, lbl, main_c = get_components(p_pose[non_rigid_idx], radius=5.5 * u)
+                n_c, lbl, main_c = get_components(p_pose[non_rigid_idx], radius=r_pose)
                 if n_c <= 1:
                     continue
                 detached = (lbl != main_c) & rest_in_main
@@ -1475,8 +1502,8 @@ def auto_repair_weights(rig: dict) -> dict:
             # Pass 4b: Prune any remaining truly stray floating specks after rebinding
             p_up3, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_up))
             p_wk3, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_walk))
-            n_u, up_lbl, up_main = get_components(p_up3[non_rigid_idx], radius=5.5 * u)
-            n_w, wk_lbl, wk_main = get_components(p_wk3[non_rigid_idx], radius=5.5 * u)
+            n_u, up_lbl, up_main = get_components(p_up3[non_rigid_idx], radius=r_pose)
+            n_w, wk_lbl, wk_main = get_components(p_wk3[non_rigid_idx], radius=r_pose)
             fl_sub = (up_lbl != up_main) | (wk_lbl != wk_main) | (~rest_in_main)
             pruned_islands = max(0, n_u - 1) + max(0, n_w - 1)
             floater_mask = np.zeros(len(p), dtype=bool)
@@ -1650,7 +1677,7 @@ def export_v1_package(out_dir: Path, rig: dict, frame, front_rgb, meta_extra: di
     return v1_dir
 
 
-def render_test_movie(out_mp4: Path, rig: dict, frame, front_rgb, frames: int = 72, size: int = 384, fps: int = 16):
+def render_test_movie(out_mp4: Path, rig: dict, frame, front_rgb, frames: int = 96, size: int = 384, fps: int = 10):
     """Render a full 360-degree turntable test movie cycling through gaze, walk, twist/bow, arms-up, and wink/blink."""
     import imageio_ffmpeg
 

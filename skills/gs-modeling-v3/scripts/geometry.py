@@ -164,15 +164,16 @@ def _apply_side_thickness(v, frame, ids, side_path, strength=0.75, max_z_scale=1
     p_new = p[ids].copy()
     p_new[:, 2] = zm_y + s_y * z_rel
 
-    # Smooth, continuous seam-aware covariance Z scaling (zero effect when s_y == 1.0):
+    # Smooth, continuous seam-aware covariance Z scaling & side-seam outline recoloring (zero effect when s_y == 1.0):
     # - Shell overlap boost scales smoothly with stretch amount (s_y - 1.0) so unstretched regions (head/face) never puff up.
-    # - Dark 2D front-outline splats right at z_mid stay unstretched proportionally to stretch amount.
+    # - Dark 2D front-outline splats right at z_mid are blended toward their nearest bright front/back shell neighbors
+    #   so the 90-deg side view has no dark vertical ink seam!
     stretch_amt = np.maximum(s_y - 1.0, 0.0)
     luma = 0.299 * rgb[ids, 0] + 0.587 * rgb[ids, 1] + 0.114 * rgb[ids, 2]
     luma_med = float(np.median(luma[vis])) if vis.any() else float(np.median(luma))
-    near_mid = np.abs(z_rel) < (0.16 * sp_y)
-    dark_seam = near_mid & (luma < luma_med * 0.88) & (stretch_amt > 0.15)
-    seam_suppress = np.clip(1.0 - 0.45 * stretch_amt, 0.70, 1.0)
+    near_mid = np.abs(z_rel) < (0.18 * sp_y)
+    dark_seam = near_mid & (luma < luma_med * 0.90) & (stretch_amt > 0.15)
+    seam_suppress = np.clip(1.0 - 0.35 * stretch_amt, 0.75, 1.0)
     cov_z_scale = np.where(dark_seam, seam_suppress, s_y * (1.0 + 0.25 * stretch_amt))
 
     J = np.broadcast_to(np.eye(3), (len(ids), 3, 3)).copy()
@@ -180,6 +181,24 @@ def _apply_side_thickness(v, frame, ids, side_path, strength=0.75, max_z_scale=1
     J[:, 2, 2] = cov_z_scale
     cov_new = J @ cov[ids] @ J.transpose(0, 2, 1)
     pack(v, ids, p_new, cov_new, *frame)
+
+    if dark_seam.any():
+        bright_shell = vis & (~near_mid) & (luma >= luma_med * 0.85)
+        if bright_shell.sum() >= 16:
+            from scipy.spatial import cKDTree
+            b_idx = np.where(bright_shell)[0]
+            s_idx = np.where(dark_seam)[0]
+            k_nb = min(8, len(b_idx))
+            _, nn_b = cKDTree(p_new[b_idx]).query(p_new[s_idx], k=k_nb)
+            if k_nb == 1:
+                nn_b = nn_b[:, None]
+            nbr_rgb = np.median(rgb[ids][b_idx[nn_b]], axis=1)
+            blend = np.clip(stretch_amt[s_idx] / 0.55, 0.0, 0.82)[:, None]
+            rgb_recol = rgb[ids][s_idx] * (1.0 - blend) + nbr_rgb * blend
+            g_ids = ids[s_idx]
+            for i in range(3):
+                v[f"f_dc_{i}"][g_ids] = (np.clip(rgb_recol[:, i], 0.0, 1.0) - 0.5) / SH
+
     return dict(
         thickness_scale_min=round(float(s_smooth.min()), 3),
         thickness_scale_max=round(float(s_smooth.max()), 3),

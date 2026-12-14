@@ -17,7 +17,8 @@ def main():
     ap.add_argument("v3_dir", type=Path, help="gs-modeling-v3 output directory (contains final.ply, qa.json, front.*)")
     ap.add_argument("out", type=Path, help="new output directory (must not exist)")
     ap.add_argument("--plan", type=Path, required=True, help="rig_plan.json path")
-    ap.add_argument("--movie-frames", type=int, default=0, help="render animated 360-deg test movie MP4 (e.g. 72)")
+    ap.add_argument("--movie-frames", type=int, default=0, help="render animated 360-deg test movie MP4 (e.g. 96)")
+    ap.add_argument("--movie-fps", type=int, default=10, help="movie frames per second (default 10 for easy inspection)")
     ap.add_argument("--movie-size", type=int, default=384, help="movie square resolution (even, default 384)")
     ap.add_argument("--skip-qa", action="store_true", help="skip PNG QA sheets and only export v1/")
     ap.add_argument("--diagnose-only", action="store_true", help="run render-free geometric self-check and export v1/ only")
@@ -137,7 +138,7 @@ def main():
     if args.movie_frames > 0 and not args.diagnose_only:
         se.check(args.movie_frames >= 4 and args.movie_size % 2 == 0, "invalid movie frames or size")
         lr.render_test_movie(args.out / "rig_test.mp4", rig, frame, front_rgb,
-                             frames=args.movie_frames, size=args.movie_size)
+                             frames=args.movie_frames, size=args.movie_size, fps=args.movie_fps)
 
     print(f"Saved v1 package: {v1_dir} (bones={len(rig['bone_names'])}, cages={len(rig['cages'])})")
 
