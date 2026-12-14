@@ -194,4 +194,17 @@ with tempfile.TemporaryDirectory(dir=root) as folder:
     p_after, _, _, _ = unpack(v_syn, *frame_syn)
     assert np.isfinite(p_after).all()
 
-    print("PASS: stages, frozen vertex, external ID files, select_points --out, qa.stages, MP4, skip, overwrite guard, hashes, missing IDOL, side_face_profile")
+    # Unit test: _apply_head_neck_align shifts a forward-protruding head back over torso
+    from geometry import _apply_head_neck_align
+    v_nk = v_syn.copy()
+    # Add torso points centered at z=-8 in y=[62..84], while head is at z=+6 in y=[25..55]
+    v_nk["y"][:120] = rng.uniform(62.0, 84.0, 120)
+    v_nk["x"][:120] = rng.uniform(35.0, 45.0, 120)
+    v_nk["z"][:120] = rng.uniform(-12.0, -4.0, 120)
+    v_nk["y"][120:240] = rng.uniform(25.0, 55.0, 120)
+    v_nk["x"][120:240] = rng.uniform(35.0, 45.0, 120)
+    v_nk["z"][120:240] = rng.uniform(2.0, 10.0, 120)
+    nk_info = _apply_head_neck_align(v_nk, frame_syn, np.arange(n_syn), [25, 25, 55, 55])
+    assert nk_info.get("head_neck_align_applied") is True and nk_info["head_neck_align_dz"] < -2.0, nk_info
+
+    print("PASS: stages, frozen vertex, external ID files, select_points --out, qa.stages, MP4, skip, overwrite guard, hashes, missing IDOL, side_face_profile, head_neck_align")

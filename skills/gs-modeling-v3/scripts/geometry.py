@@ -251,6 +251,102 @@ def _apply_side_thickness(v, frame, ids, side_path, strength=0.75, max_z_scale=1
     return info, v_bridge
 
 
+def _apply_head_neck_align(v, frame, ids, face_box, side_image_path=None, strength=0.88):
+    """Correct IDOL's forward-shifted head/neck posture ("turtle neck") by aligning the
+    3D head-to-torso Z-center offset to the side_image (or 0.0 plumb alignment) using a
+    volume-preserving (det J == 1) smooth cubic Z-shear across the neck/collar band.
+    """
+    from PIL import Image as _PILImage
+
+    fx0, fy0, fx1, fy1 = [float(x) for x in face_box]
+    fcx = 0.5 * (fx0 + fx1)
+    p, cov, _, op = unpack(v, *frame)
+    vis = op[ids] > 0.15
+    if vis.sum() < 48:
+        return dict(head_neck_align_applied=False, head_neck_align_reason="too_few_pts")
+
+    pts_v = p[ids[vis]]
+    y3_0, y3_1 = float(np.percentile(pts_v[:, 1], 0.5)), float(np.percentile(pts_v[:, 1], 99.5))
+    h3 = max(y3_1 - y3_0, 1.0)
+    core = np.abs(p[ids, 0] - fcx) <= 0.10 * h3
+
+    m_head = vis & core & (p[ids, 1] >= fy0) & (p[ids, 1] <= fy1)
+    m_torso = vis & core & (p[ids, 1] >= fy1 + 0.06 * h3) & (p[ids, 1] <= fy1 + 0.36 * h3)
+    if m_head.sum() < 16 or m_torso.sum() < 16:
+        return dict(head_neck_align_applied=False, head_neck_align_reason="sparse_head_or_torso")
+
+    z_head = 0.5 * float(np.percentile(p[ids[m_head], 2], 10) + np.percentile(p[ids[m_head], 2], 90))
+    z_torso = 0.5 * float(np.percentile(p[ids[m_torso], 2], 10) + np.percentile(p[ids[m_torso], 2], 90))
+    cur_offset = z_head - z_torso
+
+    # Target head-to-torso forward offset from side_image (default 0.0 = plumb upright)
+    target_offset = 0.0
+    if side_image_path is not None:
+        with _PILImage.open(side_image_path) as im:
+            sa = np.asarray(im.convert("RGBA"))[:, :, 3] > 128
+        ys_s = np.where(sa.any(axis=1))[0]
+        if len(ys_s) >= 32:
+            ys0, ys1 = float(ys_s[0]), float(ys_s[-1])
+            hs = max(ys1 - ys0, 1.0)
+            scale_y = hs / h3
+
+            def _side_band_cx(y3_a, y3_b):
+                r0 = max(0, int(round(ys0 + (y3_a - y3_0) * scale_y)))
+                r1 = min(sa.shape[0] - 1, int(round(ys0 + (y3_b - y3_0) * scale_y)))
+                mids = []
+                for r in range(r0, r1 + 1):
+                    row = sa[r]
+                    if not row.any():
+                        continue
+                    padded = np.concatenate([[False], row, [False]])
+                    d = np.diff(padded.astype(int))
+                    starts = np.where(d == 1)[0]
+                    ends = np.where(d == -1)[0]
+                    k = int(np.argmax(ends - starts))
+                    mids.append(0.5 * (starts[k] + ends[k] - 1))
+                return float(np.median(mids)) if mids else None
+
+            cx_h = _side_band_cx(fy0, fy1)
+            cx_t = _side_band_cx(fy1 + 0.06 * h3, fy1 + 0.36 * h3)
+            if cx_h is not None and cx_t is not None:
+                # Determine facing sign from front-most side edge of head vs torso or assume left (-X) if head is left of mid
+                xs_s = np.where(sa.any(axis=0))[0]
+                # Use sign_s = -1 if side faces left (standard sheet), check chin/nose skew relative to longest run
+                # Even simpler: target_offset is usually small (< 0.04*h3); keep signed magnitude bounded
+                raw_off = abs(cx_h - cx_t) / scale_y
+                if raw_off <= 0.06 * h3:
+                    target_offset = 0.0 if raw_off < 0.015 * h3 else float(np.sign(cur_offset) * raw_off * 0.5)
+
+    dz_shift = float(np.clip(float(strength) * (target_offset - cur_offset), -0.14 * h3, 0.14 * h3))
+    if abs(dz_shift) < 0.012 * h3:
+        return dict(head_neck_align_applied=False, head_neck_align_offset=round(cur_offset, 2))
+
+    # Smooth C1 cubic S-curve transition across the neck/collar band [y_top, y_bot]
+    y_top = fy1 - 0.01 * h3
+    y_bot = fy1 + 0.10 * h3
+    band_h = max(y_bot - y_top, 1.0)
+    t = np.clip((p[ids, 1] - y_top) / band_h, 0.0, 1.0)
+    wy = 1.0 - (t * t * (3.0 - 2.0 * t))
+    dwy_dy = np.where((t > 0.0) & (t < 1.0), -6.0 * t * (1.0 - t) / band_h, 0.0)
+
+    active = wy > 0.0
+    idx_a = np.where(active)[0]
+    p_a = p[ids[idx_a]].copy()
+    p_a[:, 2] += dz_shift * wy[idx_a]
+
+    # Exact Jacobian J (pure Z-shear in Y -> det(J) == 1.0, 100% volume-preserving!)
+    J = np.broadcast_to(np.eye(3), (len(idx_a), 3, 3)).copy()
+    J[:, 2, 1] = dz_shift * dwy_dy[idx_a]
+    cov_a = J @ cov[ids[idx_a]] @ J.transpose(0, 2, 1)
+    pack(v, ids[idx_a], p_a, cov_a, *frame)
+    return dict(
+        head_neck_align_applied=True,
+        head_neck_align_offset_before=round(cur_offset, 2),
+        head_neck_align_dz=round(dz_shift, 2),
+        head_neck_align_points=int(len(idx_a)),
+    )
+
+
 def _apply_side_face_profile(v, frame, ids, face_box, side_image_path, strength=0.78):
     """Align the front-face vertical Z silhouette (forehead -> eye -> nose/cheek -> chin)
     to the approved side_image using normalized face-skin height matching and a round
@@ -579,6 +675,7 @@ def align(v, frame, cfg, frozen=(), base=None):
         bratio = float(fd.get("bulge_ratio", 0.30)) if isinstance(fd, dict) else 0.30
         use_side_prof = bool(fd.get("side_face_profile", True)) if isinstance(fd, dict) else True
         prof_str = float(fd.get("profile_strength", 0.78)) if isinstance(fd, dict) else 0.78
+        use_neck_align = bool(fd.get("head_neck_align", True)) if isinstance(fd, dict) else True
         all_ids = np.setdiff1d(np.arange(len(v_out)), frozen)
         out.update(_apply_face_dome(
             v_out, frame, all_ids, fbox,
@@ -587,6 +684,8 @@ def align(v, frame, cfg, frozen=(), base=None):
             side_face_profile=use_side_prof,
             profile_strength=prof_str,
         ))
+        if use_neck_align:
+            out.update(_apply_head_neck_align(v_out, frame, all_ids, fbox, side_image_path=side_p))
     return v_out, out
 
 
