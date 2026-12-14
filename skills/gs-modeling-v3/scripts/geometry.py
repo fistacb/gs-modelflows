@@ -251,9 +251,201 @@ def _apply_side_thickness(v, frame, ids, side_path, strength=0.75, max_z_scale=1
     return info, v_bridge
 
 
-def _apply_face_dome(v, frame, ids, face_box, bulge_ratio=0.30):
+def _apply_side_face_profile(v, frame, ids, face_box, side_image_path, strength=0.78):
+    """Align the front-face vertical Z silhouette (forehead -> eye -> nose/cheek -> chin)
+    to the approved side_image using normalized face-skin height matching and a round
+    cheek-to-ear horizontal arc, eliminating IDOL's backward-tilted flat-mask profile.
+    """
+    from PIL import Image as _PILImage
+    from scipy.ndimage import gaussian_filter1d, label
+
+    fx0, fy0, fx1, fy1 = [float(x) for x in face_box]
+    fcx = 0.5 * (fx0 + fx1)
+    fw = max(fx1 - fx0, 1.0)
+    fh = max(fy1 - fy0, 1.0)
+
+    p, cov, rgb, op = unpack(v, *frame)
+    vis = op[ids] > 0.15
+    in_h_raw = vis & (p[ids, 1] >= fy0 - 0.25 * fh) & (p[ids, 1] <= fy1 + 0.20 * fh) & (np.abs(p[ids, 0] - fcx) <= 0.70 * fw)
+    if in_h_raw.sum() < 32:
+        return dict(side_face_profile_applied=False, side_face_profile_reason="too_few_head_pts")
+    z_med_head = float(np.median(p[ids[in_h_raw], 2]))
+
+    # Auto-detect 3D face skin RGB from front-center of face_box (design-agnostic)
+    in_fc = vis & (np.abs(p[ids, 0] - fcx) <= 0.35 * fw) & (p[ids, 1] >= fy0 + 0.15 * fh) & (p[ids, 1] <= fy1) & (p[ids, 2] > z_med_head)
+    if in_fc.sum() < 24:
+        return dict(side_face_profile_applied=False, side_face_profile_reason="too_few_front_face_pts")
+    rgb_fc = rgb[ids[in_fc]]
+    luma_fc = 0.299 * rgb_fc[:, 0] + 0.587 * rgb_fc[:, 1] + 0.114 * rgb_fc[:, 2]
+    bright_fc = rgb_fc[luma_fc >= np.percentile(luma_fc, 55)]
+    if len(bright_fc) < 8:
+        return dict(side_face_profile_applied=False, side_face_profile_reason="no_bright_skin_pts")
+    skin_rgb = np.median(bright_fc, axis=0)
+
+    skin_3d = (
+        vis & (p[ids, 0] >= fx0) & (p[ids, 0] <= fx1) &
+        (p[ids, 1] >= fy0) & (p[ids, 1] <= fy1) &
+        (p[ids, 2] > z_med_head) &
+        (np.linalg.norm(rgb[ids] - skin_rgb[None, :], axis=1) < 0.20)
+    )
+    if skin_3d.sum() < 24:
+        return dict(side_face_profile_applied=False, side_face_profile_reason="too_few_3d_skin_pts")
+    y3_top = float(np.percentile(p[ids[skin_3d], 1], 3))
+    y3_bot = float(np.percentile(p[ids[skin_3d], 1], 98))
+    fh_s = y3_bot - y3_top
+    if fh_s < 0.25 * fh:
+        return dict(side_face_profile_applied=False, side_face_profile_reason="degenerate_3d_skin_span")
+
+    # Locate the silhouette-touching face skin connected component in side_image
+    with _PILImage.open(side_image_path) as im:
+        sim = np.asarray(im.convert("RGBA"))
+    sa = sim[:, :, 3] > 128
+    ys_s = np.where(sa.any(axis=1))[0]
+    xs_s = np.where(sa.any(axis=0))[0]
+    if len(ys_s) < 32 or len(xs_s) < 16:
+        return dict(side_face_profile_applied=False, side_face_profile_reason="empty_side_image")
+    srgb = sim[:, :, :3].astype(np.float64) / 255.0
+    y3_min_all, y3_max_all = float(np.percentile(p[ids[vis], 1], 0.5)), float(np.percentile(p[ids[vis], 1], 99.5))
+    ch_s = float(ys_s[-1] - ys_s[0])
+    scale_body = ch_s / max(y3_max_all - y3_min_all, 1.0)
+
+    sy_lo = max(0, int(ys_s[0] + (y3_top - y3_min_all) * scale_body - 0.03 * ch_s))
+    sy_hi = min(sim.shape[0] - 1, int(ys_s[0] + (y3_bot - y3_min_all) * scale_body + 0.06 * ch_s))
+    cy_exp_s = ys_s[0] + (0.5 * (y3_top + y3_bot) - y3_min_all) * scale_body
+
+    skin_mask_s = sa & (np.linalg.norm(srgb - skin_rgb[None, None, :], axis=2) < 0.22)
+    skin_band = np.zeros_like(skin_mask_s)
+    skin_band[sy_lo:sy_hi + 1, :] = skin_mask_s[sy_lo:sy_hi + 1, :]
+    lbl, n_cc = label(skin_band)
+    min_cc_area = max(32, int(0.0002 * ch_s * ch_s))
+    best_score, best_id = -1.0, 0
+    for cid in range(1, n_cc + 1):
+        cy_c, cx_c = np.where(lbl == cid)
+        area = len(cy_c)
+        if area < min_cc_area:
+            continue
+        ym = int(np.percentile(cy_c, 65))
+        row_any = np.where(sa[ym])[0]
+        row_cc = cx_c[cy_c == ym]
+        if len(row_any) < 8 or len(row_cc) < 2:
+            continue
+        edge_gap = min(abs(int(row_cc.min()) - int(row_any.min())), abs(int(row_any.max()) - int(row_cc.max())))
+        touch_w = float(np.exp(-edge_gap / max(0.02 * ch_s, 6.0)))
+        dist_y = (float(np.mean(cy_c)) - cy_exp_s) / max(0.08 * ch_s, 1.0)
+        score = area * touch_w * float(np.exp(-0.5 * dist_y * dist_y))
+        if score > best_score:
+            best_score, best_id = score, cid
+    if best_id == 0:
+        return dict(side_face_profile_applied=False, side_face_profile_reason="no_side_face_cc")
+
+    face_cc = (lbl == best_id)
+    ys_f, xs_f = np.where(face_cc)
+    sy_top, sy_bot = float(np.percentile(ys_f, 2)), float(np.percentile(ys_f, 99))
+    if sy_bot - sy_top < 8.0:
+        return dict(side_face_profile_applied=False, side_face_profile_reason="degenerate_side_face_cc")
+    x_mid_s = 0.5 * (float(xs_s[0]) + float(xs_s[-1]))
+    sign_s = -1.0 if float(np.median(xs_f)) < x_mid_s else 1.0
+    scale_face = (sy_bot - sy_top) / max(fh_s, 1.0)
+
+    # Sample both side_image front contour and current 3D center profile along normalized face height t in [0, 1]
+    t_grid = np.linspace(0.0, 1.0, 40)
+    y3_grid = y3_top + t_grid * fh_s
+    z_side_raw = np.full(len(t_grid), np.nan)
+    for i, t in enumerate(t_grid):
+        yi = int(round(sy_top + t * (sy_bot - sy_top)))
+        if 0 <= yi < sim.shape[0]:
+            cols = np.where(face_cc[yi])[0]
+            if len(cols) >= 3:
+                xf = float(cols.min() if sign_s < 0 else cols.max())
+                z_side_raw[i] = sign_s * (xf - x_mid_s) / scale_face
+    valid_s = np.isfinite(z_side_raw)
+    if valid_s.sum() < 8:
+        return dict(side_face_profile_applied=False, side_face_profile_reason="sparse_side_contour")
+    z_side = gaussian_filter1d(np.interp(t_grid, t_grid[valid_s], z_side_raw[valid_s]), sigma=1.2)
+
+    z_cur_raw = np.full(len(t_grid), np.nan)
+    y_tol = max(0.045 * fh_s, 2.5)
+    for i, y3 in enumerate(y3_grid):
+        m = vis & (np.abs(p[ids, 1] - y3) <= y_tol) & (np.abs(p[ids, 0] - fcx) <= 0.22 * fw) & (p[ids, 2] > z_med_head)
+        if m.sum() >= 6:
+            z_cur_raw[i] = float(np.percentile(p[ids[m], 2], 90))
+    valid_c = np.isfinite(z_cur_raw)
+    if valid_c.sum() < 8:
+        return dict(side_face_profile_applied=False, side_face_profile_reason="sparse_3d_contour")
+    z_cur = gaussian_filter1d(np.interp(t_grid, t_grid[valid_c], z_cur_raw[valid_c]), sigma=1.5)
+
+    # Anchor at forehead/upper-eye (t=0.15) so bangs & hat brim stay seamlessly seated
+    i_anc = int(round(0.15 * (len(t_grid) - 1)))
+    dz_raw = (z_side - z_side[i_anc]) - (z_cur - z_cur[i_anc])
+    dz_prof = np.clip(float(strength) * dz_raw, -0.12 * fw, 0.20 * fw)
+    if float(np.max(np.abs(dz_prof))) < 1.0:
+        return dict(side_face_profile_applied=False, side_face_profile_reason="already_aligned")
+
+    # Plump round circular-arc horizontal weight (1 - u^2)^0.75 across cheeks to ears
+    rx = 0.62 * fw
+    u = (p[ids, 0] - fcx) / rx
+    in_u = np.abs(u) < 0.999
+    u_c = np.clip(u, -0.999, 0.999)
+    wx = np.where(in_u, (1.0 - u_c * u_c) ** 0.75, 0.0)
+    dwx_dx = np.where(in_u, -1.5 * u_c * ((1.0 - u_c * u_c) ** (-0.25)) / rx, 0.0)
+    dwx_dx = np.clip(dwx_dx, -2.0 / rx, 2.0 / rx)
+
+    # Smooth cubic Y fade outside [y3_top, y3_bot] so forehead/bangs and neck transition smoothly
+    y_pad_t = 0.25 * fh_s
+    y_pad_b = 0.28 * fh_s
+    wy = np.ones(len(ids), dtype=np.float64)
+    dwy_dy = np.zeros(len(ids), dtype=np.float64)
+    ma = p[ids, 1] < y3_top
+    if ma.any():
+        ta = np.clip(1.0 - (y3_top - p[ids[ma], 1]) / y_pad_t, 0.0, 1.0)
+        wy[ma] = ta * ta * (3.0 - 2.0 * ta)
+        dwy_dy[ma] = np.where((ta > 0.0) & (ta < 1.0), 6.0 * ta * (1.0 - ta) / y_pad_t, 0.0)
+    mb = p[ids, 1] > y3_bot
+    if mb.any():
+        tb = np.clip(1.0 - (p[ids[mb], 1] - y3_bot) / y_pad_b, 0.0, 1.0)
+        wy[mb] = tb * tb * (3.0 - 2.0 * tb)
+        dwy_dy[mb] = np.where((tb > 0.0) & (tb < 1.0), -6.0 * tb * (1.0 - tb) / y_pad_b, 0.0)
+
+    # Smooth Z gate: 0 at z_mid_head, 1 on front face shell
+    in_h = vis & (np.abs(u) <= 1.1) & (p[ids, 1] >= y3_top - 0.2 * fh_s) & (p[ids, 1] <= y3_bot + 0.2 * fh_s)
+    z_front_p85 = float(np.percentile(p[ids[in_h], 2], 85)) if in_h.sum() >= 16 else z_med_head + 1.0
+    z_span = max(z_front_p85 - z_med_head, 1.0)
+    tz = np.clip((p[ids, 2] - z_med_head) / (0.55 * z_span), 0.0, 1.0)
+    gz = tz * tz * (3.0 - 2.0 * tz)
+    dgz_dz = np.where((tz > 0.0) & (tz < 1.0), 6.0 * tz * (1.0 - tz) / (0.55 * z_span), 0.0)
+
+    dz_y = np.interp(np.clip(p[ids, 1], y3_top, y3_bot), y3_grid, dz_prof)
+    ddz_dy_grid = np.gradient(dz_prof, y3_grid)
+    ddz_dy = np.where((p[ids, 1] >= y3_top) & (p[ids, 1] <= y3_bot), np.interp(p[ids, 1], y3_grid, ddz_dy_grid), 0.0)
+
+    mask_d = (wx > 0.0) & (wy > 0.0) & (gz > 0.0)
+    if not mask_d.any():
+        return dict(side_face_profile_applied=False, side_face_profile_reason="no_active_pts")
+    idx_d = np.where(mask_d)[0]
+
+    p_d = p[ids[idx_d]].copy()
+    p_d[:, 2] += dz_y[idx_d] * wx[idx_d] * wy[idx_d] * gz[idx_d]
+
+    J = np.broadcast_to(np.eye(3), (len(idx_d), 3, 3)).copy()
+    J[:, 2, 0] = dz_y[idx_d] * dwx_dx[idx_d] * wy[idx_d] * gz[idx_d]
+    J[:, 2, 1] = (ddz_dy[idx_d] * wy[idx_d] + dz_y[idx_d] * dwy_dy[idx_d]) * wx[idx_d] * gz[idx_d]
+    J[:, 2, 2] = np.maximum(0.25, 1.0 + dz_y[idx_d] * wx[idx_d] * wy[idx_d] * dgz_dz[idx_d])
+    cov_d = J @ cov[ids[idx_d]] @ J.transpose(0, 2, 1)
+    pack(v, ids[idx_d], p_d, cov_d, *frame)
+
+    return dict(
+        side_face_profile_applied=True,
+        side_face_profile_dz_min=round(float(dz_prof.min()), 2),
+        side_face_profile_dz_max=round(float(dz_prof.max()), 2),
+        side_face_profile_points=int(len(idx_d)),
+    )
+
+
+def _apply_face_dome(v, frame, ids, face_box, bulge_ratio=0.30, side_image_path=None, side_face_profile=True, profile_strength=0.78):
     """Gently round a flat IDOL front face into a natural C2 dome without altering front (x, y)
     or clipping bangs into skin (moves front-shell skin + bangs smoothly together).
+    When side_image_path is provided and side_face_profile is enabled, also aligns the vertical
+    front-face profile (forehead -> eye -> nose/cheek -> chin) to the approved side view.
     """
     fx0, fy0, fx1, fy1 = [float(x) for x in face_box]
     cx = 0.5 * (fx0 + fx1)
@@ -284,39 +476,40 @@ def _apply_face_dome(v, frame, ids, face_box, bulge_ratio=0.30):
         measured_bulge = 0.0
     target_bulge = float(bulge_ratio) * (0.5 * (fx1 - fx0))
     dz_amp = max(0.0, target_bulge - measured_bulge)
-    if dz_amp < 0.5:
-        return dict(face_dome_dz=0.0, face_dome_measured_bulge=round(measured_bulge, 2))
 
-    # Smooth C2 dome w(u, v) = (1 - r^2)^2 on front half (z > z_mid_head), smoothly faded in Z near z_mid_head
-    in_dome = (r2 < 1.0) & (p[ids, 2] > z_mid_head)
-    if not in_dome.any():
-        return dict(face_dome_dz=0.0, face_dome_measured_bulge=round(measured_bulge, 2))
-    idx_d = np.where(in_dome)[0]
-    ud, vd, r2d = u[idx_d], vn[idx_d], r2[idx_d]
-    # Smooth Z gate: 0 at z_mid_head, 1 on front face shell (z >= z_mid_head + 0.5 * z_front_span)
-    tz = np.clip((p[ids[idx_d], 2] - z_mid_head) / (0.5 * z_front_span), 0.0, 1.0)
-    gz = tz * tz * (3.0 - 2.0 * tz)
-    dgz_dz = np.where((tz > 0.0) & (tz < 1.0), 6.0 * tz * (1.0 - tz) / (0.5 * z_front_span), 0.0)
+    info = dict(face_dome_dz=0.0, face_dome_measured_bulge=round(float(measured_bulge), 2))
+    if dz_amp >= 0.5:
+        # Smooth C2 dome w(u, v) = (1 - r^2)^2 on front half (z > z_mid_head), smoothly faded in Z near z_mid_head
+        in_dome = (r2 < 1.0) & (p[ids, 2] > z_mid_head)
+        if in_dome.any():
+            idx_d = np.where(in_dome)[0]
+            ud, vd, r2d = u[idx_d], vn[idx_d], r2[idx_d]
+            tz = np.clip((p[ids[idx_d], 2] - z_mid_head) / (0.5 * z_front_span), 0.0, 1.0)
+            gz = tz * tz * (3.0 - 2.0 * tz)
+            dgz_dz = np.where((tz > 0.0) & (tz < 1.0), 6.0 * tz * (1.0 - tz) / (0.5 * z_front_span), 0.0)
 
-    w_rad = (1.0 - r2d) ** 2
-    dw_dx = -4.0 * (1.0 - r2d) * ud / rx
-    dw_dy = -4.0 * (1.0 - r2d) * vd / ry
+            w_rad = (1.0 - r2d) ** 2
+            dw_dx = -4.0 * (1.0 - r2d) * ud / rx
+            dw_dy = -4.0 * (1.0 - r2d) * vd / ry
 
-    p_d = p[ids[idx_d]].copy()
-    p_d[:, 2] += dz_amp * w_rad * gz
+            p_d = p[ids[idx_d]].copy()
+            p_d[:, 2] += dz_amp * w_rad * gz
 
-    # Exact Jacobian J (det = 1 + dz_amp * w_rad * dgz_dz >= 1 > 0 -> guaranteed fold-free!)
-    J = np.broadcast_to(np.eye(3), (len(idx_d), 3, 3)).copy()
-    J[:, 2, 0] = dz_amp * dw_dx * gz
-    J[:, 2, 1] = dz_amp * dw_dy * gz
-    J[:, 2, 2] = 1.0 + dz_amp * w_rad * dgz_dz
-    cov_d = J @ cov[ids[idx_d]] @ J.transpose(0, 2, 1)
-    pack(v, ids[idx_d], p_d, cov_d, *frame)
-    return dict(
-        face_dome_dz=round(float(dz_amp), 2),
-        face_dome_measured_bulge=round(float(measured_bulge), 2),
-        face_dome_points=int(len(idx_d)),
-    )
+            # Exact Jacobian J (det = 1 + dz_amp * w_rad * dgz_dz >= 1 > 0 -> guaranteed fold-free!)
+            J = np.broadcast_to(np.eye(3), (len(idx_d), 3, 3)).copy()
+            J[:, 2, 0] = dz_amp * dw_dx * gz
+            J[:, 2, 1] = dz_amp * dw_dy * gz
+            J[:, 2, 2] = 1.0 + dz_amp * w_rad * dgz_dz
+            cov_d = J @ cov[ids[idx_d]] @ J.transpose(0, 2, 1)
+            pack(v, ids[idx_d], p_d, cov_d, *frame)
+            info.update(
+                face_dome_dz=round(float(dz_amp), 2),
+                face_dome_points=int(len(idx_d)),
+            )
+
+    if side_face_profile and side_image_path is not None:
+        info.update(_apply_side_face_profile(v, frame, ids, face_box, side_image_path, strength=profile_strength))
+    return info
 
 
 def align(v, frame, cfg, frozen=(), base=None):
@@ -366,6 +559,7 @@ def align(v, frame, cfg, frozen=(), base=None):
     if measured_pitch is not None:
         out["measured_pitch_deg"] = round(measured_pitch, 3)
     v_out = v
+    side_p = None
     if prior.get("side_image"):
         side_p = Path(prior["side_image"])
         if not side_p.is_absolute() and base is not None:
@@ -383,8 +577,16 @@ def align(v, frame, cfg, frozen=(), base=None):
         fd = prior["face_dome"]
         fbox = fd["face_box"] if isinstance(fd, dict) else fd
         bratio = float(fd.get("bulge_ratio", 0.30)) if isinstance(fd, dict) else 0.30
+        use_side_prof = bool(fd.get("side_face_profile", True)) if isinstance(fd, dict) else True
+        prof_str = float(fd.get("profile_strength", 0.78)) if isinstance(fd, dict) else 0.78
         all_ids = np.setdiff1d(np.arange(len(v_out)), frozen)
-        out.update(_apply_face_dome(v_out, frame, all_ids, fbox, bulge_ratio=bratio))
+        out.update(_apply_face_dome(
+            v_out, frame, all_ids, fbox,
+            bulge_ratio=bratio,
+            side_image_path=side_p,
+            side_face_profile=use_side_prof,
+            profile_strength=prof_str,
+        ))
     return v_out, out
 
 

@@ -150,4 +150,48 @@ with tempfile.TemporaryDirectory(dir=root) as folder:
     bad=subprocess.run([sys.executable,"-B",str(here/"run.py"),str(run/"front.png"),
                         str(tmp/"no_engine"),"--idol-python",str(tmp/"absent")],capture_output=True)
     assert bad.returncode and not (tmp/"no_engine"/"final.ply").exists()
-    print("PASS: stages, frozen vertex, external ID files, select_points --out, qa.stages, MP4, skip, overwrite guard, hashes, missing IDOL")
+
+    # Unit test: _apply_face_dome + _apply_side_face_profile on synthetic slanted face + side_image
+    from geometry import _apply_face_dome, unpack
+    rng = np.random.default_rng(7)
+    n_syn = 600
+    v_syn = np.zeros(n_syn, dtype=v.dtype)
+    # Build a synthetic head shell: front half slanted backward from y=25..55, back half at z=-10
+    ys_f = rng.uniform(25.0, 55.0, n_syn // 2)
+    xs_f = rng.uniform(25.0, 55.0, n_syn // 2)
+    zs_f = 12.0 - 0.35 * (ys_f - 25.0)  # slanted backward mask
+    ys_b = rng.uniform(25.0, 55.0, n_syn // 2)
+    xs_b = rng.uniform(25.0, 55.0, n_syn // 2)
+    zs_b = np.full(n_syn // 2, -12.0)
+    # Also add body points so y_min..y_max spans [10, 90]
+    xs_b[:40] = 40.0
+    ys_b[:20] = 10.0
+    ys_b[20:40] = 90.0
+    pts_syn = np.column_stack([np.concatenate([xs_f, xs_b]), np.concatenate([ys_f, ys_b]), np.concatenate([zs_f, zs_b])])
+    # Pack directly in identity frame (basis=I, scale=1, origin=0)
+    frame_syn = (np.eye(3), 1.0, np.zeros(3))
+    for k, i in zip("xyz", range(3)):
+        v_syn[k] = pts_syn[:, i]
+    for i in range(3):
+        v_syn[f"scale_{i}"] = np.log(1.0)
+    v_syn["rot_0"] = 1.0
+    v_syn["opacity"] = 3.0
+    SH = 1.0 / np.sqrt(4.0 * np.pi)
+    skin = np.array([0.98, 0.86, 0.74])
+    for i in range(3):
+        v_syn[f"f_dc_{i}"] = (skin[i] - 0.5) / SH
+    # Create synthetic side_image (100x100 RGBA) with vertical front skin + nose bump at y=42
+    side_arr = np.zeros((100, 100, 4), dtype=np.uint8)
+    side_arr[10:91, 42:62, :] = [80, 90, 120, 255]  # body silhouette
+    for yi in range(25, 56):
+        bump = int(round(4.0 * np.exp(-((yi - 42.0) / 5.0) ** 2)))
+        side_arr[yi, 34 - bump:50, :] = [int(skin[0]*255), int(skin[1]*255), int(skin[2]*255), 255]
+    side_syn_p = tmp / "side_syn.png"
+    Image.fromarray(side_arr).save(side_syn_p)
+    fd_info = _apply_face_dome(v_syn, frame_syn, np.arange(n_syn), [25, 25, 55, 55], bulge_ratio=0.30, side_image_path=side_syn_p)
+    assert fd_info.get("side_face_profile_applied") is True, fd_info
+    assert fd_info["side_face_profile_dz_max"] > 1.0, fd_info
+    p_after, _, _, _ = unpack(v_syn, *frame_syn)
+    assert np.isfinite(p_after).all()
+
+    print("PASS: stages, frozen vertex, external ID files, select_points --out, qa.stages, MP4, skip, overwrite guard, hashes, missing IDOL, side_face_profile")
