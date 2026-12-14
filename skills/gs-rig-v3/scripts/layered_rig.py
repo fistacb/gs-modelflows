@@ -755,13 +755,87 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
 
     wsum = W.sum(axis=1)
     se.check(np.allclose(wsum, 1.0, atol=1e-5), f"unassigned vertices detected: {(np.abs(wsum-1)>1e-5).sum()}")
+
+    # 9. Auto-detect attachment sockets (hand_R, hand_L, etc.) + apply plan["sockets"] overrides
+    sockets = {}
+    for side, b_sh, b_el, m_arm in [
+        ("R", "shoulder_R", "elbow_R", m_arm_R),
+        ("L", "shoulder_L", "elbow_L", m_arm_L),
+    ]:
+        n_m = len(m_arm)
+        arm_vis = m_arm & (op[:n_m] > 0.1)
+        if arm_vis.sum() >= 6:
+            sh_p = np.array(bones[b_sh]["pos"], float)
+            el_p = np.array(bones[b_el]["pos"], float)
+            arm_pts = p[:n_m][arm_vis]
+            d_sh = np.linalg.norm(arm_pts - sh_p, axis=1)
+            # Distal 15% of arm points = glove / hand tip
+            tip_pts = arm_pts[d_sh >= np.percentile(d_sh, 85)]
+            palm_pos = tip_pts.mean(axis=0)
+            # Nudge slightly inward toward elbow so grip sits inside palm center rather than fingertip edge
+            palm_pos = palm_pos * 0.85 + el_p * 0.15
+            grip_rad = float(np.median(np.linalg.norm(tip_pts - palm_pos, axis=1)))
+        else:
+            sh_p = np.array(bones[b_sh]["pos"], float)
+            el_p = np.array(bones[b_el]["pos"], float)
+            palm_pos = el_p + (el_p - sh_p) * 0.85
+            grip_rad = 6.0
+        M_v1_tmp = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, -1.0, 0.0]], float)
+        fa_px = palm_pos - el_p
+        fa_v1 = M_v1_tmp @ fa_px
+        fa_norm = float(np.linalg.norm(fa_v1))
+        fa_v1 = (fa_v1 / fa_norm) if fa_norm > 1e-6 else np.array([0.0, 0.0, -1.0], float)
+        sockets[f"hand_{side}"] = {
+            "parent": b_el,
+            "pos": [round(float(v), 2) for v in palm_pos],
+            "grip_radius": round(grip_rad, 2),
+            "forearm_v1": [round(float(v), 4) for v in fa_v1],
+            "euler_v1": [0.0, 0.0, 0.0],
+        }
+    for sname, sspec in plan.get("sockets", {}).items():
+        par = sspec["parent"]
+        se.check(par in bones, f"unknown parent bone {par!r} for socket {sname}")
+        sockets[sname] = {
+            "parent": par,
+            "pos": resolve_joint(sspec["pos"]),
+            "grip_radius": float(sspec.get("grip_radius", 6.0)),
+            "euler_v1": [float(x) for x in sspec.get("euler_v1", [0.0, 0.0, 0.0])],
+        }
+
+    # Precompute v1 Z-up normalization parameters for consistent runtime socket evaluation
+    vis_all = op > 0.1
+    y_top = float(np.percentile(p[vis_all, 1], 0.2)) if vis_all.any() else float(p[:, 1].min())
+    y_bot = float(np.percentile(p[vis_all, 1], 99.8)) if vis_all.any() else float(p[:, 1].max())
+    s_v1 = 1.0 / max(y_bot - y_top, 1e-6)
+    cz_med = float(np.median(p[vis_all, 2])) if vis_all.any() else float(np.median(p[:, 2]))
+
+    # Auto-measure head+hat bounding envelope (for chibi-safe held-prop head clearance)
+    m_head_vis = vis_all & (p[:, 1] <= head_y) & (~slung_mask)
+    if m_head_vis.sum() >= 16:
+        hp = p[m_head_vis]
+        hc_px = np.array([cx, float(np.median(hp[:, 1])), float(np.median(hp[:, 2]))], float)
+        h_rad_v1 = float(np.percentile(np.abs(hp[:, 0] - cx), 96)) * s_v1
+        h_zmin_v1 = (y_bot - float(np.percentile(hp[:, 1], 98))) * s_v1
+        h_zmax_v1 = (y_bot - float(np.percentile(hp[:, 1], 2))) * s_v1
+    else:
+        hc_px = np.array(bones["head"]["pos"], float)
+        h_rad_v1, h_zmin_v1, h_zmax_v1 = 0.18, 0.55, 0.98
+    head_bounds = dict(
+        center_px=[round(float(v), 2) for v in hc_px],
+        radius_v1=round(h_rad_v1, 4),
+        z_min_v1=round(h_zmin_v1, 4),
+        z_max_v1=round(h_zmax_v1, 4),
+    )
+
     return dict(
         v_base=v_base, p=p, cov=cov, rgb=rgb, op=op,
         bones=bones, bone_names=bone_names, weights=W,
-        cages=cages, eye_bundle=eye_bundle, id_files=id_files,
+        cages=cages, sockets=sockets, head_bounds=head_bounds,
+        eye_bundle=eye_bundle, id_files=id_files,
         center_x=cx, leg_y=leg_y, slung_mask=slung_mask,
         leg_scale=leg_motion_scale(bones, p),
         strain_nbr=build_strain_neighbors(p, slung_mask),
+        v1_norm=dict(scale=s_v1, center_x=cx, center_z=cz_med, y_bottom=y_bot),
     )
 
 
@@ -794,7 +868,182 @@ def render_cloud(cloud, view, angle):
     return Image.fromarray(np.uint8(np.clip(pic, 0, 1) * 255))
 
 
-def compose_pose_cloud(rig: dict, frame, front_rgb, rots: dict, gaze=(0.0, 0.0), blink_R=0.0, blink_L=0.0):
+def _slerp_mat(R0: np.ndarray, R1: np.ndarray, t: float) -> np.ndarray:
+    """Spherical linear interpolation between two 3x3 rotation matrices."""
+    t = float(np.clip(t, 0.0, 1.0))
+    if t <= 1e-6:
+        return R0
+    if t >= 1.0 - 1e-6:
+        return R1
+    R_rel = R0.T @ R1
+    rv = Rotation.from_matrix(R_rel).as_rotvec()
+    return R0 @ Rotation.from_rotvec(rv * t).as_matrix()
+
+
+def evaluate_socket_v1(
+    rig: dict, rots: dict, socket_name: str,
+    char_pos=(0.0, 0.0, 0.0), char_yaw_deg: float = 0.0, wrist_euler=(0.0, 0.0, 0.0),
+    v1_norm: dict | None = None,
+    twist_free: bool = False,
+    upright_blend: float = 0.0,
+):
+    """Evaluate a named socket's world-space (pos_w, R_w) in Z-up, -Y-forward meters.
+
+    Hold orientation modes:
+      - default (twist_free=False, upright_blend=0.0): rigid attachment to parent bone frame.
+      - twist_free=True: strips forearm roll; builds an orthonormal palm frame in the character's
+        vertical swing plane from the posed forearm vector (+Z = thumb/handle, -Y = strike forward).
+      - upright_blend in (0, 1]: blends toward an upright world frame (+Z up) so swords/torches/mugs
+        stay naturally upright even when mocap/Kimodo forearms roll.
+    """
+    se.check(socket_name in rig.get("sockets", {}), f"unknown socket: {socket_name!r}")
+    sock = rig["sockets"][socket_name]
+    bmaps = fk_transforms(rig["bones"], rots)
+    R_b, t_b, _ = bmaps[sock["parent"]]
+    p_px = np.asarray(sock["pos"], float) @ R_b.T + t_b
+
+    norm = v1_norm if v1_norm is not None else rig["v1_norm"]
+    s_v1 = float(norm["scale"])
+    cx = float(norm["center_x"])
+    cz = float(norm["center_z"])
+    y_bot = float(norm["y_bottom"])
+    M_v1 = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, -1.0, 0.0]], float)
+
+    pos_v1 = np.array([(p_px[0] - cx) * s_v1, -(p_px[2] - cz) * s_v1, (y_bot - p_px[1]) * s_v1], float)
+    R_b_v1 = M_v1 @ R_b @ M_v1.T
+    R_rest = Rotation.from_euler("xyz", sock.get("euler_v1", [0.0, 0.0, 0.0]), degrees=True).as_matrix()
+    R_wrist = Rotation.from_euler("xyz", wrist_euler, degrees=True).as_matrix()
+    R_cw = Rotation.from_euler("z", char_yaw_deg, degrees=True).as_matrix()
+
+    pos_w = pos_v1 @ R_cw.T + np.asarray(char_pos, float)
+
+    if twist_free:
+        fa_rest = np.asarray(sock.get("forearm_v1", [0.0, 0.0, -1.0]), float)
+        fa_w = R_cw @ R_b_v1 @ fa_rest
+        x_axis = R_cw @ np.array([1.0, 0.0, 0.0])
+        z_axis = np.cross(fa_w, x_axis)
+        zn = float(np.linalg.norm(z_axis))
+        if zn < 1e-5:
+            z_axis = np.array([0.0, 0.0, 1.0])
+        else:
+            z_axis /= zn
+        y_axis = np.cross(z_axis, x_axis)
+        y_axis /= max(float(np.linalg.norm(y_axis)), 1e-8)
+        R_palm = np.column_stack([x_axis, y_axis, z_axis])
+        R_hand = R_palm @ R_rest @ R_wrist
+    else:
+        R_hand = R_cw @ R_b_v1 @ R_rest @ R_wrist
+
+    if upright_blend > 0.0:
+        R_up = R_cw @ R_rest @ R_wrist
+        R_w = _slerp_mat(R_hand, R_up, upright_blend)
+    else:
+        R_w = R_hand
+    return pos_w, R_w
+
+
+def attach_prop_to_socket(
+    prop_tuple, rig: dict, rots: dict, socket_name: str,
+    char_pos=(0.0, 0.0, 0.0), char_yaw_deg: float = 0.0,
+    grip_origin=(0.0, 0.0, 0.0), grip_euler=(0.0, 0.0, 0.0),
+    wrist_euler=(0.0, 0.0, 0.0), scale_mul: float = 1.0, v1_norm: dict | None = None,
+    twist_free: bool = False, upright_blend: float = 0.0,
+):
+    """Rigidly attach a Z-up prop tuple (xyz, rgb, op, sc, R) to a character socket."""
+    pos_w, R_w = evaluate_socket_v1(
+        rig, rots, socket_name, char_pos=char_pos, char_yaw_deg=char_yaw_deg,
+        wrist_euler=wrist_euler, v1_norm=v1_norm,
+        twist_free=twist_free, upright_blend=upright_blend,
+    )
+    xyz, rgb, op, sc, R_p = prop_tuple
+    R_grip = Rotation.from_euler("xyz", grip_euler, degrees=True).as_matrix()
+    R_tot = R_w @ R_grip.T
+    xyz_local = (xyz - np.asarray(grip_origin, float)) * scale_mul
+    xyz_w = xyz_local @ R_tot.T + pos_w
+    R_out = R_tot[None, :, :] @ R_p
+    return xyz_w, rgb.copy(), op.copy(), sc * scale_mul, R_out
+
+
+def apply_head_clearance(
+    rig: dict, rots: dict, socket_name: str,
+    prop_length_m: float = 0.45,
+    margin_m: float = 0.06,
+    wrist_euler=(0.0, 0.0, 0.0),
+    twist_free: bool = False,
+    upright_blend: float = 0.0,
+    v1_norm: dict | None = None,
+):
+    """Keep a held prop segment (socket -> tip) clear of the character's head+hat envelope.
+
+    Smoothly adjusts the arm's shoulder abduction toward maximum lateral reach, dampens inward
+    elbow fold / head roll into the prop side, and adds subtle outward wrist tilt so big-headed
+    chibi characters never clip held swords/tools into their hat brim or face.
+    """
+    adj = {k: list(v) for k, v in rots.items()}
+    w_eul = [float(x) for x in wrist_euler]
+    is_L = socket_name.endswith("_L")
+    sign = 1.0 if is_L else -1.0
+    sh_bone = "shoulder_L" if is_L else "shoulder_R"
+    el_bone = "elbow_L" if is_L else "elbow_R"
+
+    hb = rig.get("head_bounds", {"center_px": rig["bones"]["head"]["pos"], "radius_v1": 0.22, "z_min_v1": 0.55, "z_max_v1": 0.98})
+    norm = v1_norm if v1_norm is not None else rig["v1_norm"]
+    s_v1, cx, cz, y_bot = float(norm["scale"]), float(norm["center_x"]), float(norm["center_z"]), float(norm["y_bottom"])
+    req_r = float(hb["radius_v1"]) + float(margin_m)
+
+    # Iteratively nudge shoulder outward toward max lateral reach (~±82 deg) & tilt blade outward if intruding
+    for _ in range(5):
+        bmaps = fk_transforms(rig["bones"], adj)
+        R_h, t_h, _ = bmaps["head"]
+        hc_px = np.asarray(hb["center_px"], float) @ R_h.T + t_h
+        hc_v1 = np.array([(hc_px[0] - cx) * s_v1, -(hc_px[2] - cz) * s_v1, (y_bot - hc_px[1]) * s_v1], float)
+
+        p_hand, R_hand = evaluate_socket_v1(
+            rig, adj, socket_name, wrist_euler=w_eul, v1_norm=norm,
+            twist_free=twist_free, upright_blend=upright_blend,
+        )
+        # Sample 7 points along the held prop segment (grip -> tip)
+        ts = np.linspace(0.0, 1.0, 7)[:, None]
+        seg = p_hand[None, :] + ts * (R_hand @ np.array([0.0, 0.0, prop_length_m]))[None, :]
+        # Check points whose vertical Z overlaps the head+hat band
+        in_z = (seg[:, 2] >= float(hb["z_min_v1"]) - 0.05) & (seg[:, 2] <= float(hb["z_max_v1"]) + 0.12)
+        if not in_z.any():
+            break
+        lat_clear = sign * (seg[in_z, 0] - hc_v1[0])
+        min_clear = float(lat_clear.min())
+        pen = req_r - min_clear
+        if pen <= 0.002:
+            break
+
+        # 1. Move shoulder Z toward max outward horizontal reach (-82 for L, +82 for R) and straighten inward elbow fold
+        sh_r = adj.get(sh_bone, [0.0, 0.0, 0.0])
+        target_z = -82.0 if is_L else 82.0
+        sh_r[2] = float(sh_r[2] + np.clip(target_z - sh_r[2], -18.0, 18.0) * min(1.0, pen / 0.08))
+        # Dampen inward shoulder Y yaw (which brings hand across chest toward head)
+        sh_r[1] = float(sh_r[1] * 0.65)
+        adj[sh_bone] = sh_r
+
+        el_r = adj.get(el_bone, [0.0, 0.0, 0.0])
+        el_r[1] = float(el_r[1] * 0.6)
+        el_r[2] = float(el_r[2] * 0.7)
+        adj[el_bone] = el_r
+
+        # 2. Gently dampen chest/head lateral roll toward the held-prop side if leaning into the blade
+        for tb in ("chest", "head"):
+            if tb in adj and sign * adj[tb][2] < 0.0:
+                adj[tb][2] = float(adj[tb][2] * 0.72)
+
+        # 3. Add outward wrist Y-tilt (positive tilts +Z blade toward +X for L; negative toward -X for R)
+        w_eul[1] = float(np.clip(w_eul[1] + sign * min(10.0, pen * 85.0), -38.0, 38.0))
+
+    return adj, tuple(w_eul)
+
+
+def compose_pose_cloud(
+    rig: dict, frame, front_rgb, rots: dict,
+    gaze=(0.0, 0.0), blink_R=0.0, blink_L=0.0,
+    blink_style_R="neutral", blink_style_L="neutral",
+):
     bmaps = fk_transforms(rig["bones"], rots)
     p_def, cov_def = apply_dqs(
         rig["p"], rig["cov"], rig["bone_names"], rig["weights"], bmaps,
@@ -805,8 +1054,12 @@ def compose_pose_cloud(rig: dict, frame, front_rgb, rots: dict, gaze=(0.0, 0.0),
     eb = rig["eye_bundle"]
     eye_parts = []
     for sp in eb["specs"]:
-        bl = blink_R if "R" in sp["name"] else blink_L
-        s_bg, s_iris, s_lid = se.build_eye_layers(rig["v_base"].dtype, frame, front_rgb, eb["surf_fn"], sp, gaze=gaze, blink=bl)
+        is_r = "R" in sp["name"]
+        bl = blink_R if is_r else blink_L
+        st = blink_style_R if is_r else blink_style_L
+        s_bg, s_iris, s_lid = se.build_eye_layers(
+            rig["v_base"].dtype, frame, front_rgb, eb["surf_fn"], sp, gaze=gaze, blink=bl, blink_style=st,
+        )
         eye_parts.extend([s_bg, s_iris, s_lid])
     v_eyes = np.concatenate(eye_parts)
     pe, cove, rgbe, ope = se.unpack(v_eyes, *frame)
@@ -1209,13 +1462,24 @@ def export_v1_package(out_dir: Path, rig: dict, frame, front_rgb, meta_extra: di
     se.pack(v_v1, slice(None), p_v1, cov_v1, np.eye(3), 1.0, np.zeros(3))
     PlyData([PlyElement.describe(v_v1, "vertex")], text=False).write(str(v1_dir / "master.ply"))
 
-    # Export rig_skeleton.json in v1 Z-up coordinates
+    # Export rig_skeleton.json in v1 Z-up coordinates (including attachment sockets)
     skel_bones = {}
     for name, b in rig["bones"].items():
         pos_v1 = to_v1_pos(np.array([b["pos"]], float))[0].tolist()
         skel_bones[name] = {"parent": b["parent"], "head": [round(x, 5) for x in pos_v1]}
+    skel_sockets = {}
+    for sname, s in rig.get("sockets", {}).items():
+        spos_v1 = to_v1_pos(np.array([s["pos"]], float))[0].tolist()
+        skel_sockets[sname] = {
+            "parent": s["parent"],
+            "pos": [round(x, 5) for x in spos_v1],
+            "grip_radius": round(float(s.get("grip_radius", 6.0)) * s_v1, 5),
+            "forearm_v1": [round(float(x), 4) for x in s.get("forearm_v1", [0.0, 0.0, -1.0])],
+            "euler_v1": [round(float(x), 3) for x in s.get("euler_v1", [0.0, 0.0, 0.0])],
+        }
     (v1_dir / "rig_skeleton.json").write_text(
-        json.dumps({"coordinate_system": "Z-up, -Y-forward", "bones": skel_bones}, indent=2), encoding="utf-8"
+        json.dumps({"coordinate_system": "Z-up, -Y-forward", "bones": skel_bones, "sockets": skel_sockets}, indent=2),
+        encoding="utf-8",
     )
 
     # Export compact skin_weights.npz

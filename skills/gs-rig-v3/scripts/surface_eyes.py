@@ -146,8 +146,8 @@ def prepare_eye_rig(v_all, frame, front_rgb, eye_cfg, exclude_mask=None):
         )
         cx, cy = sp["open_center"]
         rx, ry = sp["open_radii"]
-        u = (p_all[:, 0] - cx) / (rx * 1.02)
-        v = (p_all[:, 1] - cy) / (ry * 1.02)
+        u = (p_all[:, 0] - cx) / (rx * 1.12)
+        v = (p_all[:, 1] - cy) / (ry * 1.12)
         m_drop = ((u * u + v * v) <= 1.0) & (dz_surf < shallow_band)
         if exclude_mask is not None:
             m_drop &= ~exclude_mask
@@ -157,8 +157,13 @@ def prepare_eye_rig(v_all, frame, front_rgb, eye_cfg, exclude_mask=None):
     return surf_fn, resolved, drop_mask
 
 
-def build_eye_layers(v_dtype, frame, front_rgb, surf_fn, eye_spec, gaze=(0.0, 0.0), blink=0.0):
-    """Build Layer 0 (sclera bg), Layer 1 (sliding iris), Layer 2 (skin-matched thin eyelid)."""
+def build_eye_layers(v_dtype, frame, front_rgb, surf_fn, eye_spec, gaze=(0.0, 0.0), blink=0.0, blink_style="neutral"):
+    """Build Layer 0 (sclera bg), Layer 1 (sliding iris), Layer 2 (skin-matched thin eyelid).
+
+    blink_style:
+      - "neutral": upper lid lowers to eye bottom with downward relaxed curve (normal blink / sleep).
+      - "smile" / "wink": upper lid and lower cheek meet at mid-eye with an upward-convex happy arch (^).
+    """
     cx, cy = eye_spec["open_center"]
     rx, ry = eye_spec["open_radii"]
     icx, icy = eye_spec["iris_center"]
@@ -205,29 +210,52 @@ def build_eye_layers(v_dtype, frame, front_rgb, surf_fn, eye_spec, gaze=(0.0, 0.
     tx, ty, irgb, tr = tx[inside], ty[inside], irgb[inside], tr[inside]
     p1, n1 = surf_fn(tx, ty)
     p1 = p1 + iris_offset * n1
-    op1 = np.clip((1.02 - tr) / 0.12, 0.0, 1.0) * 0.97
+    # Fade out Layer 1 (iris) cleanly when eyelid is nearly/fully closed so no dark iris leaks through rim
+    iris_vis = float(np.clip((0.96 - blink) / 0.14, 0.0, 1.0))
+    op1 = np.clip((1.02 - tr) / 0.12, 0.0, 1.0) * 0.97 * iris_vis
     s_iris = make_patch_splats(v_dtype, frame, p1, n1, step_i, step_i, irgb, op1)
 
     # Layer 2: thin skin-matched eyelid shell + curved lash line
-    lid_bottom_v = -0.82 + blink * 1.70
-    exs = np.arange(cx - rx * 1.22, cx + rx * 1.22 + 1e-6, pitch)
-    eys = np.arange(cy - ry * 1.22, cy + ry * 1.22 + 1e-6, pitch)
+    exs = np.arange(cx - rx * 1.24, cx + rx * 1.24 + 1e-6, pitch)
+    eys = np.arange(cy - ry * 1.24, cy + ry * 1.24 + 1e-6, pitch)
     egx, egy = np.meshgrid(exs, eys)
     eu = (egx - cx) / rx
     ev = (egy - cy) / ry
-    arch_amp = 0.24 * (1.0 - blink) - 0.16 * blink
-    curve_v = lid_bottom_v - arch_amp * (1.0 - np.clip(eu * eu, 0.0, 1.2))
     er2 = eu * eu + ev * ev
-    dist_to_lash = ev - curve_v
-    is_lash = np.abs(dist_to_lash) <= 0.14
-    ml = ((er2 <= 1.20) & is_lash) if blink <= 0.02 else ((er2 <= 1.25) & (ev <= curve_v + 0.16) & (ev >= -1.20))
+    arch_shape = 1.0 - np.clip(eu * eu, 0.0, 1.2)
+
+    if blink_style in ("smile", "wink"):
+        # Upper lid and lower cheek meet near mid-eye (v_meet) with an upward-convex happy arch (^)
+        v_meet = 0.14
+        upper_v = -0.82 + blink * (v_meet - (-0.82))
+        lower_v = 1.08 - blink * (1.08 - v_meet)
+        upper_arch = 0.24 + 0.18 * blink
+        lower_arch = 0.08 + 0.34 * blink
+        upper_curve = upper_v - upper_arch * arch_shape
+        lower_curve = lower_v - lower_arch * arch_shape
+        dist_to_lash = ev - upper_curve
+        lash_half_w = 0.16 + 0.08 * blink
+        is_lash = np.abs(dist_to_lash) <= lash_half_w
+        if blink <= 0.02:
+            ml = (er2 <= 1.20) & is_lash
+        else:
+            ml = (er2 <= 1.28) & ((ev <= upper_curve + lash_half_w) | (ev >= lower_curve - 0.08))
+    else:
+        lid_bottom_v = -0.82 + blink * 1.70
+        arch_amp = 0.24 * (1.0 - blink) - 0.16 * blink
+        curve_v = lid_bottom_v - arch_amp * arch_shape
+        dist_to_lash = ev - curve_v
+        lash_half_w = 0.15
+        is_lash = np.abs(dist_to_lash) <= 0.14
+        ml = ((er2 <= 1.20) & is_lash) if blink <= 0.02 else ((er2 <= 1.25) & (ev <= curve_v + 0.16) & (ev >= -1.20))
+
     lx, ly = egx[ml], egy[ml]
     ldist = dist_to_lash[ml]
     ler = np.sqrt(er2[ml])
     p2, n2 = surf_fn(lx, ly)
     p2 = p2 + lid_offset * n2
-    lash_w = np.clip(1.0 - np.abs(ldist) / 0.15, 0.0, 1.0)[:, None]
+    lash_w = np.clip(1.0 - np.abs(ldist) / lash_half_w, 0.0, 1.0)[:, None]
     rgb2 = skin_rgb * (1.0 - lash_w) + lash_rgb * lash_w
-    op2 = np.clip((1.12 - ler) / 0.22, 0.0, 1.0) * 0.96
+    op2 = np.clip((1.28 - ler) / 0.20, 0.0, 1.0) * 0.98
     s_lid = make_patch_splats(v_dtype, frame, p2, n2, pitch, pitch, rgb2, op2)
     return s_bg, s_iris, s_lid
