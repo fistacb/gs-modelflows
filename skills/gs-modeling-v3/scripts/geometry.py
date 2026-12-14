@@ -85,7 +85,91 @@ def rigid_transform(v, frame, ids, pivot, rot_mat, delta):
     return int(len(ids))
 
 
-def align(v, frame, cfg, frozen=()):
+def _apply_side_thickness(v, frame, ids, side_path, strength=0.75, max_z_scale=1.65):
+    """Restore Z-depth thickness from an approved side-view RGBA silhouette without altering front (x, y)
+    or widening the dark 2D ink-outline seam along z_mid.
+    """
+    from PIL import Image
+    from scipy.ndimage import gaussian_filter1d
+
+    with Image.open(side_path) as im:
+        side = np.asarray(im.convert("RGBA"))
+    alpha = side[:, :, 3] > 128
+    ys, xs = np.where(alpha)
+    check(len(ys) >= 64, "side_image has too few opaque pixels")
+    ys0, ys1 = float(ys.min()), float(ys.max())
+    h_side = max(ys1 - ys0, 1.0)
+
+    p, cov, rgb, op = unpack(v, *frame)
+    vis = op[ids] > 0.15
+    pts = p[ids][vis] if vis.sum() >= 64 else p[ids]
+    ym0, ym1 = [float(x) for x in np.percentile(pts[:, 1], [0.5, 99.5])]
+    h_3d = max(ym1 - ym0, 1.0)
+
+    n_bins = 16
+    edges = np.linspace(0.05, 0.97, n_bins + 1)
+    u_centers = 0.5 * (edges[:-1] + edges[1:])
+    raw_scales = np.ones(n_bins, float)
+    z_mids = np.full(n_bins, float(np.median(pts[:, 2])), float)
+    z_spans = np.full(n_bins, max(float(np.percentile(pts[:, 2], 90) - np.percentile(pts[:, 2], 10)), 1.0), float)
+
+    for k in range(n_bins):
+        u0, u1 = edges[k], edges[k + 1]
+        ms = (ys >= ys0 + u0 * h_side) & (ys < ys0 + u1 * h_side)
+        mm = (pts[:, 1] >= ym0 + u0 * h_3d) & (pts[:, 1] < ym0 + u1 * h_3d)
+        if ms.sum() >= 16 and mm.sum() >= 16:
+            d_side = float(np.percentile(xs[ms], 96) - np.percentile(xs[ms], 4)) / h_side
+            d_3d = float(np.percentile(pts[mm, 2], 96) - np.percentile(pts[mm, 2], 4)) / h_3d
+            if d_3d > 0.03:
+                ratio = d_side / d_3d
+                # Blend toward 1.0 by strength and clamp to [1.0, max_z_scale] (only inflates flat regions)
+                s_k = 1.0 + float(strength) * (ratio - 1.0)
+                raw_scales[k] = float(np.clip(s_k, 1.0, float(max_z_scale)))
+            z_mids[k] = float(np.median(pts[mm, 2]))
+            z_spans[k] = max(float(np.percentile(pts[mm, 2], 92) - np.percentile(pts[mm, 2], 8)), 1.0)
+
+    # Smooth profile along height so head -> torso -> boots transitions are C-infinity smooth
+    s_smooth = gaussian_filter1d(raw_scales, sigma=1.8, mode="nearest")
+    z_smooth = gaussian_filter1d(z_mids, sigma=2.0, mode="nearest")
+    span_smooth = gaussian_filter1d(z_spans, sigma=1.8, mode="nearest")
+    y_knots = ym0 + u_centers * h_3d
+
+    # Evaluate s_z(y), z_mid(y), and analytic d(z_new)/dy for exact covariance Jacobian
+    y_all = p[ids, 1]
+    s_y = np.interp(y_all, y_knots, s_smooth)
+    zm_y = np.interp(y_all, y_knots, z_smooth)
+    sp_y = np.maximum(np.interp(y_all, y_knots, span_smooth), 1.0)
+    dy_eps = max(0.005 * h_3d, 1e-3)
+    ds_dy = (np.interp(y_all + dy_eps, y_knots, s_smooth) - np.interp(y_all - dy_eps, y_knots, s_smooth)) / (2.0 * dy_eps)
+    dzm_dy = (np.interp(y_all + dy_eps, y_knots, z_smooth) - np.interp(y_all - dy_eps, y_knots, z_smooth)) / (2.0 * dy_eps)
+
+    z_rel = p[ids, 2] - zm_y
+    p_new = p[ids].copy()
+    p_new[:, 2] = zm_y + s_y * z_rel
+
+    # Seam-aware covariance Z scaling:
+    # Dark 2D front-outline splats sitting right at z_mid stay thin in Z (0.7x) so they never widen into a side crack,
+    # while bright front/back shell splats expand slightly extra (1.18 * s_y) to seamlessly bridge across z_mid.
+    luma = 0.299 * rgb[ids, 0] + 0.587 * rgb[ids, 1] + 0.114 * rgb[ids, 2]
+    luma_med = float(np.median(luma[vis])) if vis.any() else float(np.median(luma))
+    near_mid = np.abs(z_rel) < (0.16 * sp_y)
+    dark_seam = near_mid & (luma < luma_med * 0.88) & (s_y > 1.08)
+    cov_z_scale = np.where(dark_seam, 0.70, s_y * np.where(s_y > 1.08, 1.18, 1.0))
+
+    J = np.broadcast_to(np.eye(3), (len(ids), 3, 3)).copy()
+    J[:, 2, 1] = dzm_dy * (1.0 - s_y) + ds_dy * z_rel
+    J[:, 2, 2] = cov_z_scale
+    cov_new = J @ cov[ids] @ J.transpose(0, 2, 1)
+    pack(v, ids, p_new, cov_new, *frame)
+    return dict(
+        thickness_scale_min=round(float(s_smooth.min()), 3),
+        thickness_scale_max=round(float(s_smooth.max()), 3),
+        thickness_profile=[round(float(x), 3) for x in s_smooth[::3]],
+        seam_splats_suppressed=int(dark_seam.sum()),
+    )
+
+
+def align(v, frame, cfg, frozen=(), base=None):
     prior = cfg["assumed"]
     ids = np.setdiff1d(np.arange(len(v)), frozen)
     check(len(ids) > 0, "no unlocked points")
@@ -131,6 +215,16 @@ def align(v, frame, cfg, frozen=()):
     out = dict(count=count, rotate_deg=angles.tolist(), translate=delta.tolist(), pivot=pivot.tolist())
     if measured_pitch is not None:
         out["measured_pitch_deg"] = round(measured_pitch, 3)
+    if prior.get("side_image"):
+        side_p = Path(prior["side_image"])
+        if not side_p.is_absolute() and base is not None:
+            side_p = (Path(base) / side_p).resolve()
+        check(side_p.is_file(), f"side_image not found: {prior['side_image']}")
+        out.update(_apply_side_thickness(
+            v, frame, ids, side_p,
+            strength=float(prior.get("thickness_strength", 0.75)),
+            max_z_scale=float(prior.get("max_z_scale", 1.65)),
+        ))
     return out
 
 

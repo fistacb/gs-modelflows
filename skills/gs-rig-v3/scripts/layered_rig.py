@@ -279,23 +279,29 @@ def solve_harmonic_weights(
     deg = np.asarray(A.sum(axis=1)).ravel()
     L = diags(deg) - A
 
-    # Dirichlet pin weights: strong in stable cores (head, upper chest, hands, lower boots),
-    # weak/free in transition zones (waist <-> skirt <-> upper thighs, shoulders) so Harmonic diffusion smooths seams!
+    # Dirichlet pin weights: strong in rigid body/limb cores (head, chest, pelvis, upper/lower arms, thighs, boots),
+    # softer only in narrow joint transition bands so seams stay smooth without rubbery jelly wobble!
     pel_y = bones["pelvis"]["pos"][1]
+    hip_y = 0.5 * (bones["hip_R"]["pos"][1] + bones["hip_L"]["pos"][1])
     knee_y = 0.5 * (bones["knee_R"]["pos"][1] + bones["knee_L"]["pos"][1])
     head_y = bones["neck"]["pos"][1]
-    pin = np.full(n, 0.02, dtype=float)  # light regularization keeps disconnected specks well-posed
-    # Pin head & upper torso
-    pin[ps[:, 1] < head_y - 4.0 * u] = 8.0
-    # Pin lower boots / shins (below knee)
-    pin[ps[:, 1] > knee_y + 6.0 * u] = 8.0
-    # Pin outer arms (elbows/gloves)
+    sh_R_x, sh_L_x = bones["shoulder_R"]["pos"][0], bones["shoulder_L"]["pos"][0]
     el_R_x, el_L_x = bones["elbow_R"]["pos"][0], bones["elbow_L"]["pos"][0]
-    pin[is_aR & (ps[:, 0] < el_R_x + 4.0 * u)] = 8.0
-    pin[is_aL & (ps[:, 0] > el_L_x - 4.0 * u)] = 8.0
-    # Pin center chest above belt
-    pin[(~is_aR) & (~is_aL) & (ps[:, 1] >= head_y + 8.0 * u) & (ps[:, 1] <= pel_y - 4.0 * u)] = 4.0
-    # Transition band (pel_y - 4u .. knee_y + 6u) stays nearly free (pin=0.02) -> pure smooth Harmonic diffusion!
+
+    pin = np.full(n, 0.35, dtype=float)
+    # Pin head & lower boots/shins solidly
+    pin[ps[:, 1] < head_y - 3.0 * u] = 12.0
+    pin[ps[:, 1] > knee_y + 3.0 * u] = 12.0
+    # Pin upper arms & forearms solidly so arms don't bend like rubber hoses
+    pin[is_aR & (ps[:, 0] < sh_R_x - 3.0 * u)] = 4.0
+    pin[is_aL & (ps[:, 0] > sh_L_x + 3.0 * u)] = 4.0
+    pin[is_aR & (ps[:, 0] < el_R_x + 3.0 * u)] = 12.0
+    pin[is_aL & (ps[:, 0] > el_L_x - 3.0 * u)] = 12.0
+    # Pin chest & pelvis cores
+    pin[(~is_aR) & (~is_aL) & (ps[:, 1] >= head_y + 5.0 * u) & (ps[:, 1] <= pel_y - 4.0 * u)] = 8.0
+    pin[(~is_aR) & (~is_aL) & (ps[:, 1] > pel_y - 4.0 * u) & (ps[:, 1] <= leg_y - 3.0 * u)] = 4.0
+    # Pin thigh cores between hip and knee
+    pin[(~is_aR) & (~is_aL) & (ps[:, 1] >= hip_y + 4.0 * u) & (ps[:, 1] <= knee_y - 4.0 * u)] = 3.0
 
     M = (L + diags(pin)).tocsc()
     rhs = (pin[:, None]) * W_init[idx]
@@ -331,7 +337,7 @@ def build_strain_neighbors(p: np.ndarray, slung_mask: np.ndarray, px_unit: float
     return dict(nbr=nbr, r0=np.maximum(r0, 1e-6), valid=valid)
 
 
-def apply_dqs(p_rest, cov_rest, bone_names, weights, bone_maps, strain_nbr=None, max_stretch: float = 2.0):
+def apply_dqs(p_rest, cov_rest, bone_names, weights, bone_maps, strain_nbr=None, max_stretch: float = 1.35):
     n, k = len(p_rest), len(bone_names)
     q_r = np.zeros((k, 4), float)
     q_d = np.zeros((k, 4), float)
@@ -651,8 +657,8 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
         m_arm_R = is_core & (~m_head) & (p[:, 1] >= arm_y0) & (p[:, 1] <= arm_y1) & (p[:, 0] < arm_x_R)
     min_span = 4.0 * px_unit
     span_R = max(abs(sh_R_x - el_R_x), min_span)
-    t_sh_R = smoothstep((arm_x_R - p[m_arm_R, 0]) / max(span_R * 0.6, min_span))
-    t_el_R = smoothstep((el_R_x + span_R * 0.25 - p[m_arm_R, 0]) / max(span_R, min_span))
+    t_sh_R = smoothstep((arm_x_R - p[m_arm_R, 0]) / max(span_R * 0.35, min_span))
+    t_el_R = smoothstep((el_R_x + span_R * 0.18 - p[m_arm_R, 0]) / max(span_R * 0.65, min_span))
     W[m_arm_R, bidx["chest"]] = 1.0 - t_sh_R
     W[m_arm_R, bidx["shoulder_R"]] = t_sh_R * (1.0 - t_el_R)
     W[m_arm_R, bidx["elbow_R"]] = t_sh_R * t_el_R
@@ -667,15 +673,15 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
     else:
         m_arm_L = is_core & (~m_head) & (p[:, 1] >= arm_y0) & (p[:, 1] <= arm_y1) & (p[:, 0] > arm_x_L)
     span_L = max(abs(el_L_x - sh_L_x), min_span)
-    t_sh_L = smoothstep((p[m_arm_L, 0] - arm_x_L) / max(span_L * 0.6, min_span))
-    t_el_L = smoothstep((p[m_arm_L, 0] - (el_L_x - span_L * 0.25)) / max(span_L, min_span))
+    t_sh_L = smoothstep((p[m_arm_L, 0] - arm_x_L) / max(span_L * 0.35, min_span))
+    t_el_L = smoothstep((p[m_arm_L, 0] - (el_L_x - span_L * 0.18)) / max(span_L * 0.65, min_span))
     W[m_arm_L, bidx["chest"]] = 1.0 - t_sh_L
     W[m_arm_L, bidx["shoulder_L"]] = t_sh_L * (1.0 - t_el_L)
     W[m_arm_L, bidx["elbow_L"]] = t_sh_L * t_el_L
 
     # Legs (strict L/R barrier at center_x)
     kn_R_y, kn_L_y = bones["knee_R"]["pos"][1], bones["knee_L"]["pos"][1]
-    leg_blend = max((kn_R_y - leg_y) * 0.45, min_span)
+    leg_blend = max((kn_R_y - leg_y) * 0.28, min_span)
     m_leg_R = is_core & (~m_head) & (~m_arm_R) & (p[:, 1] > leg_y) & (p[:, 0] < cx)
     t_hR = smoothstep((p[m_leg_R, 1] - leg_y) / leg_blend)
     t_kR = smoothstep((p[m_leg_R, 1] - (kn_R_y - leg_blend * 0.5)) / leg_blend)
@@ -1063,7 +1069,7 @@ def compose_pose_cloud(
     bmaps = fk_transforms(rig["bones"], rots)
     p_def, cov_def = apply_dqs(
         rig["p"], rig["cov"], rig["bone_names"], rig["weights"], bmaps,
-        strain_nbr=rig.get("strain_nbr"), max_stretch=2.0,
+        strain_nbr=rig.get("strain_nbr"), max_stretch=1.35,
     )
     if rig["eye_bundle"] is None:
         return (p_def, cov_def, rig["rgb"], rig["op"])
