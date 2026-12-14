@@ -230,9 +230,9 @@ def _apply_side_thickness(v, frame, ids, side_path, strength=0.75, max_z_scale=1
             for t_interp in ts:
                 p_mid = (1.0 - t_interp) * p_new[bi] + t_interp * p_new[fi]
                 cov_mid = (1.0 - t_interp) * cov_new[bi] + t_interp * cov_new[fi]
-                # Keep crisp, density-matched Z covariance spanning the sub-step cleanly
-                dz_step = np.clip((0.55 / (n_layers + 1)) * (p_new[fi, 2] - p_new[bi, 2]), 1.0, 0.03 * h_3d)
-                cov_mid[:, 2, 2] = np.maximum(cov_mid[:, 2, 2], dz_step ** 2)
+                # Keep crisp, density-matched Z covariance spanning the sub-step cleanly without horizontal halo blur
+                dz_step = np.clip((0.26 / (n_layers + 1)) * (p_new[fi, 2] - p_new[bi, 2]), 1.0, 0.012 * h_3d)
+                cov_mid[:, 2, 2] = np.minimum(np.maximum(cov_mid[:, 2, 2], dz_step ** 2), (0.015 * h_3d) ** 2)
                 rgb_mid = (1.0 - t_interp) * rgb[ids[bi]] + t_interp * rgb[ids[fi]]
                 vc = v[ids[fi]].copy()
                 pack(vc, slice(None), p_mid, cov_mid, *frame)
