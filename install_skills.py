@@ -18,7 +18,20 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent
 SKILLS_SRC = REPO_ROOT / "skills"
-SKILL_NAMES = ("gs-modeling", "gs-to-sprite", "gs-to-mesh", "gs-stage", "gs-view-correct")
+SKILL_NAMES = (
+    "gs-modeling-v3",
+    "gs-rig-v3",
+    "gs-modeling",
+    "gs-to-sprite",
+    "gs-to-mesh",
+    "gs-stage",
+    "gs-pose-from-ref",
+    "gs-relight",
+    "gs-vfx",
+    "gs-poster",
+    "gs-audio",
+    "gs-view-correct",
+)
 
 REPO_AGENT_DIRS = [
     REPO_ROOT / ".agent" / "skills",
@@ -41,9 +54,9 @@ def copy_skill_tree(src: Path, dst: Path) -> None:
     )
 
 
-def sync_repo() -> None:
+def sync_repo(names=SKILL_NAMES) -> None:
     for agent_dir in REPO_AGENT_DIRS:
-        for name in SKILL_NAMES:
+        for name in names:
             src = SKILLS_SRC / name
             if not src.exists():
                 raise FileNotFoundError(f"Missing canonical skill: {src}")
@@ -64,11 +77,11 @@ def global_target_dirs(target: str) -> list[tuple[str, Path]]:
     return [(target, mapping[target])]
 
 
-def install_global(target: str, force: bool = False) -> None:
+def install_global(target: str, force: bool = False, names=SKILL_NAMES) -> None:
     spark_dir = (REPO_ROOT / "renderer" / "spark_demo").resolve()
     for label, root_dir in global_target_dirs(target):
         installed = 0
-        for name in SKILL_NAMES:
+        for name in names:
             src = SKILLS_SRC / name
             dst = root_dir / name
             if (dst.exists() or dst.is_symlink()) and not force:
@@ -80,7 +93,7 @@ def install_global(target: str, force: bool = False) -> None:
                 shutil.copytree(spark_dir, dst / "renderer" / "spark_demo", dirs_exist_ok=True,
                                 ignore=shutil.ignore_patterns("node_modules", "vendor", "out*"))
             installed += 1
-        print(f"[install] Installed {installed}/{len(SKILL_NAMES)} skills for {label} -> {root_dir}")
+        print(f"[install] Installed {installed}/{len(names)} skills for {label} -> {root_dir}")
     print(f"[install] Renderer copied into the installed skills; GS_SPARK_DIR={spark_dir} overrides it.")
 
 
@@ -101,14 +114,16 @@ def main() -> None:
         action="store_true",
         help="Overwrite existing skills in global target directories.",
     )
+    parser.add_argument("--only", choices=SKILL_NAMES, help="Sync or install just one skill.")
     args = parser.parse_args()
+    names = (args.only,) if args.only else SKILL_NAMES
     if not args.sync_repo and not args.target:
         parser.print_help()
         return
     if args.sync_repo:
-        sync_repo()
+        sync_repo(names)
     if args.target:
-        install_global(args.target, force=args.force)
+        install_global(args.target, force=args.force, names=names)
 
 
 if __name__ == "__main__":

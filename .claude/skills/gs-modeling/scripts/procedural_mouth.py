@@ -356,6 +356,27 @@ def build_procedural_mouth(
         (max(0.055 * s_unit, 0.00055), max(0.025 * s_unit, 0.00025), line_thick), dtype, opacity_logit=float(line_op),
     )
     sp_ul["scale_2"] = np.log(np.maximum(1e-5, line_thick * taper)).astype(np.float32)
+    # Soft opacity taper at corners so closed mouth reads like a delicate anime stroke rather than a rigid bar
+    sp_ul["opacity"] = (float(line_op) * (0.28 + 0.72 * taper)).astype(np.float32)
     parts.append(sp_ul)
+
+    # 4. Subtle anime lower-lip shadow right underneath the lower lip (adds natural volume without heavy outlines)
+    n_sh = 28
+    u_sh = np.linspace(-0.46, 0.46, n_sh).astype(np.float32)
+    _, dz_lo_sh = _mouth_contour_z(u_sh, open_amt, rz_max, smile, roundness)
+    dx_sh = u_sh * rx
+    dz_sh = dz_lo_sh - max(0.42 * rz_max, 0.0014) * (1.0 - 0.35 * open_amt)
+    y_sh = surf_y(dx_sh, dz_sh) - 0.00006
+    sh_xyz = np.column_stack([mx + dx_sh, y_sh, mz + dz_sh]).astype(np.float32)
+    sh_col = np.clip(skin_rgb * np.array([0.86, 0.72, 0.65], np.float32), 0.15, 0.90)
+    t_sh = np.clip((u_sh + 0.46) / 0.92, 0.0, 1.0)
+    taper_sh = np.maximum(0.0, np.sin(math.pi * t_sh)) ** 1.2
+    sp_sh = _make_splats(
+        sh_xyz, np.tile(sh_col[None, :], (n_sh, 1)), np.tile([[0, -1, 0]], (n_sh, 1)),
+        (max(0.070 * s_unit, 0.00065), max(0.025 * s_unit, 0.00025), max(0.050 * s_unit, 0.00055)),
+        dtype, opacity_logit=0.6,
+    )
+    sp_sh["opacity"] = (-1.2 + 2.0 * taper_sh).astype(np.float32)
+    parts.append(sp_sh)
 
     return np.concatenate(parts, axis=0)

@@ -4,18 +4,20 @@
 
 ローカル環境で完結する **3D Gaussian Splatting（3DGS）** アセット制作パイプラインと、**マルチエージェント対応スキル**（**Antigravity** / **Claude Code** / **OpenAI Codex** 互換）をまとめたリポジトリです。
 
-1 枚の 2D リファレンス画像からクリーンなリグ付き 3DGS キャラクターを作成し、用途に応じて以下の **10 種類のモジュラースキル** へ展開できます。
+1 枚の 2D リファレンス画像からクリーンなリグ付き 3DGS キャラクターを作成し、用途に応じて以下の **12 種類のモジュラースキル** へ展開できます。
 
-1. **3DGS モデリング＆リギング（`gs-modeling`）** — 単一画像からの 3DGS 生成（ComfyUI 内で speridlabs Idol〔既定〕または TripoSplat）、正規化、素体整理、動的ドールアイ／まぶた＆プロシージャル口、Bilateral 色対応 22 ボーン Harmonic DQS リギング、静的プロップ量産（`v1_prop/`）、高速ヘッドレス `vork` / Spark GPU レンダリング。
-2. **2D / HD-2D ゲームスプライト＆アートスタイル変換（`gs-to-sprite`）** — `vork` 1 パス透過描画（または黒白 2 パス差分マッティング）、深度・法線マップ同時出力、色付き 1px アウトライン、統一パレット減色に加え、**深度連携の 8 種アートテーマ**（`--style paper_theater`, `papercut`, `sumie`, `shadow_puppet`, `stained_glass`, `watercolor`, `cyber_neon`, `paper_relief`）でペーパーシアター／シャドーボックス／水墨画などの画風へ一括変換。
-3. **水密メッシュ・3D プリント STL ＆ ゲーム用 10k リグ付きローポリ GLB（`gs-to-mesh`）** — 同一の 3DGS アセットから用途別に 2 系統へ展開：**（a）3D プリント向け**：高解像度 `vork` 16-bit 深度 TSDF 統合（突き抜け耐性＋ノズル未満クロージング）または密度場抽出、Exact Boolean 岩地ミニチュア台座合体（`attach_miniature_base.py`）、FDM 向け 3 項目印刷適性 QA（`check_print_mesh_qa.py`）；**（b）3D ゲーム向け**：`build_game_lowpoly_glb.py` による **約 10,000 tris リグ付きローポリ `.glb`** 自動変換（2 パス穴なし 1024px Albedo＋Normal ベイク＆**メッシュ表面ジオデシック距離スキニング**で Unity / Godot / Unreal / Three.js へ即投入可能）。
-4. **立体ステージ＆リアルタイム 3D 光源（`gs-stage`）** — 多層 3D フレーム・差し替え可能テーマ・独立プロップ・真の 3D 立体交差ウォークスルー。
-5. **画像・動画からのポーズ＆モーション転写（`gs-pose-from-ref`）** — 参考写真 1 枚や動画から 17 関節を抽出し、リグ済み `v1/` キャラへ転写（`--to-sprite` でそのまま HD-2D スプライト化）。
-6. **3DGS リライト（`gs-relight`）** — 再学習なしで `realistic`（物理調）/`anime`（セル調）リライト、3D ボクセルセルフシャドウ、外周リム限定、動的 `world_point_lights` に対応。
-7. **3DGS 空間エフェクト生成（`gs-vfx`）** — 蛍・火の粉・落ち葉・雪・雨・霧をループ可能な 3DGS `.ply` 連番で生成し、`vork` 上で真の 3D 奥行き遮蔽＋光学ブルーム合成。
-8. **深度ボケ付きサムネ＆キャラ紹介カード（`gs-poster`）** — `vork` 16-bit 深度マップによる被写界深度ボケ＋ジャンル別 OFL フォント（`Cinzel` / `しっぽり明朝`）で 16:9 サムネ＆ 3:4 キャラカードを自動生成。
-9. **空間環境音＆足音自動生成（`gs-audio`）** — 純 Python＋任意 CC0 サンプルのハイブリッド 48 kHz ステレオ WAV 生成（風・焚き火・雨・川・洞窟＋材質別歩行軌跡・左右パン・距離減衰・リバーブ）。
-10. **カメラ角度別の作画補正（`gs-view-correct`）** — 元のリグやモーションを変えずに、`v1/` の歩行スプライト出力でカメラの水平角ごとに骨の回転を加える。[設定と使用例](skills/gs-view-correct/SKILL.md)。
+1. **3DGS モデリング v3（`gs-modeling-v3`・キャラ制作の推奨標準）** — ローカルの `speridlabs/idol` による新規 3DGS 生成、外縁黒線の自動ソフト化（側面黒線＆奥行き改善）、体幹の自動垂直起こし（`auto_upright`）、承認済み真横画（`side_image`）からの厚み復元・密度維持ブリッジ、`face_dome` ＋ `side_face_profile`（真横輪郭合わせ）、体積保存シアーによる `head_neck_align`（首〜頭姿勢補正）。
+2. **3DGS 多層ケージリギング v3（`gs-rig-v3`・キャラリグの推奨標準）** — 正面計測ボーン、4 接合タイプ多層ケージ（`draped` / `slung` / `rooted` / `cinched`）、部位バリア＆脚クロス防止ガード付き Harmonic DQS 自動修復、RGB NCC 位置合わせ＆3D実肌色再塗装による 3 層サーフェス可動目・動的口（`mouth_open`）、剛体パーツの表示切替（`hide_parts`）、既存下流スキル互換の `v1/` パッケージ出力。
+3. **静的プロップ量産 ＆ 共通 3DGS ランタイム（`gs-modeling`）** — 静的プロップ／地形アセットの一括生成（`mode: static_prop` → `v1_prop/`）と、下流スキルが参照する共通ユーティリティ（`vork_render.py` / `ply_io.py` / `splat_ops.py`）を提供。※旧キャラ制作フロー（`gs-modeling-v2` / `3dgs-hybrid-doll-pipeline`）は v3 へ統合し廃止済み。
+4. **2D / HD-2D ゲームスプライト＆アートスタイル変換（`gs-to-sprite`）** — `vork` 1 パス透過描画（または黒白 2 パス差分マッティング）、深度・法線マップ同時出力、色付き 1px アウトライン、統一パレット減色に加え、**深度連携の 8 種アートテーマ**（`--style paper_theater`, `papercut`, `sumie`, `shadow_puppet`, `stained_glass`, `watercolor`, `cyber_neon`, `paper_relief`）でペーパーシアター／シャドーボックス／水墨画などの画風へ一括変換。
+5. **水密メッシュ・3D プリント STL ＆ ゲーム用 10k リグ付きローポリ GLB（`gs-to-mesh`）** — 同一の 3DGS アセットから用途別に 2 系統へ展開：**（a）3D プリント向け**：高解像度 `vork` 16-bit 深度 TSDF 統合（突き抜け耐性＋ノズル未満クロージング）または密度場抽出、Exact Boolean 岩地ミニチュア台座合体（`attach_miniature_base.py`）、FDM 向け 3 項目印刷適性 QA（`check_print_mesh_qa.py`）；**（b）3D ゲーム向け**：`build_game_lowpoly_glb.py` による **約 10,000 tris リグ付きローポリ `.glb`** 自動変換（2 パス穴なし 1024px Albedo＋Normal ベイク＆**メッシュ表面ジオデシック距離スキニング**で Unity / Godot / Unreal / Three.js へ即投入可能）。
+6. **立体ステージ ＆ 水彩分離合成（`gs-stage`）** — 多層 3D フレーム・差し替え可能テーマ・独立プロップ・真の 3D 立体交差ウォークスルーに加え、2 パス深度連携の穴なしクリア水彩ポスト処理（`watercolor_post.py`）を提供。
+7. **画像・動画からのポーズ＆モーション転写（`gs-pose-from-ref`）** — 参考写真 1 枚や動画から 17 関節を抽出し、リグ済み `v1/` キャラへ転写（`--to-sprite` でそのまま HD-2D スプライト化）。
+8. **3DGS リライト ＆ ワールド 3D 光源（`gs-relight`）** — 再学習なしで `realistic`（物理調）/`anime`（セル調）リライト（`relight_ply.py`）に加え、キャラ＆ステージ統一の 3D ボクセル太陽光シャドウレイマーチ・点光源・移動波法線による水面反射＆きらめき（`world_lighting.py`）を提供。
+9. **3DGS 空間エフェクト生成（`gs-vfx`）** — 蛍・火の粉・落ち葉・雪・雨・霧をループ可能な 3DGS `.ply` 連番で生成し、`vork` 上で真の 3D 奥行き遮蔽＋光学ブルーム合成。
+10. **深度ボケ付きサムネ＆キャラ紹介カード（`gs-poster`）** — `vork` 16-bit 深度マップによる被写界深度ボケ＋ジャンル別 OFL フォント（`Cinzel` / `しっぽり明朝`）で 16:9 サムネ＆ 3:4 キャラカードを自動生成。
+11. **空間環境音＆足音自動生成（`gs-audio`）** — 純 Python＋任意 CC0 サンプルのハイブリッド 48 kHz ステレオ WAV 生成（風・焚き火・雨・川・洞窟＋材質別歩行軌跡・左右パン・距離減衰・リバーブ）。
+12. **カメラ角度別の作画補正（`gs-view-correct`）** — 元のリグやモーションを変えずに、`v1/` の歩行スプライト出力でカメラの水平角ごとに骨の回転を加える。[設定と使用例](skills/gs-view-correct/SKILL.md)。
 
 ---
 
