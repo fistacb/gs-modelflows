@@ -4,17 +4,23 @@
 
 - `raw_hash` は同名のSHA-256、`front_hash` は `source_hash`。別実行の選択点を流用しない。
 - `observed.source` にどの図、どの段階、どの輪郭や断面を測ったか、`assumed.reason` に隠れ・誤差・補間や支持半径の根拠を明記する。正面から観測不能な値を観測値として扱わない。生成した設計画は承認された造形目標として記載する。
-- ステップは contour → face → hair → fringe の順で、不要なキーを省く。自動で次の計測を作らない。点番号は各工程直前の0始まり。顔の置換は指定点の削除後に新しい点を末尾追加するため番号が変わる。上流の設定を変えたら再計測。既存の設定に工程を足す場合も同じrunを起点とする。
+- ステップは align → prune → attach → contour → face → hair → fringe の順で、不要なキーを省く。自動で次の計測を作らない。点番号は各工程直前の0始まり。prune や顔の置換は指定点の削除を伴うため点番号が変わる。上流の設定を変えたら再計測。既存の設定に工程を足す場合も同じrunを起点とする。
 
 ## 登録と点の抽出
 
 座標は正面原画の左上を原点、右をx、下をy、手前をzとする。全軸を原画ピクセル単位で表す。直交投影で、標準ではIDOLのyawとpitch、原画のアルファ50%の外接矩形、モデルの不透明度0.1超の中心高さの0.1〜99.9パーセンタイルで仮登録する。背景なしのRGBAを推奨。不透過の背景や大きな外れ点がある場合は、見える同一部位の長さと位置を使い、`registration.pixels_per_unit` と `registration.origin` を設定する。原点は世界座標ゼロを投影した[x,y,z]。qa.jsonのbasisをBとして `p = B @ xyz * pixels_per_unit + origin`。登録変更後は点を選び直す。
 
-各段階のNPZには `xyz, rgb, opacity` を保存。RGBと不透明度は0〜1。以下は合成例の範囲検索。候補数と色・位置を確認し、装飾や同じ画素の前後を取り違えない。実際の選択は手動。保護するrawの点番号はトップレベルの `freeze` 配列へ。中心と属性を固定するが、他の点の重なりによる見えの変化は別途確認する。
+各段階のNPZには `xyz, rgb, opacity` を保存。RGBと不透明度は0〜1。以下は合成例の範囲検索。候補数と色・位置を確認し、装飾や同じ画素の前後を取り違えない。実際の選択は手動。保護するrawの点番号はトップレベルの `freeze` 配列へ。中心と属性を固定するが、他の点の重なりによる見えの変化は別途確認する。点番号を指定する項目（`freeze`、`prune.observed.ids`、`attach[].observed.ids`、`face.observed.replace`、`fringe.observed.ids`、`hair[].observed.start` / `end`）には、整数配列のほか設定ファイル基準の `.npy` / `.json` / `.txt` パス文字列も指定できる。点数が多いときは `--out` でファイル保存してパス参照を使うと、JSON肥大化と標準出力の膨張を防げる（参照ファイルのSHA-256は `qa.json` の `id_files` に記録される）。
 
 ```sh
-python scripts/select_points.py work/project/pass01/raw.npz 0 0 -10 80 80 10 --limit 50
+python scripts/select_points.py work/project/pass01/raw.npz 0 0 -10 80 80 10 --out work/project/ids/region.npy
 ```
+
+## 姿勢・不要点削除・パーツ接続
+
+- `align` は点群全体の剛体回転・並進（傾き補正）。`assumed.rotate_deg` に `[pitch, yaw, roll]`（度、X/Y/Z軸順）、任意で `translate` `[dx,dy,dz]` と `pivot` `[x,y,z]` を指定する。ヤコビアン行列式1.0で歪みなく共分散ごと回転する。
+- `prune` は明らかな不要点（背面ハルシネーション等）の明示削除。`observed.ids` に削除対象ID（外部ファイル推奨）を指定する。`freeze` 点は削除不可。点番号が変わるため後続工程のIDは `prune` 後のNPZから選び直す。
+- `attach` は浮いた・離れたパーツの剛体接続リスト。各要素で `observed.ids`（パーツ点群）、`observed.from`（パーツ側接続点 `[x,y,z]`）、`assumed.to`（本体側接続先 `[x,y,z]`）、任意で `assumed.rotate_deg`・`pivot`（既定は `from`）を指定する。パーツ形状を歪めず本体へ密着させる。
 
 ## 輪郭と前髪
 
@@ -37,4 +43,4 @@ hair は束ごとのリスト。observed.start と end は根元と相手の断�
 
 ## QA
 
-`qa` 以下で一辺の偶数size、中心focus [x,y,z]、正方形の一辺span、回転のフレーム数framesを指定できる。frames=0は静止画のみ。動画は16fps、CPUで全段階を描くため重い。qa.pngの各タイルは上に24pxのラベルがある。タイル内ラベル下の画素に対し、正面は `xy = focus[:2] + (pixel - (size-1)/2)*span/size`。拡大時に画角を調整したら同じ設定で前後を比較する。カメラの初期値はraw基準のため補正後に切れがないか確認。数値や内部のハッシュは品質の証明ではない。
+`qa` 以下で一辺の偶数size、中心focus [x,y,z]、正方形の一辺span、回転のフレーム数frames、描画対象を絞る `stages`（例：`["raw", "final"]`、省略時は全段階）を指定できる。frames=0は静止画のみ。動画は16fps、CPUで全段階を描くため重い。qa.pngの各タイルは上に24pxのラベルがある。タイル内ラベル下の画素に対し、正面は `xy = focus[:2] + (pixel - (size-1)/2)*span/size`。拡大時に画角を調整したら同じ設定で前後を比較する。カメラの初期値はraw基準のため補正後に切れがないか確認。数値や内部のハッシュは品質の証明ではない。

@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 from ply_io import read_ply, write_ply
 from config_loader import load_config
+from eye_presets import EYE_STYLE_PRESETS, get_eye_preset, resolve_eye_style_name
 
 SH_C0 = 0.28209479177387814
 
@@ -89,6 +90,10 @@ def derive_iris_palette(cfg_colors: dict, src_ply: Path | None, skel: dict) -> d
     return pal
 
 
+def resolve_eye_style_mode(cfg: dict, skel_eye_style: dict | None = None) -> str:
+    return resolve_eye_style_name(cfg, skel_eye_style)
+
+
 def build_eyeball_ply(
     radius: float,
     sclera_rgb: np.ndarray,
@@ -100,7 +105,15 @@ def build_eyeball_ply(
     cheek_pitch_deg: float = 0.0,
     iris_rx_rz_deg: tuple[float, float] = (40.0, 48.0),
     depth_ratio: float = 0.42,
+    style_mode: str = "doll",
+    preset_params: dict | None = None,
 ) -> np.ndarray:
+    st = preset_params if preset_params is not None else EYE_STYLE_PRESETS.get(style_mode, EYE_STYLE_PRESETS["doll"])
+    sharp_eye = float(st.get("iris_edge_sharpness", 0.0))
+    if sharp_eye > 0.5:
+        # Denser, tighter micro-splats on front cap for razor-crisp cel-anime iris/pupil/sclera boundaries
+        n_front = max(n_front, 5200)
+
     n_full = fibonacci_sphere(n_back)
     n_b = n_full[n_full[:, 1] > -float(np.cos(np.radians(74.0)))]
     n_f = fibonacci_front_cap(n_front, max_angle_deg=76.0)
@@ -110,16 +123,18 @@ def build_eyeball_ply(
     xyz = normals * float(radius)
 
     # Flatten front-to-back Y dome into a sleek anime contact-lens profile (depth_ratio ~ 0.42)
-    # and gently follow cheek_yaw_deg so eyes NEVER mound/bulge like a fat marble at +/-45..70 deg!
+    # anchored at the FRONT POLE (-radius) so the iris stays at the exact socket-fitted surface Y
+    # (anchoring near y=0 recessed the front pole by +0.48*r, burying the eye behind cheek skin!).
     if 0.15 <= depth_ratio < 0.99:
-        y_rim = -float(radius) * 0.18
-        xyz[:, 1] = y_rim + (xyz[:, 1] - y_rim) * float(depth_ratio)
+        y_front = -float(radius)
+        xyz[:, 1] = y_front + (xyz[:, 1] - y_front) * float(depth_ratio)
     if abs(cheek_yaw_deg) > 0.1:
         xyz[:, 1] += xyz[:, 0] * float(np.tan(np.radians(cheek_yaw_deg * 0.65)))
 
     r_disc_b = float(np.sqrt((4.0 * np.pi * (radius ** 2) / n_back) / np.pi) * 1.20)
     cap_area = 2.0 * np.pi * (radius ** 2) * (1.0 - np.cos(np.radians(76.0)))
-    r_disc_f = float(np.sqrt((cap_area / n_front) / np.pi) * 1.15)
+    disc_mul_f = 0.90 if sharp_eye > 0.5 else 1.15
+    r_disc_f = float(np.sqrt((cap_area / n_front) / np.pi) * disc_mul_f)
     r_disc = np.concatenate([np.full(len(n_b), r_disc_b, dtype=np.float32), np.full(len(n_f), r_disc_f, dtype=np.float32)])
 
     rot = normal_to_quat_wxyz(normals)
@@ -132,11 +147,20 @@ def build_eyeball_ply(
     az = np.degrees(np.arctan2(normals[:, 2], front_y))
     is_front = normals[:, 1] < 0.0
 
-    rgb = np.tile(sclera_rgb.astype(np.float32)[None, :], (n_total, 1))
-    rgb *= (1.0 - 0.16 * smoothstep(8.0, 44.0, az))[:, None]
+    whiten = float(st.get("sclera_whiteness", 0.0))
+    sclera_base = sclera_rgb.astype(np.float32)
+    if whiten > 0.01:
+        clean_white = np.array([0.97, 0.96, 0.95], dtype=np.float32)
+        sclera_base = sclera_base * (1.0 - whiten) + clean_white * whiten
+    rgb = np.tile(sclera_base[None, :], (n_total, 1))
+    # Upper-eyelid sclera cast shadow + subtle lateral corner shading so sclera sits naturally in socket
+    rgb *= (1.0 - float(st.get("upper_shade_strength", 0.16)) * smoothstep(4.0, 36.0, az))[:, None]
+    edge_sh = float(st.get("sclera_edge_shade", 0.06))
+    if edge_sh > 0.01:
+        rgb *= (1.0 - edge_sh * smoothstep(30.0, 68.0, np.abs(ax)))[:, None]
 
     if not white_only:
-        az_c = 0.0
+        az_c = float(st.get("iris_z_offset_deg", 0.0))
         rx_iris, rz_iris = float(iris_rx_rz_deg[0]), float(iris_rx_rz_deg[1])
         d_iris = np.sqrt((ax / rx_iris) ** 2 + ((az - az_c) / rz_iris) ** 2)
         t_v = np.clip((az - (az_c - rz_iris)) / (2.0 * rz_iris), 0.0, 1.0)
@@ -145,27 +169,54 @@ def build_eyeball_ply(
             pal["bot"][None, :] * (1.0 - (t_v / 0.45)[:, None]) + pal["mid"][None, :] * (t_v / 0.45)[:, None],
             pal["mid"][None, :] * (1.0 - ((t_v - 0.45) / 0.55)[:, None]) + pal["top"][None, :] * ((t_v - 0.45) / 0.55)[:, None],
         )
-        # Rich luminous lower-iris anime crescent glow (gives warm, gentle, sparkling look!)
-        d_glow = np.sqrt((ax / (rx_iris * 0.72)) ** 2 + ((az - (az_c - rz_iris * 0.40)) / (rz_iris * 0.44)) ** 2)
-        w_glow = (1.0 - smoothstep(0.15, 1.0, d_glow)) * 0.84
-        iris_col = iris_col * (1.0 - w_glow[:, None]) + pal["glow"][None, :] * w_glow[:, None]
+        # Style-adaptive lower-iris crescent glow (strong for chibi/doll, subtle for sharp/realistic anime)
+        glow_str = float(st.get("glow_strength", 0.0))
+        if glow_str > 0.01:
+            d_glow = np.sqrt((ax / (rx_iris * 0.72)) ** 2 + ((az - (az_c - rz_iris * 0.40)) / (rz_iris * 0.44)) ** 2)
+            w_glow = (1.0 - smoothstep(0.15, 1.0, d_glow)) * glow_str
+            iris_col = iris_col * (1.0 - w_glow[:, None]) + pal["glow"][None, :] * w_glow[:, None]
 
-        # Slightly smaller, softly-blended pupil so the eyes look warm and friendly (not stark/intense)
-        d_pupil = np.sqrt((ax / (rx_iris * 0.30)) ** 2 + ((az - (az_c + 1.5)) / (rz_iris * 0.32)) ** 2)
-        w_pupil = (1.0 - smoothstep(0.55, 1.05, d_pupil)) * 0.90
-        iris_col = iris_col * (1.0 - w_pupil[:, None]) + pal["pupil"][None, :] * w_pupil[:, None]
+        # Upper-eyelid cast shadow over top of iris (creates cool, sharp gaze on anime_sharp/realistic styles)
+        up_sh = float(st.get("iris_upper_shadow", 0.0))
+        if up_sh > 0.01:
+            w_up = smoothstep(0.45, 0.88, t_v) * up_sh
+            iris_col = iris_col * (1.0 - w_up[:, None]) + (pal["top"] * 0.40)[None, :] * w_up[:, None]
 
-        w_rim = smoothstep(0.78, 0.94, d_iris) * (1.0 - smoothstep(0.96, 1.06, d_iris))
-        iris_col = iris_col * (1.0 - 0.62 * w_rim[:, None]) + pal["rim"][None, :] * (0.62 * w_rim[:, None])
+        p_raw = st.get("pupil_scale", 0.30)
+        if isinstance(p_raw, (list, tuple)) and len(p_raw) == 2:
+            px_sc, pz_sc = float(p_raw[0]), float(p_raw[1])
+        else:
+            px_sc, pz_sc = float(p_raw), float(p_raw) + 0.02
+        p_shape = str(st.get("pupil_shape", "ellipse")).lower().strip()
+        px_n = ax / max(rx_iris * px_sc, 1e-4)
+        pz_n = (az - (az_c + 0.5)) / max(rz_iris * pz_sc, 1e-4)
+        if p_shape == "diamond":
+            d_pupil = np.abs(px_n) + np.abs(pz_n)
+        elif p_shape == "ring":
+            d_rad = np.sqrt(px_n ** 2 + pz_n ** 2)
+            # Dark ring around a lighter center (e.g. stylized/mystic anime eyes)
+            d_pupil = np.abs(d_rad - 0.72) / 0.32
+        else:
+            d_pupil = np.sqrt(px_n ** 2 + pz_n ** 2)
+        p_e0, p_e1 = (0.76, 1.00) if sharp_eye > 0.5 else (0.55, 1.05)
+        w_pupil = (1.0 - smoothstep(p_e0, p_e1, d_pupil)) * float(st.get("pupil_strength", 0.90))
+        pupil_col = np.minimum(pal["pupil"], 0.14) if sharp_eye > 0.5 else pal["pupil"]
+        iris_col = iris_col * (1.0 - w_pupil[:, None]) + pupil_col[None, :] * w_pupil[:, None]
 
-        w_iris = (1.0 - smoothstep(0.95, 1.05, d_iris)) * is_front.astype(np.float32)
+        rim_str = float(st.get("iris_rim_strength", 0.62))
+        r_e0, r_e1 = (0.78, 0.90) if sharp_eye > 0.5 else (0.76, 0.93)
+        w_rim = smoothstep(r_e0, r_e1, d_iris) * (1.0 - smoothstep(0.98, 1.04, d_iris))
+        rim_col = np.minimum(pal["rim"], 0.16) if sharp_eye > 0.5 else pal["rim"]
+        iris_col = iris_col * (1.0 - rim_str * w_rim[:, None]) + rim_col[None, :] * (rim_str * w_rim[:, None])
+
+        i_e0, i_e1 = (0.97, 1.02) if sharp_eye > 0.5 else (0.95, 1.05)
+        w_iris = (1.0 - smoothstep(i_e0, i_e1, d_iris)) * is_front.astype(np.float32)
         rgb = rgb * (1.0 - w_iris[:, None]) + iris_col * w_iris[:, None]
 
-        for hx, hz, r0, r1, col in [
-            (-rx_iris * 0.34, az_c + rz_iris * 0.28, 7.2, 11.2, [1.00, 0.99, 0.98]),
-            (rx_iris * 0.30, az_c - rz_iris * 0.32, 3.8, 6.2, [1.00, 0.96, 0.92]),
-        ]:
-            w_hl = (1.0 - smoothstep(r0, r1, np.hypot(ax - hx, az - hz))) * is_front.astype(np.float32)
+        for hx_f, hz_f, r0, r1, h_str, col in st.get("highlights", []):
+            hx = rx_iris * float(hx_f)
+            hz = az_c + rz_iris * float(hz_f)
+            w_hl = (1.0 - smoothstep(r0, r1, np.hypot(ax - hx, az - hz))) * float(h_str) * is_front.astype(np.float32)
             rgb = rgb * (1.0 - w_hl[:, None]) + np.array(col, dtype=np.float32)[None, :] * w_hl[:, None]
 
     # Keep wide sclera coverage (~74 deg H / ~64 deg V) so gaze +/-18 deg & +60 deg never show jagged edges,
@@ -213,13 +264,17 @@ def main():
     sclera_rgb = np.clip(0.5 * (0.5 * (rgb_L + rgb_R)) + 0.5 * np.array([0.93, 0.91, 0.89], dtype=np.float32), 0.0, 0.96)
 
     eye_style = skel.get("eye_style", {})
+    style_mode, preset_params = get_eye_preset(cfg, eye_style)
     cfg_iris = cfg.get("proportions", {}).get("iris_rx_rz_deg")
-    if cfg.get("colors", {}).get("auto_sample_iris_from_source", True) and "iris_rx_rz_deg" in eye_style:
-        iris_rx_rz = tuple(float(v) for v in eye_style["iris_rx_rz_deg"])
-    elif cfg_iris is not None:
+    if cfg_iris is not None:
         iris_rx_rz = tuple(float(v) for v in cfg_iris)
+    elif style_mode != "doll":
+        # Keep sleek iris proportions for tall anime / realistic styles (avoid giant chibi iris)
+        iris_rx_rz = tuple(float(v) for v in preset_params["default_iris_deg"])
+    elif cfg.get("colors", {}).get("auto_sample_iris_from_source", True) and "iris_rx_rz_deg" in eye_style:
+        iris_rx_rz = tuple(float(v) for v in eye_style["iris_rx_rz_deg"])
     else:
-        iris_rx_rz = (44.0, 52.0)
+        iris_rx_rz = tuple(float(v) for v in preset_params["default_iris_deg"])
     suffix = "_white" if args.white_only else ""
     for eye_name in ("eye_L", "eye_R"):
         meta = skel["bones"][eye_name]["meta"]
@@ -229,10 +284,11 @@ def main():
         arr = build_eyeball_ply(
             r, sclera_rgb, pal, white_only=args.white_only,
             cheek_yaw_deg=cyaw, cheek_pitch_deg=cpitch, iris_rx_rz_deg=iris_rx_rz,
+            style_mode=style_mode, preset_params=preset_params,
         )
         out_path = out_dir / f"step4_{eye_name}{suffix}_local.ply"
         write_ply(out_path, arr)
-        print(f"Saved {out_path} ({len(arr)} splats, r={r:.4f}, iris={iris_rx_rz})")
+        print(f"Saved {out_path} ({len(arr)} splats, r={r:.4f}, iris={iris_rx_rz}, style={style_mode})")
 
 
 if __name__ == "__main__":

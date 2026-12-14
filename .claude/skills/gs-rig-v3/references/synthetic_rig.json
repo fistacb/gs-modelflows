@@ -1,0 +1,73 @@
+{
+  "center_x": 40.0,
+  "joints": {
+    "pelvis": [40.0, 44.0],
+    "chest": [40.0, 34.0],
+    "neck": [40.0, 26.0],
+    "head": [40.0, 18.0],
+    "shoulder_R": [32.0, 34.0],
+    "elbow_R": [25.0, 40.0],
+    "shoulder_L": [48.0, 34.0],
+    "elbow_L": [55.0, 40.0],
+    "hip_R": [35.0, 52.0],
+    "knee_R": [35.0, 62.0],
+    "hip_L": [45.0, 52.0],
+    "knee_L": [45.0, 62.0]
+  },
+  "parts": [
+    {
+      "name": "back_pack",
+      "ids": "ids/pack.npy",
+      "parent": "chest",
+      "mode": "slung"
+    },
+    {
+      "name": "front_apron",
+      "ids": "ids/apron.npy",
+      "parent": "pelvis",
+      "mode": "draped"
+    },
+    {
+      "name": "waist_ribbon",
+      "ids": "ids/ribbon.npy",
+      "parent": "pelvis",
+      "mode": "cinched"
+    },
+    {
+      "name": "hair_tip",
+      "ids": "ids/hair.npy",
+      "parent": "head",
+      "mode": "rooted"
+    }
+  ],
+  "eyes": {
+    "face_box": [30.0, 12.0, 50.0, 24.0],
+    "skin_sample_box": [38, 17, 42, 20],
+    "lash_rgb": [0.28, 0.17, 0.15],
+    "lid_offset": 1.35,
+    "items": [
+      {
+        "name": "eye_R",
+        "open_center": [35.0, 18.0],
+        "open_radii": [3.0, 3.0],
+        "iris_center": [35.5, 18.0],
+        "iris_radii": [1.8, 2.4],
+        "img_offset": [0.0, 0.0],
+        "sclera_rgb": [0.96, 0.94, 0.92]
+      },
+      {
+        "name": "eye_L",
+        "open_center": [45.0, 18.0],
+        "open_radii": [3.0, 3.0],
+        "iris_center": [44.5, 18.0],
+        "iris_radii": [1.8, 2.4],
+        "img_offset": [0.0, 0.0],
+        "sclera_rgb": [0.96, 0.94, 0.92]
+      }
+    ]
+  },
+  "qa": {
+    "size": 128,
+    "eye_size": 128
+  }
+}

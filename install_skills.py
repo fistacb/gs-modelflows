@@ -18,7 +18,20 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent
 SKILLS_SRC = REPO_ROOT / "skills"
-SKILL_NAMES = ("gs-modeling-v3", "gs-modeling", "gs-to-sprite", "gs-to-mesh", "gs-stage", "gs-view-correct")
+SKILL_NAMES = (
+    "gs-modeling-v3",
+    "gs-rig-v3",
+    "gs-modeling",
+    "gs-to-sprite",
+    "gs-to-mesh",
+    "gs-stage",
+    "gs-pose-from-ref",
+    "gs-relight",
+    "gs-vfx",
+    "gs-poster",
+    "gs-audio",
+    "gs-view-correct",
+)
 
 REPO_AGENT_DIRS = [
     REPO_ROOT / ".agent" / "skills",

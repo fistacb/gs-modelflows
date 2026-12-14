@@ -22,24 +22,31 @@
 - `verify_gate.py --gate 3`（全ボーンの内包 `<= 0.004`・断面重心のずれ・左右対称・X 線 3 面図）。3 面図は [render_rig_preview_blender.py](../scripts/render_rig_preview_blender.py)。
 - 自分で X 線 3 面図とポーズ 1〜2 枚を見て、関節位置が自然か、ポーズで破綻しないかを確かめる。
 
-## 4. 短い確認動画（Gate 4）
+## 4. GPU ベース出力 → 基本動作診断 → リウェイト＆ケージ → 最終確認動画（Gate 4）
 
-- [render_standard_qa_video.py](../scripts/render_standard_qa_video.py) で標準の確認動画（顔: 瞬き・視線・首振り・ウインク・口パク／上半身: 腕／全身: 歩く・走る・跳ぶ）を作り `check.mp4` とする。
-- Spark GPU の `SplatSkinning`（`capture.mjs anim`）を使い、毎フレームの全身 PLY 書き出しはしない。全身 PLY とスキンウェイト（`pack_spark_skin_weights` → `body_skin.bin`）を最初に 1 回だけ読み込み、フレームごとにボーン姿勢（`fk_to_spark_bones`）だけを渡す。表情パートは目・まぶた・口だけの軽い PLY を `extraPly` で差し替え、全身のパートは静止の目・まぶた・口 PLY を `extraTransforms` で `head` に剛体追従させる。
-- `verify_gate.py --gate 4 --video 05_rig/check.mp4 --num-segments <N> --min-seg-sec 2.0 --out-dir qa`（1 動作 `>= 2.0` 秒・上端の見切れ 0・Frame 0 と原画の比較）。
-- 独立 QA は静止画だけでなく **`.mp4` 本体** で確認する（揺れ・ちらつき・まぶたの破綻・掃除残し）。
+> [!IMPORTANT]
+> **実行順序を絶対に逆転させないこと**:
+> 未調整の初期ウェイトのまま `check.mp4` を確定してはならない。必ず **「ベース出力（`--prepare-only`）→ 4b 診断 →（条件該当時は必須）4d 剛体化 → 4c リウェイト → 4e ケージ → 確定 `--skin-bin` / `--cages` で `basic_motion_set` と `check.mp4` を両方撮影 → Gate 4 人間確認 → `v1/` 凍結」** の順で進める。
 
-### 4b. 基本動作確認セット（`mode: humanoid`、check.mp4 の後）
+### 4a. GPU スキン用ベース出力（動画撮影は後回し）
+- [render_standard_qa_video.py](../scripts/render_standard_qa_video.py) を `--prepare-only` で実行し、`frames/qa_suite_<asset>_anim/` に `body_base.ply`・初期 `body_skin.bin`・`rest_eyes_mouth.ply`・ベース `anim.json` だけを書き出す：
+  ```powershell
+  python scripts/render_standard_qa_video.py --config <character_config.json> --spark-dir <spark_demo> --prepare-only
+  ```
 
-- [render_basic_motion_set.py](../scripts/render_basic_motion_set.py) で関節ごとの基本動作を網羅した動画を作る（標準の確認動画の `frames/qa_suite_<asset>_anim/` の PLY とスキンを再利用するので、先に標準を作っておく）。
-  `python render_basic_motion_set.py --config <character_config.json> --spark-dir <spark_demo>`
+### 4b. 基本動作確認セットによる診断（`mode: humanoid`、必須）
+- [render_basic_motion_set.py](../scripts/render_basic_motion_set.py) で関節ごとの 19 動作を回し、破綻と数値（`qa/basic_motion_metrics.json`）および最適化用ポーズ（`qa/basic_motion_poses.npz`）を取得する：
+  ```powershell
+  python scripts/render_basic_motion_set.py --config <character_config.json> --spark-dir <spark_demo>
+  ```
 - 19 動作・各 `>= 2.0` 秒（12 fps）: 頭（うなずき・首振り ±45・首かしげ）／胴（おじぎ・反り・ひねり ±40・横曲げ）／腕（両腕の外転で真上まで・前から真上・抱え込みと背中側・ひじ 140°・前腕ひねり ±80・手首）／脚（深いしゃがみ・もも上げ左右・脚の横上げ左右・前蹴りと後ろ振り）／全身（その場 360° 回転で背面・横歩き・床の物を拾う）。腕・脚は左右両方。
 - 脚の付け根の補正: `thigh_L/R` の親が `spine_lower`（股関節の高さが支点）のリグでは、腰を曲げると脚ごと傾く。スクリプトは `thigh` の回転を骨盤基準で書き、`thigh_loc = R_spine_lower^T @ R_thigh` で腰の回転を打ち消す（上体だけが曲がる）。ほかのモーションを書くときも同じ補正を入れる。
-- 出力: `exports/<asset>_basic_motion_set.mp4`、`qa/basic_motion_sheet.png`（各動作の中間フレーム）、`qa/basic_motion_metrics.json`。
-- 数値（判定はしない・見た目の良し悪しは人が見る）: 近傍辺の伸び p99・`> 1.8` 倍の裂け数・`< 0.4` 倍のつぶれ数（部位別）、部位の体積比（共分散、`>1` ふくらみ・`<1` しぼみ）、接地後に床より 5 mm 下の点数、手と胴の接触の増分、隣接フレーム間の最大移動（身長比）、左右の比。
-- 各フレームのボーン姿勢を `qa/basic_motion_poses.npz` に保存する（ウェイトの再調整に使う）。
+- **4c / 4d / 4e の発動基準（条件に該当したら必須・スキップ禁止）**:
+  1. **装飾品・垂れ物（カバン・ポーチ・ランタン・下げ飾り・長いリボン・触手・背負い物など）があるキャラ**: **4d（剛体化）→ 4c（`--lock-labels` リウェイト）→ 4e（ケージ骨）を必須実行**。
+  2. **装飾品がないキャラでも、4b のいずれかの動作で `torn_edges_gt1p8_max > 2,000` または `stretch_p99_max > 3.0` がある場合**: **4c（リウェイト）を必須実行**。
+  3. **広袖（振り袖）・長い羽織・ロングスカート等の連続布で、4c 後も `stretch_p99_max > 5.0` や腕上げ時の粉々裂けが残る場合**: 4c の微小勾配更新だけでは胴・腕・脚の初期ウェイト境界の裂けは直らない。そのまま「完了」とせず、原因（初期ウェイトの境界・袖の分離要否）を特定して追加対策またはユーザーへ方針確認する。
 
-### 4c. 基本動作セットでウェイトを再調整する（任意）
+### 4c. 基本動作セットでウェイトを再調整する（条件該当時必須）
 
 - [refine_skin_weights.py](../scripts/refine_skin_weights.py) が `qa/basic_motion_poses.npz` の姿勢を使い、近傍辺の伸びが大きいフレーム（最大 36 枚・1 動作 4 枚まで）でウェイトを最適化する。
   `python refine_skin_weights.py --config <character_config.json> --spark-dir <spark_demo>`
@@ -50,7 +57,7 @@
 - `v1/` へは、step7 を `--skin-bin <採った bin>` 付きで回すと `skin_weights.npz` に入る（ケージまで進めたときは 4e の `--cages` で入る。[package_v1_spec.md](./package_v1_spec.md) の 1b）。付けなければ v1 は調和ウェイトのまま。
 - 装飾品があるキャラは、先に 4d で装飾品を剛体にしてから、そのウェイトを出発点に `--lock-labels` を付けて再調整する。ケージ式（4e）は、再調整の後に最後に掛ける。
 
-### 4d. 装飾品の剛体ウェイト（カバン・ランタン・タンクなど、任意）
+### 4d. 装飾品の剛体ウェイト（カバン・ランタン・タンク・下げ飾り・長いリボン等、該当キャラは必須）
 
 - 体に付いた硬い小物は、調和ウェイトのままだと下の骨の混ぜ合わせ（例: `spine_lower 0.6 + thigh_R 0.2 + shin_R 0.14`）になり、脚と一緒に曲がって裂ける。4c の再調整だけでは装飾品の数値が悪化することがある。
 - [rigidify_accessories.py](../scripts/rigidify_accessories.py) が装飾品の全点に **同じウェイト**（DQS で 1 つの剛体変換）を与え、体と接する薄い帯（`blend_width`、既定 0.015）だけ体のウェイトへなめらかにつなぐ。
@@ -75,7 +82,7 @@
   （ラベル `> 0` の点は動かさない。採否に「各装飾品に触れる辺の裂けが増えない」が加わる。報告は `qa/skin_refine_report_body_skin_acc_refined.json`）
 - `render_basic_motion_set.py --skin-bin body_skin_acc_refined.bin --tag _acc` で撮り直す。`accessory_labels.npy` があると `qa/basic_motion_metrics_acc.json` の各動作に `accessory` の数値（装飾品の内側の辺の伸び p99・bad 辺数、体との継ぎ目の裂け・つぶれ）が入る。内側は剛体なので約 1.0 になる。継ぎ目の裂けは、脚が装飾品から離れる動き（もも上げ・脚の横上げ）で増えることがある。
 
-### 4e. ケージ骨で装飾品を脚・腕から押し出す（任意、4d の後）
+### 4e. ケージ骨で装飾品を脚・腕から押し出す（4d の後、揺れ・垂れ物があるキャラは必須）
 
 - 4d の剛体の装飾品は、脚・腕が振られると中へめり込む。ケージ式は装飾品ごとに **専用の骨**（`cage_<name>`、体の骨の後ろに追加）を足し、毎フレーム、吊り点（pivot）まわりの回転で手足のカプセルから押し出す。装飾品は 1 つの剛体のまま曲がらず、揺れて逃げるだけ。慣性はなく準静的。
 - 処理は [accessory_cage.py](../scripts/accessory_cage.py)。基本の変換は 4d と同じ（base ウェイトの DQS）。その上で、カプセルへの食い込み（静止時からの増分）＋ばね＋前フレームとの差（減衰）を最小にする回転を L-BFGS-B で求める。上限は `max_deg`。カプセルは手足の骨（thigh・shin・foot・upper_arm・forearm・hand）で、半径は静止の点の距離 p60。
@@ -111,8 +118,17 @@
   - `deg_max`: 最大の回転角
   - `pen_pts_before/after_max`: 押し出す前と後の、食い込み点数の最大
   - `pen_depth_before/after_max`: 同じく、食い込みの深さの最大
-- 押し出しを撮れるのは `render_basic_motion_set.py` だけ。`render_standard_qa_video.py` はケージ骨を知らない。
-- `v1/` パッケージへは、最後に step7 を `--cages <bin>_cages.json` 付きで回して書き出す（`rig_cage_bones.json`・`skin_weights_cage.npz`。`skin_weights.npz` も bin の値になる。中身は [package_v1_spec.md](./package_v1_spec.md) の 1b）。毎フレームの押し出しは実行側が行う。
+- `render_standard_qa_video.py` も `--skin-bin` と `--cages`（`<bin>_cages.json` 自動解決）に対応しており、4c/4d/4e の確定ウェイト＆ケージ骨の押し出しを反映した標準 QA 動画（`05_rig/check.mp4`）を直接撮影できる。
+- **4f. 確定ウェイト＆ケージでの最終検証動画撮影（必須・Gate 4）**:
+  4c/4d/4e で確定した `<最終bin>`（例: `body_skin_cage.bin`、ケージ不要時は `body_skin_refined.bin` または `body_skin.bin`）を使って、**必ず標準 QA 動画（`check.mp4`）と基本動作セットの両方を同じ確定ウェイト＆ケージで撮影**する：
+  ```powershell
+  python scripts/render_basic_motion_set.py --config <cfg> --spark-dir <spark_demo> --skin-bin <最終bin> --tag _final
+  python scripts/render_standard_qa_video.py --config <cfg> --spark-dir <spark_demo> --skin-bin <最終bin>
+  ```
+  - `render_standard_qa_video.py` は `05_rig/check.mp4` を自動更新し、使用した `head_ply` / `skin_bin` / `cages_json` / `eye_preset` を `qa/standard_qa_suite_meta.json` に記録する。
+  - `verify_gate.py --gate 4 --video 05_rig/check.mp4 --num-segments <N> --min-seg-sec 2.0 --out-dir qa` を実行し、独立 QA・人間確認は **必ず確定ウェイト＆ケージが反映された `.mp4` 本体** で行う。
+- **4g. `v1/` パッケージ凍結**:
+  最後に `step7_build_v1_package.py --cages <bin>_cages.json`（ケージなし時は `--skin-bin <最終bin>`）で `v1/` に書き出し、`05_rig/v1/` へ同期する（`rig_cage_bones.json`・`skin_weights_cage.npz`・`skin_weights.npz`。詳細は [package_v1_spec.md](./package_v1_spec.md) の 1b）。毎フレームの押し出しは実行側が行う。
 - 実測（深海郵便配達員、判定ではなく数値だけ）: 凸包への食い込み点数（剛体 → ケージ）。
   - カバン: 54613 → 42508
   - ランタン: 29004 → 23442

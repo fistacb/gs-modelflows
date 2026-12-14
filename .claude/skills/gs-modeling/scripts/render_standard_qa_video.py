@@ -12,6 +12,7 @@ using Spark GPU SplatSkinning (`capture.mjs anim`) with ZERO per-frame full-body
 import argparse
 import json
 import math
+import shutil
 import subprocess
 import sys
 import time
@@ -24,6 +25,8 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 from config_loader import load_config
 from ply_io import read_ply, write_ply
+from eye_presets import get_eye_preset
+from accessory_cage import CageSolver, load_cages
 from step4b_eyelid_shell_test import detect_lash_ceiling_dz, build_eyelid_shell
 from procedural_mouth import (
     MOUTH_PRESETS,
@@ -33,6 +36,7 @@ from procedural_mouth import (
 )
 from harmonic_dqs import (
     SH_C0,
+    _is_legacy_humanoid_skeleton,
     add_forearm_twist_bones,
     axis_angle,
     blender_rigid_to_spark_qp,
@@ -78,6 +82,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True)
     ap.add_argument("--spark-dir", required=True, help="Path to spark_demo directory containing capture.mjs")
+    ap.add_argument("--head-ply", default=None, help="Optional carved head PLY (auto-resolves 04_face/head_base.ply -> newest of step3_carved*.ply)")
+    ap.add_argument("--landmarks", default=None, help="Optional 01_input/landmarks.json for data-driven mouth Z anchoring")
+    ap.add_argument("--skin-bin", default=None,
+                    help="Existing skin weight bin inside frames/qa_suite_<asset>_anim/ (e.g. body_skin_refined.bin or body_skin_cage.bin). Reuses body_base.ply so refined/cage weights are rendered.")
+    ap.add_argument("--cages", default=None,
+                    help="Cage json from rigidify_accessories.py. Default: <skin_bin stem>_cages.json if present when --skin-bin is used.")
+    ap.add_argument("--tag", default="", help="Optional output suffix for mp4/sheet/meta (e.g. _cage). Empty updates canonical check.mp4.")
+    ap.add_argument("--prepare-only", action="store_true",
+                    help="Only generate body_base.ply, initial body_skin.bin, rest_eyes_mouth.ply, and base anim.json without rendering video.")
+    ap.add_argument("--no-check-mp4", action="store_true", help="Do not copy rendered MP4 to 05_rig/check.mp4.")
     ap.add_argument("--skip-render", action="store_true")
     args = ap.parse_args()
 
@@ -97,7 +111,21 @@ def main():
     bones = add_forearm_twist_bones(skel_v1["bones"])
     order = build_fk_hierarchy(bones)
 
-    head_pol, _ = read_ply(work / "outputs" / "step3_carved_head_polished.ply")
+    # Resolve carved head PLY dynamically without hardcoding a stale filename
+    if args.head_ply:
+        head_ply_path = Path(args.head_ply)
+    else:
+        cands = [
+            work / "04_face" / "head_base.ply",
+            work / "outputs" / "step3_carved.ply",
+            work / "outputs" / "step3_carved_head_polished.ply",
+        ]
+        existing = [p for p in cands if p.exists()]
+        if not existing:
+            raise FileNotFoundError(f"No carved head PLY found among: {cands}")
+        head_ply_path = existing[0] if (work / "04_face" / "head_base.ply").exists() else max(existing, key=lambda p: p.stat().st_mtime)
+    print(f"[StandardQA-GPU] Using head PLY: {head_ply_path}", flush=True)
+    head_pol, _ = read_ply(head_ply_path)
     eye_L_loc, _ = read_ply(work / "outputs" / "step4_eye_L_local.ply")
     eye_R_loc, _ = read_ply(work / "outputs" / "step4_eye_R_local.ply")
 
@@ -114,8 +142,19 @@ def main():
     eL = eye_L_loc.copy(); eL["x"] += pL[0]; eL["y"] += pL[1]; eL["z"] += pL[2]
     eR = eye_R_loc.copy(); eR["x"] += pR[0]; eR["y"] += pR[1]; eR["z"] += pR[2]
 
-    # Detect & carve procedural mouth pocket (character-agnostic, relative luminance)
+    # Detect & carve procedural mouth pocket (character-agnostic, anchored to 2D landmarks & config palette when present)
     mouth_meta = detect_mouth_landmarks(head_pol, face_cx, z_eye, sy, D_eye, eyeball_r)
+    lm_path = Path(args.landmarks) if args.landmarks else (work / "01_input" / "landmarks.json")
+    if lm_path.exists():
+        try:
+            lm_marks = json.loads(lm_path.read_text(encoding="utf-8")).get("marks", {})
+            if "mouth" in lm_marks:
+                zmin_h, zmax_h = float(head_pol["z"].min()), float(head_pol["z"].max())
+                mouth_meta["center"][2] = zmin_h + float(lm_marks["mouth"]["t"]) * (zmax_h - zmin_h)
+        except Exception:
+            pass
+    if cfg.get("colors", {}).get("lip_line_rgb") is not None:
+        mouth_meta["lip_rgb"] = list(cfg["colors"]["lip_line_rgb"])
     head_pol_mouth = carve_mouth_pocket(head_pol, mouth_meta)
     mouth_rest_closed = build_procedural_mouth(mouth_meta, 0.0, head_pol.dtype, width_scale=MOUTH_PRESETS["closed"][1], smile=MOUTH_PRESETS["closed"][2], roundness=MOUTH_PRESETS["closed"][3])
 
@@ -134,8 +173,72 @@ def main():
     eR_rot0 = np.column_stack([eR["rot_0"], eR["rot_1"], eR["rot_2"], eR["rot_3"]]).astype(np.float32)
     eR_rot0 /= np.maximum(np.linalg.norm(eR_rot0, axis=1, keepdims=True), 1e-8)
 
-    print("[StandardQA-GPU] Computing Harmonic Heat-Diffusion DQS weights (with rigid cranium)...", flush=True)
-    skin_bones, W = compute_harmonic_skin_weights(body_xyz, bones, np.ones(n_body, dtype=bool))
+    anim_tag = f"qa_suite_{asset_id}_anim"
+    anim_dir = spark / "frames" / anim_tag
+    anim_dir.mkdir(parents=True, exist_ok=True)
+
+    skin_bin_name = "body_skin.bin"
+    cage_path = None
+    cages = []
+    cage = None
+    bones_spk = bones
+
+    if args.skin_bin:
+        skin_bin_path = Path(args.skin_bin)
+        if not skin_bin_path.is_absolute():
+            skin_bin_path = anim_dir / skin_bin_path
+        if not skin_bin_path.exists():
+            sys.exit(f"[StandardQA-GPU] --skin-bin not found: {skin_bin_path}")
+        if skin_bin_path.parent.resolve() != anim_dir.resolve():
+            dst_bin = anim_dir / skin_bin_path.name
+            shutil.copy2(skin_bin_path, dst_bin)
+            skin_bin_path = dst_bin
+        skin_bin_name = skin_bin_path.name
+
+        if _is_legacy_humanoid_skeleton(bones):
+            body_bones = [b for b in bones if b not in ("root", "eye_L", "eye_R")]
+        else:
+            body_bones = [b for b, bd in bones.items() if b not in ("root", "eye_L", "eye_R") and not bd.get("non_deforming", False)]
+
+        packed = np.fromfile(skin_bin_path, dtype=np.uint16).reshape(-1, 4)
+        if len(packed) != n_body:
+            sys.exit(
+                f"[StandardQA-GPU] {skin_bin_name} splat count ({len(packed)}) != head_pol_mouth ({n_body}). "
+                f"Re-run --prepare-only and skin refinement on the current head PLY."
+            )
+        cage_cand = Path(args.cages) if args.cages else (skin_bin_path.parent / f"{skin_bin_path.stem}_cages.json")
+        if cage_cand.exists():
+            cage_path = cage_cand
+            cages = load_cages(cage_path)
+        skin_bones = list(body_bones) + [c["bone"] for c in cages]
+        n_b = len(skin_bones)
+        if int((packed >> 8).max()) >= n_b:
+            sys.exit(
+                f"[StandardQA-GPU] {skin_bin_name} uses bone index {int((packed >> 8).max())} >= {n_b}; "
+                f"pass --cages <cages.json>"
+            )
+        W = np.zeros((n_body, n_b), np.float32)
+        for k in range(4):
+            idx = (packed[:, k] >> 8).astype(np.int64)
+            wv = (packed[:, k] & 255).astype(np.float32)
+            np.add.at(W, (np.arange(n_body), np.clip(idx, 0, n_b - 1)), np.where(idx < n_b, wv, 0.0))
+        W /= np.maximum(W.sum(axis=1, keepdims=True), 1e-8)
+        if cages:
+            cage = CageSolver(cages, bones, body_bones, body_xyz, W)
+            bones_spk = dict(bones)
+            for c in cages:
+                bones_spk[c["bone"]] = {"head": c["pivot"]}
+            print(
+                f"[StandardQA-GPU] Loaded {skin_bin_name} + cages {[c['bone'] for c in cages]} "
+                f"({len(cage.caps)} limb capsules)",
+                flush=True,
+            )
+        else:
+            print(f"[StandardQA-GPU] Loaded refined skin weights from {skin_bin_name} ({len(skin_bones)} bones)", flush=True)
+    else:
+        print("[StandardQA-GPU] Computing Harmonic Heat-Diffusion DQS weights (with rigid cranium)...", flush=True)
+        skin_bones, W = compute_harmonic_skin_weights(body_xyz, bones, np.ones(n_body, dtype=bool))
+        body_bones = list(skin_bones)
 
     # Exact chin DQS anchor weights for mouth lockstep tracking
     m_ctr = np.asarray(mouth_meta["center"], dtype=np.float32)
@@ -183,13 +286,13 @@ def main():
     )
     skin_xyz = body_xyz[skin_mask]
     skin_fdc = body_fdc[skin_mask]
-    # Sample pure cheek skin strictly below eyes with warm R > B hue so white/pink bangs never contaminate eyelid color
+    # Sample pure cheek skin strictly below eyes using data-driven skin_rgb distance (works for any skin tone)
     pure_cheek = (
         (body_op > 0.30)
         & (np.abs(body_xyz[:, 0] - face_cx) < 0.65 * D_eye)
         & (body_xyz[:, 2] > z_eye - 0.55 * D_eye) & (body_xyz[:, 2] < z_eye - 0.14 * D_eye)
         & (body_xyz[:, 1] < sy + 0.025)
-        & (body_rgb[:, 0] > body_rgb[:, 2] + 0.07)
+        & (np.linalg.norm(body_rgb - skin_rgb[None, :], axis=1) < 0.14)
         & (lum > skin_lum * 0.85)
     )
     if pure_cheek.sum() >= 10:
@@ -215,32 +318,69 @@ def main():
     drop_delta = max(0.0, 62.0 - arm_drop_rest_deg)
     h_hd_rest = np.asarray(bones["head"]["head"], np.float32)
 
-    # Write GPU base body PLY ONCE + skin weights ONCE + resting eyes/lashes/mouth ONCE
-    anim_tag = f"qa_suite_{asset_id}_anim"
-    anim_dir = spark / "frames" / anim_tag
-    anim_dir.mkdir(parents=True, exist_ok=True)
-    write_ply(anim_dir / "body_base.ply", to_spark_ply(head_pol_mouth, body_xyz, body_rot))
-    (anim_dir / "body_skin.bin").write_bytes(pack_spark_skin_weights(W).tobytes())
+    # Resolve character eye preset from config + skeleton (never falls back to hardcoded doll!)
+    eye_style = skel_v2.get("eye_style") or {}
+    eye_preset_name, eye_preset_params = get_eye_preset(cfg, eye_style)
+    print(f"[StandardQA-GPU] Eye preset: {eye_preset_name} (open_eyelid_mask={eye_preset_params.get('open_eyelid_mask')})", flush=True)
 
-    eye_style = skel_v2.get("eye_style")
+    # Clear stray foreground skin splats inside the open eye slit for open-mask styles (e.g. anime_sharp)
+    if bool(eye_preset_params.get("open_eyelid_mask", False)):
+        sp_r_body = np.maximum(np.exp(head_pol_mouth["scale_0"]), np.exp(head_pol_mouth["scale_2"]))
+        for pos_e, sc_c in ((pL, surf_L), (pR, surf_R)):
+            dx_a = (body_xyz[:, 0] - sc_c[0]) / max(rx_e * 0.92, 1e-5)
+            dz_a = body_xyz[:, 2] - sc_c[2]
+            y_eye_front = float(pos_e[1]) - eyeball_r
+            in_slit_veil = (
+                (np.abs(dx_a) <= 1.0)
+                & (dz_a + sp_r_body * 1.6 >= lash_top_bot[1] * 0.90)
+                & (dz_a - sp_r_body * 1.2 <= lash_top_bot[0] * 0.90)
+                & (body_xyz[:, 1] <= y_eye_front + eyeball_r * 0.35)
+                & (body_xyz[:, 1] >= y_eye_front - max(eyeball_r * 1.20, 0.009))
+                & (skin_mask | (lum > 0.45))
+            )
+            head_pol_mouth["opacity"][in_slit_veil] = -12.0
+
+    # Write GPU base body PLY + resting eyes/lashes/mouth (and initial body_skin.bin when not reusing --skin-bin)
+    if not args.skin_bin or not (anim_dir / "body_base.ply").exists():
+        write_ply(anim_dir / "body_base.ply", to_spark_ply(head_pol_mouth, body_xyz, body_rot))
+    if not args.skin_bin:
+        (anim_dir / "body_skin.bin").write_bytes(pack_spark_skin_weights(W).tobytes())
+
     head_ref_xyz = body_xyz[body_op > 0.30]
     open_lash_L = build_eyelid_shell(
         pL, surf_L, skin_xyz, skin_fdc, skin_scale_med, 0.0, head_pol.dtype,
-        rx_rz=(rx_e, rz_e), lash_top_bot=lash_top_bot, dz_top_cap=dz_cap_L,
-        face_quad_coef=skel_v2["bones"]["eye_L"]["meta"].get("face_quad_coef"), always_draw_lash=True,
-        eye_style=eye_style, eye_radius=eyeball_r, ref_xyz=head_ref_xyz,
+        rx_rz=(rx_e, rz_e), lash_top_bot=lash_top_bot, lash_rgb=cfg.get("colors", {}).get("lash_rgb"),
+        dz_top_cap=dz_cap_L, face_quad_coef=skel_v2["bones"]["eye_L"]["meta"].get("face_quad_coef"),
+        always_draw_lash=True, eye_style=eye_style, eye_radius=eyeball_r, ref_xyz=head_ref_xyz,
+        side="eye_L", preset_params=eye_preset_params,
     )
     open_lash_R = build_eyelid_shell(
         pR, surf_R, skin_xyz, skin_fdc, skin_scale_med, 0.0, head_pol.dtype,
-        rx_rz=(rx_e, rz_e), lash_top_bot=lash_top_bot, dz_top_cap=dz_cap_R,
-        face_quad_coef=skel_v2["bones"]["eye_R"]["meta"].get("face_quad_coef"), always_draw_lash=True,
-        eye_style=eye_style, eye_radius=eyeball_r, ref_xyz=head_ref_xyz,
+        rx_rz=(rx_e, rz_e), lash_top_bot=lash_top_bot, lash_rgb=cfg.get("colors", {}).get("lash_rgb"),
+        dz_top_cap=dz_cap_R, face_quad_coef=skel_v2["bones"]["eye_R"]["meta"].get("face_quad_coef"),
+        always_draw_lash=True, eye_style=eye_style, eye_radius=eyeball_r, ref_xyz=head_ref_xyz,
+        side="eye_R", preset_params=eye_preset_params,
     )
     rest_eyes_mouth = np.concatenate([eL, eR, open_lash_L, open_lash_R, mouth_rest_closed], axis=0)
     rem_xyz = np.column_stack([rest_eyes_mouth["x"], rest_eyes_mouth["y"], rest_eyes_mouth["z"]]).astype(np.float32)
     rem_rot = np.column_stack([rest_eyes_mouth["rot_0"], rest_eyes_mouth["rot_1"], rest_eyes_mouth["rot_2"], rest_eyes_mouth["rot_3"]]).astype(np.float32)
     rem_rot /= np.maximum(np.linalg.norm(rem_rot, axis=1, keepdims=True), 1e-8)
     write_ply(anim_dir / "rest_eyes_mouth.ply", to_spark_ply(rest_eyes_mouth, rem_xyz, rem_rot))
+
+    if args.prepare_only:
+        base_manifest = {
+            "basePly": f"frames/{anim_tag}/body_base.ply",
+            "skinBin": f"frames/{anim_tag}/{skin_bin_name}",
+            "numBones": len(body_bones),
+            "frames": [],
+        }
+        (anim_dir / "anim.json").write_text(json.dumps(base_manifest), encoding="utf-8")
+        print(
+            f"[StandardQA-GPU] --prepare-only done: {anim_dir / 'body_base.ply'}, {skin_bin_name}, "
+            f"rest_eyes_mouth.ply ({len(body_bones)} body bones, {time.perf_counter() - t0_all:.2f}s)",
+            flush=True,
+        )
+        return
 
     # Auto-adapt camera distance & target to actual head/hat top Z so hair ornaments/hats never clip top border
     z_top_head = float(np.percentile(body_xyz[op_body, 2], 99.8))
@@ -256,6 +396,8 @@ def main():
     t_prep0 = time.perf_counter()
 
     # --- PART 1: FACE, EYES & MOUTH (66 frames @ 12fps = 5.5s) ---
+    if cage is not None:
+        cage.reset()
     vowel_seq = ["closed", "A", "I", "U", "E", "O", "smile", "closed"]
     for fi in range(66):
         head_yaw, bL, bR, locked = 0.0, 0.0, 0.0, False
@@ -300,12 +442,14 @@ def main():
                 m_round = p0[3] * (1.0 - frac) + p1[3] * frac
 
         world = compute_fk_transforms(bones, order, {"neck": euler_xyz(0, 0, 0.35 * head_yaw), "head": euler_xyz(0, 0, 0.65 * head_yaw)})
+        if cage is not None:
+            cage.solve(world)
         R_hd, h_hd, _ = world["head"]
 
         dyn_parts, dyn_xyz_list, dyn_rot_list = [], [], []
-        for bv, e_raw, e_xyz, e_rot, c_e, sc, dz_cap, q_coef in (
-            (bL, eL, eL_xyz0, eL_rot0, pL, surf_L, dz_cap_L, skel_v2["bones"]["eye_L"]["meta"].get("face_quad_coef")),
-            (bR, eR, eR_xyz0, eR_rot0, pR, surf_R, dz_cap_R, skel_v2["bones"]["eye_R"]["meta"].get("face_quad_coef")),
+        for side_name, bv, e_raw, e_xyz, e_rot, c_e, sc, dz_cap, q_coef in (
+            ("eye_L", bL, eL, eL_xyz0, eL_rot0, pL, surf_L, dz_cap_L, skel_v2["bones"]["eye_L"]["meta"].get("face_quad_coef")),
+            ("eye_R", bR, eR, eR_xyz0, eR_rot0, pR, surf_R, dz_cap_R, skel_v2["bones"]["eye_R"]["meta"].get("face_quad_coef")),
         ):
             c_w = h_hd + R_hd @ (c_e - h_hd_rest)
             if locked:
@@ -322,12 +466,13 @@ def main():
                 e_fd["opacity"] = e_fd["opacity"] * (1.0 - occ) - 14.0 * occ
             dyn_parts.append(e_fd); dyn_xyz_list.append(xyz_w); dyn_rot_list.append(rot_w)
 
-            # Always draw single-source upper eyelash (and skin curtain only when bv > 0.03) so open eyes stay crisp
+            # Always draw single-source upper eyelash (and skin curtain via eye_preset_params) so open eyes stay crisp
             lid = build_eyelid_shell(
                 c_e, sc, skin_xyz, skin_fdc, skin_scale_med, bv, head_pol.dtype,
-                rx_rz=(rx_e, rz_e), lash_top_bot=lash_top_bot, dz_top_cap=dz_cap,
-                face_quad_coef=q_coef, always_draw_lash=True,
+                rx_rz=(rx_e, rz_e), lash_top_bot=lash_top_bot, lash_rgb=cfg.get("colors", {}).get("lash_rgb"),
+                dz_top_cap=dz_cap, face_quad_coef=q_coef, always_draw_lash=True,
                 eye_style=eye_style, eye_radius=eyeball_r, ref_xyz=head_ref_xyz,
+                side=side_name, preset_params=eye_preset_params,
             )
             if len(lid) > 0:
                 l_xyz = np.column_stack([lid["x"], lid["y"], lid["z"]]).astype(np.float32)
@@ -350,12 +495,16 @@ def main():
         anim_frames.append({
             "png": f"face-{fi:04d}.png",
             "camera": cam_face,
-            "bones": fk_to_spark_bones(bones, skin_bones, world),
+            "bones": fk_to_spark_bones(bones_spk, skin_bones, world),
             "extraPly": [rel_dyn],
         })
 
     # --- PART 2: SHOULDER & ARM ROM (36 frames @ 12fps = 3.0s, ZERO per-frame PLY writes!) ---
+    if cage is not None:
+        cage.reset()
     for fi in range(36):
+        if cage is not None and fi in (9, 18, 27):
+            cage.reset()
         if fi < 9:
             a = math.sin((fi / 8.0) * math.pi)
             lr = {
@@ -399,18 +548,24 @@ def main():
                 "upper_arm_R": euler_xyz(0, -0.80 * drop_delta, 0),
             }
         world = compute_fk_transforms(bones, order, lr)
+        if cage is not None:
+            cage.solve(world)
         R_hd, h_hd, _ = world["head"]
         t_hd = h_hd - (R_hd @ h_hd_rest)
         anim_frames.append({
             "png": f"sh-{fi:04d}.png",
             "camera": cam_sh,
-            "bones": fk_to_spark_bones(bones, skin_bones, world),
+            "bones": fk_to_spark_bones(bones_spk, skin_bones, world),
             "extraPly": [f"frames/{anim_tag}/rest_eyes_mouth.ply"],
             "extraTransforms": [blender_rigid_to_spark_qp(R_hd, t_hd)],
         })
 
     # --- PART 3: FULL-BODY LOCOMOTION (48 frames @ 12fps = 4.0s, ZERO per-frame PLY writes!) ---
+    if cage is not None:
+        cage.reset()
     for fi in range(48):
+        if cage is not None and fi in (16, 32):
+            cage.reset()
         air = 0.0
         arm_hang = max(18.0, 66.0 - arm_drop_rest_deg)
         if fi < 16:
@@ -460,6 +615,8 @@ def main():
                 "clavicle_R": euler_xyz(0, -0.15 * ay, 0), "upper_arm_R": euler_xyz(ax, -0.85 * ay, 0), "forearm_R": axis_angle(e_elbow_R, el),
             }
         w0 = compute_fk_transforms(bones, order, lr)
+        if cage is not None:
+            cage.solve(w0)
         foot_def, _ = deform_dqs(foot_xyz, foot_rot, skin_bones, foot_W, w0, foot_mask)
         dz_g = (rest_foot_z - float(np.percentile(foot_def[:, 2], 6.0))) + air
         R_hd, h_hd, _ = w0["head"]
@@ -467,26 +624,35 @@ def main():
         anim_frames.append({
             "png": f"loco-{fi:04d}.png",
             "camera": cam_loco,
-            "bones": fk_to_spark_bones(bones, skin_bones, w0, dz_offset=dz_g),
+            "bones": fk_to_spark_bones(bones_spk, skin_bones, w0, dz_offset=dz_g),
             "extraPly": [f"frames/{anim_tag}/rest_eyes_mouth.ply"],
             "extraTransforms": [blender_rigid_to_spark_qp(R_hd, t_hd)],
         })
 
+    tag = args.tag
     anim_manifest = {
         "basePly": f"frames/{anim_tag}/body_base.ply",
-        "skinBin": f"frames/{anim_tag}/body_skin.bin",
+        "skinBin": f"frames/{anim_tag}/{skin_bin_name}",
         "numBones": len(skin_bones),
         "defaultCamera": cam_face,
         "frames": anim_frames,
     }
-    (anim_dir / "anim.json").write_text(json.dumps(anim_manifest), encoding="utf-8")
-    print(f"[StandardQA-GPU] Prepared {len(anim_frames)}-frame GPU anim manifest in {time.perf_counter() - t_prep0:.2f}s.", flush=True)
+    manifest_name = f"anim_qa{tag}.json" if (args.skin_bin or tag) else "anim.json"
+    (anim_dir / manifest_name).write_text(json.dumps(anim_manifest), encoding="utf-8")
+    if not (anim_dir / "anim.json").exists():
+        (anim_dir / "anim.json").write_text(json.dumps({
+            "basePly": f"frames/{anim_tag}/body_base.ply",
+            "skinBin": f"frames/{anim_tag}/body_skin.bin",
+            "numBones": len(body_bones),
+            "frames": [],
+        }), encoding="utf-8")
+    print(f"[StandardQA-GPU] Prepared {len(anim_frames)}-frame GPU anim manifest ({manifest_name}, skin={skin_bin_name}, cages={len(cages)}) in {time.perf_counter() - t_prep0:.2f}s.", flush=True)
 
-    render_dest = f"renders_{anim_tag}"
+    render_dest = f"renders_{anim_tag}{tag}"
     if not args.skip_render:
         t_r0 = time.perf_counter()
         subprocess.run(
-            ["node", "capture.mjs", "anim", render_dest, f"frames/{anim_tag}/anim.json"],
+            ["node", "capture.mjs", "anim", render_dest, f"frames/{anim_tag}/{manifest_name}"],
             cwd=str(spark),
             check=True,
         )
@@ -516,9 +682,17 @@ def main():
         lbl = "3A. WALK" if i < 16 else ("3B. RUN" if i < 32 else "3C. JUMP")
         all_frames.append(add_banner(im, f"{lbl}  [{i:02d}/47]", font))
 
-    mp4_out = exports / f"{asset_id}_standard_qa_suite.mp4"
+    mp4_out = exports / f"{asset_id}_standard_qa_suite{tag}.mp4"
     iio.imwrite(mp4_out, np.stack([np.asarray(fr) for fr in all_frames], axis=0), fps=12, codec="libx264")
     print(f"Saved All-in-One GPU QA Suite Video -> {mp4_out} ({len(all_frames)}f @ 12fps = {len(all_frames)/12:.1f}s | total {time.perf_counter()-t0_all:.2f}s)", flush=True)
+
+    check_mp4_path = None
+    if not args.no_check_mp4 and not tag:
+        rig_dir = work / "05_rig"
+        rig_dir.mkdir(parents=True, exist_ok=True)
+        check_mp4_path = rig_dir / "check.mp4"
+        shutil.copy2(mp4_out, check_mp4_path)
+        print(f"Updated canonical verification video -> {check_mp4_path}", flush=True)
 
     kf = [
         (rdir / "face-0004.png", "1A.BLINK"),
@@ -539,9 +713,24 @@ def main():
     for idx, (p, lbl) in enumerate(kf):
         r, c = divmod(idx, 4)
         sheet.paste(add_banner(Image.open(p), lbl, font_s), (c * 640, r * 640))
-    sheet_out = qa_dir / "qa_standard_suite_sheet.png"
+    sheet_out = qa_dir / f"qa_standard_suite_sheet{tag}.png"
     sheet.save(sheet_out)
     print(f"Saved All-in-One QA Contact Sheet -> {sheet_out}", flush=True)
+
+    meta_out = qa_dir / f"standard_qa_suite_meta{tag}.json"
+    meta_out.write_text(json.dumps({
+        "asset_id": asset_id,
+        "head_ply": str(head_ply_path),
+        "skin_bin": skin_bin_name,
+        "cages_json": str(cage_path) if cage_path else None,
+        "cage_bones": [c["bone"] for c in cages],
+        "num_bones": len(skin_bones),
+        "eye_preset": eye_preset_name,
+        "mp4": str(mp4_out),
+        "check_mp4": str(check_mp4_path) if check_mp4_path else None,
+        "sheet": str(sheet_out),
+    }, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"Saved QA Provenance Meta -> {meta_out}", flush=True)
 
 
 if __name__ == "__main__":
