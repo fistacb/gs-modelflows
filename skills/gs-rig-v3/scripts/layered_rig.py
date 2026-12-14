@@ -1520,7 +1520,7 @@ def auto_repair_weights(rig: dict) -> dict:
                         # Leg-barrier guard: below hip level, never rebind across center_x onto the opposite leg!
                         bnames_l = rig["bone_names"]
                         cx_l = float(rig["center_x"])
-                        leg_y_l = min(float(rig["bones"]["hip_R"]["head"][1]), float(rig["bones"]["hip_L"]["head"][1]))
+                        leg_y_l = min(float(rig["bones"]["hip_R"]["pos"][1]), float(rig["bones"]["hip_L"]["pos"][1]))
                         if float(np.median(p[isl_g, 1])) > leg_y_l:
                             opp_bones = ("hip_L", "knee_L") if float(np.median(p[isl_g, 0])) < cx_l else ("hip_R", "knee_R")
                             for ob in opp_bones:
