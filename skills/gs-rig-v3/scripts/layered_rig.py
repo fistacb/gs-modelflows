@@ -241,6 +241,7 @@ def solve_harmonic_weights(
     bones: dict,
     cx: float,
     leg_y: float,
+    neck_top: float | None = None,
     max_edge: float = 14.0,
     px_unit: float = 1.0,
 ) -> np.ndarray:
@@ -261,11 +262,26 @@ def solve_harmonic_weights(
 
     # Anatomical edge barriers:
     # 1) Never connect lower arms (below shoulder) directly to torso/skirt
-    sh_y = 0.5 * (bones["shoulder_R"]["pos"][1] + bones["shoulder_L"]["pos"][1]) + 10.0 * u
+    sh_y = 0.5 * (bones["shoulder_R"]["pos"][1] + bones["shoulder_L"]["pos"][1])
+    ch_y = bones["chest"]["pos"][1]
+    pel_y = bones["pelvis"]["pos"][1]
+    hip_y = 0.5 * (bones["hip_R"]["pos"][1] + bones["hip_L"]["pos"][1])
+    knee_y = 0.5 * (bones["knee_R"]["pos"][1] + bones["knee_L"]["pos"][1])
+    head_y = bones["neck"]["pos"][1]
+    sh_R_x, sh_L_x = bones["shoulder_R"]["pos"][0], bones["shoulder_L"]["pos"][0]
+    el_R_x, el_L_x = bones["elbow_R"]["pos"][0], bones["elbow_L"]["pos"][0]
+
+    # Joint-band margins derived from actual measured bone segment lengths (adapts to chibi & tall proportions)
+    tor_m = max(0.15 * abs(pel_y - ch_y), 1.0)
+    leg_m = max(0.15 * abs(knee_y - hip_y), 1.0)
+    arm_mR = max(0.15 * abs(sh_R_x - el_R_x), 1.0)
+    arm_mL = max(0.15 * abs(el_L_x - sh_L_x), 1.0)
+
+    sh_bar_y = sh_y + 0.5 * tor_m
     is_aR = m_arm_R[idx]
     is_aL = m_arm_L[idx]
     arm_cross = ((is_aR[src] != is_aR[dst]) | (is_aL[src] != is_aL[dst])) & (
-        (ps[src, 1] > sh_y) | (ps[dst, 1] > sh_y)
+        (ps[src, 1] > sh_bar_y) | (ps[dst, 1] > sh_bar_y)
     )
     # 2) Never connect left and right lower legs across center_x below leg_y
     leg_cross = (ps[src, 1] > leg_y) & (ps[dst, 1] > leg_y) & ((ps[src, 0] - cx) * (ps[dst, 0] - cx) < 0)
@@ -279,29 +295,24 @@ def solve_harmonic_weights(
     deg = np.asarray(A.sum(axis=1)).ravel()
     L = diags(deg) - A
 
-    # Dirichlet pin weights: strong in rigid body/limb cores (head, chest, pelvis, upper/lower arms, thighs, boots),
-    # softer only in narrow joint transition bands so seams stay smooth without rubbery jelly wobble!
-    pel_y = bones["pelvis"]["pos"][1]
-    hip_y = 0.5 * (bones["hip_R"]["pos"][1] + bones["hip_L"]["pos"][1])
-    knee_y = 0.5 * (bones["knee_R"]["pos"][1] + bones["knee_L"]["pos"][1])
-    head_y = bones["neck"]["pos"][1]
-    sh_R_x, sh_L_x = bones["shoulder_R"]["pos"][0], bones["shoulder_L"]["pos"][0]
-    el_R_x, el_L_x = bones["elbow_R"]["pos"][0], bones["elbow_L"]["pos"][0]
-
+    # Dirichlet pin weights: strong in rigid body/limb cores (head above chin/neck_top, chest, pelvis, arms, thighs, boots),
+    # softer only in narrow bone-derived joint transition bands so seams stay smooth without rubbery jelly wobble!
+    nk_top_pin = float(neck_top) if neck_top is not None else head_y
     pin = np.full(n, 0.35, dtype=float)
-    # Pin head & lower boots/shins solidly
-    pin[ps[:, 1] < head_y - 3.0 * u] = 12.0
-    pin[ps[:, 1] > knee_y + 3.0 * u] = 12.0
+    # Pin entire head/face above measured neck_top rigidly so face/chin never stretches
+    pin[ps[:, 1] <= nk_top_pin] = 16.0
+    # Pin lower boots/shins solidly below knee joint band
+    pin[ps[:, 1] > knee_y + leg_m] = 12.0
     # Pin upper arms & forearms solidly so arms don't bend like rubber hoses
-    pin[is_aR & (ps[:, 0] < sh_R_x - 3.0 * u)] = 4.0
-    pin[is_aL & (ps[:, 0] > sh_L_x + 3.0 * u)] = 4.0
-    pin[is_aR & (ps[:, 0] < el_R_x + 3.0 * u)] = 12.0
-    pin[is_aL & (ps[:, 0] > el_L_x - 3.0 * u)] = 12.0
+    pin[is_aR & (ps[:, 0] < sh_R_x - arm_mR)] = 4.0
+    pin[is_aL & (ps[:, 0] > sh_L_x + arm_mL)] = 4.0
+    pin[is_aR & (ps[:, 0] < el_R_x + arm_mR)] = 12.0
+    pin[is_aL & (ps[:, 0] > el_L_x - arm_mL)] = 12.0
     # Pin chest & pelvis cores
-    pin[(~is_aR) & (~is_aL) & (ps[:, 1] >= head_y + 5.0 * u) & (ps[:, 1] <= pel_y - 4.0 * u)] = 8.0
-    pin[(~is_aR) & (~is_aL) & (ps[:, 1] > pel_y - 4.0 * u) & (ps[:, 1] <= leg_y - 3.0 * u)] = 4.0
+    pin[(~is_aR) & (~is_aL) & (ps[:, 1] >= head_y + 0.5 * tor_m) & (ps[:, 1] <= pel_y - tor_m)] = 8.0
+    pin[(~is_aR) & (~is_aL) & (ps[:, 1] > pel_y - tor_m) & (ps[:, 1] <= leg_y - 0.5 * leg_m)] = 4.0
     # Pin thigh cores between hip and knee
-    pin[(~is_aR) & (~is_aL) & (ps[:, 1] >= hip_y + 4.0 * u) & (ps[:, 1] <= knee_y - 4.0 * u)] = 3.0
+    pin[(~is_aR) & (~is_aL) & (ps[:, 1] >= hip_y + leg_m) & (ps[:, 1] <= knee_y - leg_m)] = 3.0
 
     M = (L + diags(pin)).tocsc()
     rhs = (pin[:, None]) * W_init[idx]
@@ -309,10 +320,10 @@ def solve_harmonic_weights(
     if W_sol.ndim == 1:
         W_sol = W_sol[:, None]
     W_sol = np.clip(W_sol, 0.0, None)
-    # Enforce zero opposite-leg cross-bleed below leg_y + 8u so L/R boots never pull each other via pelvis U-turn
+    # Enforce zero opposite-leg cross-bleed below leg_y + leg_m so L/R boots never pull each other via pelvis U-turn
     bidx = {name: i for i, name in enumerate(bones.keys())}
-    r_leg = (ps[:, 1] > leg_y + 8.0 * u) & (ps[:, 0] < cx)
-    l_leg = (ps[:, 1] > leg_y + 8.0 * u) & (ps[:, 0] >= cx)
+    r_leg = (ps[:, 1] > leg_y + leg_m) & (ps[:, 0] < cx)
+    l_leg = (ps[:, 1] > leg_y + leg_m) & (ps[:, 0] >= cx)
     W_sol[r_leg, bidx["hip_L"]] = 0.0
     W_sol[r_leg, bidx["knee_L"]] = 0.0
     W_sol[l_leg, bidx["hip_R"]] = 0.0
@@ -466,8 +477,9 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
     for item in raw_parts:
         mapped = new_idx[item["_ids"]]
         mapped = mapped[mapped >= 0]
-        # Explicit arm_ids / arm_poly takes priority over waist/ribbon parts so gloves are never stolen
-        if item.get("parent") not in ("shoulder_R", "elbow_R", "shoulder_L", "elbow_L") and item["mode"] != "rooted" and item["name"] != "back_tube":
+        # Explicit arm_ids / arm_poly takes priority over waist/draped parts so gloves are never stolen
+        # (never trim rigid slung props or rooted parts regardless of part name)
+        if item.get("parent") not in ("shoulder_R", "elbow_R", "shoulder_L", "elbow_L") and item["mode"] not in ("rooted", "slung"):
             mapped = mapped[~arm_guard[mapped]]
         se.check(len(mapped) > 0, f"part {item['name']} has no remaining points")
         if item["mode"] == "draped" and bool(item.get("resurface", False)):
@@ -627,20 +639,44 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
 
     cx = float(plan.get("center_x", bones["pelvis"]["pos"][0]))
     reg = plan.get("regions", {})
-    head_y = float(reg.get("head_y", bones["neck"]["pos"][1] + 8.0 * px_unit))
+    ch_y_ref = bones["chest"]["pos"][1]
+    nk_y_ref = bones["neck"]["pos"][1]
+    hip_y_ref = 0.5 * (bones["hip_R"]["pos"][1] + bones["hip_L"]["pos"][1])
+    kn_y_ref = 0.5 * (bones["knee_R"]["pos"][1] + bones["knee_L"]["pos"][1])
+    head_y = float(reg.get("head_y", nk_y_ref + 0.10 * max(ch_y_ref - nk_y_ref, 1.0)))
     arm_x_R = float(reg.get("arm_x_R", bones["shoulder_R"]["pos"][0]))
     arm_x_L = float(reg.get("arm_x_L", bones["shoulder_L"]["pos"][0]))
     arm_y0, arm_y1 = [float(x) for x in reg.get(
         "arm_y_range",
-        [bones["shoulder_R"]["pos"][1] - 12.0 * px_unit, bones["pelvis"]["pos"][1] + 45.0 * px_unit],
+        [bones["shoulder_R"]["pos"][1] - 0.15 * max(ch_y_ref - nk_y_ref, 1.0), hip_y_ref + 0.5 * max(kn_y_ref - hip_y_ref, 1.0)],
     )]
-    leg_y = float(reg.get("leg_y", bones["hip_R"]["pos"][1] - 6.0 * px_unit))
+    leg_y = float(reg.get("leg_y", hip_y_ref - 0.10 * max(kn_y_ref - hip_y_ref, 1.0)))
+
+    # Measure neck_top (chin/face bottom) directly from face_box or 3D neck constriction — zero fixed ratios!
+    face_box = plan.get("eyes", {}).get("face_box")
+    if face_box is not None and len(face_box) == 4:
+        neck_top = min(head_y, float(face_box[3]))
+    else:
+        # Measure narrowest 3D horizontal neck pinch between head bone and chest bone
+        hd_y = bones["head"]["pos"][1]
+        ys_probe = np.linspace(hd_y + 0.35 * max(head_y - hd_y, 1.0), head_y, 9)
+        best_w, best_y = float("inf"), head_y
+        for ya, yb in zip(ys_probe[:-1], ys_probe[1:]):
+            mp = body_core_vis & (p[:, 1] >= ya) & (p[:, 1] < yb)
+            if mp.sum() >= 12:
+                wx = float(np.percentile(p[mp, 0], 92) - np.percentile(p[mp, 0], 8))
+                if wx < best_w:
+                    best_w, best_y = wx, 0.5 * (ya + yb)
+        neck_top = min(head_y, best_y)
 
     is_core = ~special_mask
-    # Head / neck
+    # Head / neck: 100% rigid skull above measured neck_top (chin); smooth blend only in [neck_top, head_y]
     m_head = is_core & (p[:, 1] < head_y)
-    nk_span = 20.0 * px_unit
-    t_nk = smoothstep((p[m_head, 1] - (head_y - nk_span)) / nk_span)
+    nk_span = head_y - neck_top
+    if nk_span > 1e-3:
+        t_nk = smoothstep((p[m_head, 1] - neck_top) / nk_span)
+    else:
+        t_nk = np.zeros(int(m_head.sum()), float)
     W[m_head, bidx["head"]] = 1.0 - t_nk
     W[m_head, bidx["neck"]] = t_nk * 0.6
     W[m_head, bidx["chest"]] = t_nk * 0.4
@@ -751,6 +787,7 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
         free_mask = (~slung_mask) & (~cinched_mask)
         W = solve_harmonic_weights(
             p, W, free_mask, m_arm_R, m_arm_L, bones, cx, leg_y,
+            neck_top=neck_top,
             max_edge=float(plan.get("harmonic_max_edge", 14.0 * px_unit)),
             px_unit=px_unit,
         )
@@ -853,7 +890,8 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
         bones=bones, bone_names=bone_names, weights=W,
         cages=cages, sockets=sockets, head_bounds=head_bounds,
         eye_bundle=eye_bundle, id_files=id_files,
-        center_x=cx, leg_y=leg_y, slung_mask=slung_mask,
+        center_x=cx, leg_y=leg_y, head_y=head_y, neck_top=neck_top,
+        face_box=face_box, slung_mask=slung_mask,
         px_unit=px_unit, h_px=h_px,
         leg_scale=leg_motion_scale(bones, p),
         strain_nbr=build_strain_neighbors(p, slung_mask, px_unit=px_unit),
@@ -1174,12 +1212,25 @@ def diagnose_rig(rig: dict) -> dict:
                     drift = abs(float(np.linalg.norm(p_def[a] - p_def[b]) - np.linalg.norm(p[a] - p[b])))
                     max_rigid_drift = max(max_rigid_drift, drift)
 
+    # Face rigidity check (ensures neck/chest weights never bleed up into the face/chin)
+    face_head_w_min = 1.0
+    fb = rig.get("face_box")
+    if fb is not None and len(fb) == 4 and "head" in bidx:
+        fx0, fy0, fx1, fy1 = [float(x) for x in fb]
+        m_face = (
+            (rig["op"] > 0.1) & (~rig.get("slung_mask", np.zeros(len(p), bool)))
+            & (p[:, 0] >= fx0) & (p[:, 0] <= fx1) & (p[:, 1] >= fy0) & (p[:, 1] <= fy1)
+        )
+        if m_face.any():
+            face_head_w_min = float(np.percentile(W[m_face, bidx["head"]], 2))
+
     worst_tear_ratio = max((r["tear_ratio"] for r in pose_reports.values()), default=0.0)
     return dict(
-        passed=(worst_tear_ratio < 0.02 and max_rigid_drift < 1e-3 and cross_bleed < 1e-3),
+        passed=(worst_tear_ratio < 0.02 and max_rigid_drift < 1e-3 and cross_bleed < 1e-3 and face_head_w_min >= 0.95),
         worst_tear_ratio=round(worst_tear_ratio, 5),
         max_rigid_drift=round(max_rigid_drift, 6),
         leg_cross_bleed=round(cross_bleed, 6),
+        face_head_weight_min=round(face_head_w_min, 4),
         poses=pose_reports,
     )
 
