@@ -197,7 +197,8 @@ def process(run, out, config):
             check(item["observed"].get("source") and item["assumed"].get("reason"),
                   "document observation source and assumptions")
         if name == "align":
-            info.update(align(v,frame,spec,frozen=frozen,base=base))
+            v, a_info = align(v,frame,spec,frozen=frozen,base=base)
+            info.update(a_info)
         elif name == "prune":
             v, drop = prune(v,spec,frozen=frozen,base=base,record=id_files)
             frozen -= np.searchsorted(np.sort(drop),frozen)

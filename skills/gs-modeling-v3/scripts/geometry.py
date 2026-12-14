@@ -199,12 +199,56 @@ def _apply_side_thickness(v, frame, ids, side_path, strength=0.75, max_z_scale=1
             for i in range(3):
                 v[f"f_dc_{i}"][g_ids] = (np.clip(rgb_recol[:, i], 0.0, 1.0) - 0.5) / SH
 
-    return dict(
+    # Density-preserving Z-subdivision on stretched regions (s_y > 1.12):
+    # Instead of dropping local point density when stretching by s_y, insert interpolated splats proportional
+    # to (s_y - 1.0) between matched front/back rim pairs across z_mid so 3D point density stays constant!
+    v_bridge = None
+    stretched_body = vis & (stretch_amt > 0.12)
+    front_rim = stretched_body & (z_rel > 0.08 * sp_y) & (z_rel < 0.48 * sp_y)
+    back_rim = stretched_body & (z_rel < -0.08 * sp_y) & (z_rel > -0.48 * sp_y)
+    if front_rim.sum() >= 32 and back_rim.sum() >= 32:
+        from scipy.spatial import cKDTree
+        f_idx = np.where(front_rim)[0]
+        b_idx = np.where(back_rim)[0]
+        xy_tol = max(0.014 * h_3d, 2.0)
+        d_xy, nn_b = cKDTree(p_new[b_idx, :2]).query(p_new[f_idx, :2], k=1)
+        z_gap = p_new[f_idx, 2] - p_new[b_idx[nn_b], 2]
+        ok_br = (d_xy <= xy_tol) & (z_gap > 1.8 * xy_tol) & (z_gap < 0.38 * h_3d)
+        if ok_br.any():
+            fi = f_idx[ok_br]
+            bi = b_idx[nn_b[ok_br]]
+            # Target added points proportional to stretch factor (s_y - 1.0) to preserve surface density
+            mean_stretch = float(np.mean(stretch_amt[fi]))
+            n_layers = 2 if mean_stretch >= 0.45 else 1
+            ts = [0.35, 0.65] if n_layers == 2 else [0.50]
+            # Keep total added points proportional to stretched region size (up to ~35% of cloud)
+            max_per_layer = max(512, int(len(ids) * min(0.35, mean_stretch * 0.5) / n_layers))
+            if len(fi) > max_per_layer:
+                step = max(1, len(fi) // max_per_layer)
+                fi, bi = fi[::step][:max_per_layer], bi[::step][:max_per_layer]
+            chunks = []
+            for t_interp in ts:
+                p_mid = (1.0 - t_interp) * p_new[bi] + t_interp * p_new[fi]
+                cov_mid = (1.0 - t_interp) * cov_new[bi] + t_interp * cov_new[fi]
+                # Keep crisp, density-matched Z covariance spanning the sub-step cleanly
+                dz_step = np.clip((0.55 / (n_layers + 1)) * (p_new[fi, 2] - p_new[bi, 2]), 1.0, 0.03 * h_3d)
+                cov_mid[:, 2, 2] = np.maximum(cov_mid[:, 2, 2], dz_step ** 2)
+                rgb_mid = (1.0 - t_interp) * rgb[ids[bi]] + t_interp * rgb[ids[fi]]
+                vc = v[ids[fi]].copy()
+                pack(vc, slice(None), p_mid, cov_mid, *frame)
+                for i in range(3):
+                    vc[f"f_dc_{i}"] = (np.clip(rgb_mid[:, i], 0.0, 1.0) - 0.5) / SH
+                chunks.append(vc)
+            v_bridge = np.concatenate(chunks)
+
+    info = dict(
         thickness_scale_min=round(float(s_smooth.min()), 3),
         thickness_scale_max=round(float(s_smooth.max()), 3),
         thickness_profile=[round(float(x), 3) for x in s_smooth[::3]],
         seam_splats_suppressed=int(dark_seam.sum()),
+        seam_bridge_added=int(len(v_bridge)) if v_bridge is not None else 0,
     )
+    return info, v_bridge
 
 
 def align(v, frame, cfg, frozen=(), base=None):
@@ -253,17 +297,21 @@ def align(v, frame, cfg, frozen=(), base=None):
     out = dict(count=count, rotate_deg=angles.tolist(), translate=delta.tolist(), pivot=pivot.tolist())
     if measured_pitch is not None:
         out["measured_pitch_deg"] = round(measured_pitch, 3)
+    v_out = v
     if prior.get("side_image"):
         side_p = Path(prior["side_image"])
         if not side_p.is_absolute() and base is not None:
             side_p = (Path(base) / side_p).resolve()
         check(side_p.is_file(), f"side_image not found: {prior['side_image']}")
-        out.update(_apply_side_thickness(
+        t_info, v_bridge = _apply_side_thickness(
             v, frame, ids, side_p,
             strength=float(prior.get("thickness_strength", 0.75)),
             max_z_scale=float(prior.get("max_z_scale", 1.65)),
-        ))
-    return out
+        )
+        out.update(t_info)
+        if v_bridge is not None and len(v_bridge):
+            v_out = np.concatenate([v, v_bridge])
+    return v_out, out
 
 
 def prune(v, cfg, frozen=(), base=None, record=None):

@@ -1277,13 +1277,14 @@ def auto_repair_weights(rig: dict) -> dict:
         "hip_L": [-24 * ls, 0, 0], "knee_L": [15 * ls, 0, 0], "hip_R": [20 * ls, 0, 0], "knee_R": [12 * ls, 0, 0],
     })
 
-    # --- Repair 1: Iterative arms-up fingertip stragglers (color-guarded, bounded by skeleton arm reach!) ---
+    # --- Repair 1: Iterative arms-up fingertip stragglers (color-guarded, bounded by elbow X & forearm reach!) ---
     arm_bones = [bidx[n] for n in ("shoulder_R", "elbow_R", "shoulder_L", "elbow_L") if n in bidx]
-    sh_dx = min(
-        abs(rig["bones"]["shoulder_R"]["pos"][0] - cx),
-        abs(rig["bones"]["shoulder_L"]["pos"][0] - cx),
+    # Use elbow lateral distance (not shoulder!) so hip pouches/bags inward of the elbows are NEVER grabbed
+    el_dx = min(
+        abs(rig["bones"]["elbow_R"]["pos"][0] - cx),
+        abs(rig["bones"]["elbow_L"]["pos"][0] - cx),
     )
-    arm_cx_min = max(sh_dx * 0.85, 24.0 * u)
+    arm_cx_min = max(el_dx * 0.92, 24.0 * u)
     # Bound downward propagation by anatomical forearm reach (elbow_y + 1.15 * upper_arm_len) so hip bags are never grabbed
     arm_len_R = float(np.linalg.norm(np.array(rig["bones"]["elbow_R"]["pos"][:2]) - np.array(rig["bones"]["shoulder_R"]["pos"][:2])))
     arm_len_L = float(np.linalg.norm(np.array(rig["bones"]["elbow_L"]["pos"][:2]) - np.array(rig["bones"]["shoulder_L"]["pos"][:2])))

@@ -23,8 +23,16 @@ def record(path, data):
 
 def generate(args):
     from PIL import Image
+    import numpy as np
+    from scipy.ndimage import binary_fill_holes
     with Image.open(args.source) as img:
         img.verify()
+    with Image.open(args.source) as img:
+        rgba = np.asarray(img.convert("RGBA"))
+    opaque = rgba[:, :, 3] > 128
+    holes = binary_fill_holes(opaque) & (~opaque)
+    if int(holes.sum()) > 64:
+        print(f"WARNING: input cutout has {int(holes.sum())} interior transparent hole pixels (e.g. white goggle/eye highlight eaten by cutout)!", file=sys.stderr)
     out = args.out
     out.mkdir(parents=True, exist_ok=False)
     front = out / ("front" + args.source.suffix.lower())
