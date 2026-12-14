@@ -444,7 +444,12 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
             v_orig, frame, front_rgb, plan["eyes"], exclude_mask=rigid_mask_orig
         )
         keep_mask = ~eye_drop
-        eye_bundle = dict(surf_fn=surf_fn, specs=eye_specs, removed=int(eye_drop.sum()))
+        eye_bundle = dict(
+            surf_fn=surf_fn,
+            specs=eye_specs,
+            mouth_spec=getattr(surf_fn, "_mouth_spec", None),
+            removed=int(eye_drop.sum()),
+        )
 
     # Remap indices after shallow eye removal
     new_idx = np.full(n_orig, -1, dtype=np.int64)
@@ -1103,6 +1108,7 @@ def compose_pose_cloud(
     rig: dict, frame, front_rgb, rots: dict,
     gaze=(0.0, 0.0), blink_R=0.0, blink_L=0.0,
     blink_style_R="neutral", blink_style_L="neutral",
+    mouth_open: float = 1.0,
 ):
     bmaps = fk_transforms(rig["bones"], rots)
     p_def, cov_def = apply_dqs(
@@ -1121,6 +1127,10 @@ def compose_pose_cloud(
             rig["v_base"].dtype, frame, front_rgb, eb["surf_fn"], sp, gaze=gaze, blink=bl, blink_style=st,
         )
         eye_parts.extend([s_bg, s_iris, s_lid])
+    if eb.get("mouth_spec") is not None:
+        eye_parts.append(se.build_mouth_layer(
+            rig["v_base"].dtype, frame, front_rgb, eb["surf_fn"], eb["mouth_spec"], mouth_open=mouth_open,
+        ))
     v_eyes = np.concatenate(eye_parts)
     pe, cove, rgbe, ope = se.unpack(v_eyes, *frame)
     R_h, t_h, _ = bmaps["head"]
@@ -1513,6 +1523,10 @@ def export_v1_package(out_dir: Path, rig: dict, frame, front_rgb, meta_extra: di
             PlyData([PlyElement.describe(s_iris, "vertex")], text=False).write(str(eyes_dir / f"{sp['name']}_iris.ply"))
             PlyData([PlyElement.describe(s_lid, "vertex")], text=False).write(str(eyes_dir / f"{sp['name']}_lid.ply"))
             eye_chunks.extend([s_bg, s_iris, s_lid])
+        if eb.get("mouth_spec") is not None:
+            s_mouth = se.build_mouth_layer(v_base.dtype, frame, front_rgb, eb["surf_fn"], eb["mouth_spec"], mouth_open=1.0)
+            PlyData([PlyElement.describe(s_mouth, "vertex")], text=False).write(str(eyes_dir / "mouth.ply"))
+            eye_chunks.append(s_mouth)
 
     v_master_reg = np.concatenate([v_base, *eye_chunks]) if eye_chunks else v_base.copy()
     p_m, cov_m, rgb_m, op_m = se.unpack(v_master_reg, *frame)
@@ -1616,6 +1630,7 @@ def render_test_movie(out_mp4: Path, rig: dict, frame, front_rgb, frames: int = 
             base_rots = {}
             gaze = (0.0, 0.0)
             bl_r, bl_l = 0.0, 0.0
+            m_open = 1.0
 
             if u < 0.12:
                 # Phase 1: Neutral + gaze check
@@ -1677,11 +1692,13 @@ def render_test_movie(out_mp4: Path, rig: dict, frame, front_rgb, frames: int = 
                 base_rots = {"head": [4.0 * env, 0.0, -5.0 * env]}
                 if v < 0.5:
                     bl_l = float(np.sin(np.pi * (v / 0.5)))
+                    m_open = 1.0 - 0.5 * bl_l
                 else:
                     bl_r = bl_l = float(np.sin(np.pi * ((v - 0.5) / 0.5)))
+                    m_open = 1.0 - bl_r
 
             rots = default_secondary_rots(rig, base_rots)
-            cloud = compose_pose_cloud(rig, frame, front_rgb, rots, gaze=gaze, blink_R=bl_r, blink_L=bl_l)
+            cloud = compose_pose_cloud(rig, frame, front_rgb, rots, gaze=gaze, blink_R=bl_r, blink_L=bl_l, mouth_open=m_open)
             frame_img = Image.new("RGB", (size, size + 24), "#203342")
             ImageDraw.Draw(frame_img).text((8, 5), f"{label}  /  {yaw:5.1f} deg", fill="white")
             frame_img.paste(render_cloud(cloud, view, yaw), (0, 24))

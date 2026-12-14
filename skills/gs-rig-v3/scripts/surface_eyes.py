@@ -162,12 +162,15 @@ def prepare_eye_rig(v_all, frame, front_rgb, eye_cfg, exclude_mask=None):
     h_img, w_img = front_rgb.shape[:2]
 
     resolved = []
+    shifts_3d = []
+    img_offs = []
     for item in eye_cfg["items"]:
         oc = [float(x) for x in item["open_center"]]
         orad = [float(x) for x in item["open_radii"]]
         ic = [float(x) for x in item["iris_center"]]
         irad = [float(x) for x in item["iris_radii"]]
         img_off = [float(x) for x in item.get("img_offset", [0.0, 0.0])]
+        dx_3d, dy_3d = 0.0, 0.0
 
         # Auto-refine iris_center from dark iris pixels in front.png AND snap to actual 3D face-surface iris splats
         # (automatically compensates for any 2D-to-3D shift introduced by align/auto_upright or IDOL camera offset!)
@@ -215,6 +218,8 @@ def prepare_eye_rig(v_all, frame, front_rgb, eye_cfg, exclude_mask=None):
                     ic = ic2d
             else:
                 ic = ic2d
+        shifts_3d.append([dx_3d, dy_3d])
+        img_offs.append(img_off)
 
         sp = dict(
             name=item["name"],
@@ -232,13 +237,40 @@ def prepare_eye_rig(v_all, frame, front_rgb, eye_cfg, exclude_mask=None):
         )
         cx, cy = sp["open_center"]
         rx, ry = sp["open_radii"]
-        u = (p_all[:, 0] - cx) / (rx * 1.12)
-        v = (p_all[:, 1] - cy) / (ry * 1.12)
+        u = (p_all[:, 0] - cx) / (rx * 1.22)
+        v = (p_all[:, 1] - cy) / (ry * 1.22)
         m_drop = ((u * u + v * v) <= 1.0) & (dz_surf < shallow_band)
         if exclude_mask is not None:
             m_drop &= ~exclude_mask
         drop_mask |= m_drop
         resolved.append(sp)
+
+    # Optional surface mouth spec (inherits average 3D face shift from eyes so align rotation never misaligns mouth!)
+    mouth_spec = None
+    if "mouth" in eye_cfg and eye_cfg["mouth"]:
+        mc_in = eye_cfg["mouth"]
+        avg_shift = np.mean(shifts_3d, axis=0) if shifts_3d else np.zeros(2)
+        avg_ioff = np.mean(img_offs, axis=0) if img_offs else np.zeros(2)
+        mc = [float(mc_in["center"][0]) + float(avg_shift[0]), float(mc_in["center"][1]) + float(avg_shift[1])]
+        mrad = [float(x) for x in mc_in["radii"]]
+        m_ioff = [float(x) for x in mc_in.get("img_offset", avg_ioff.tolist())]
+        # Shallow-remove original painted mouth splats so closed mouth shows clean skin
+        um = (p_all[:, 0] - mc[0]) / (mrad[0] * 1.18)
+        vm = (p_all[:, 1] - mc[1]) / (mrad[1] * 1.18)
+        m_drop_m = ((um * um + vm * vm) <= 1.0) & (dz_surf < shallow_band)
+        if exclude_mask is not None:
+            m_drop_m &= ~exclude_mask
+        drop_mask |= m_drop_m
+        mouth_spec = dict(
+            center=mc,
+            radii=mrad,
+            img_offset=m_ioff,
+            skin_rgb=skin_rgb.tolist(),
+            line_rgb=[float(x) for x in mc_in.get("line_rgb", (0.55 * lash_rgb + 0.45 * skin_rgb).tolist())],
+            iris_offset=iris_offset,
+            pitch=pitch,
+        )
+    surf_fn._mouth_spec = mouth_spec
 
     return surf_fn, resolved, drop_mask
 
@@ -274,7 +306,9 @@ def build_eye_layers(v_dtype, frame, front_rgb, surf_fn, eye_spec, gaze=(0.0, 0.
     p0 = p0 - 0.25 * pitch * n0
     edge = np.clip((np.sqrt(r2[m0]) - 0.72) / 0.33, 0.0, 1.0)[:, None]
     top_shadow = np.clip((0.15 - v_n[m0]) / 1.15, 0.0, 1.0)[:, None] * 0.14
-    rgb0 = sclera_rgb * (1.0 - top_shadow) * (1.0 - edge) + skin_rgb * edge
+    sclera_vis = float(np.clip((0.96 - blink) / 0.16, 0.0, 1.0))
+    rgb0_open = sclera_rgb * (1.0 - top_shadow) * (1.0 - edge) + skin_rgb * edge
+    rgb0 = rgb0_open * sclera_vis + skin_rgb * (1.0 - sclera_vis)
     s_bg = make_patch_splats(v_dtype, frame, p0, n0, pitch, pitch, rgb0, np.full(len(p0), 0.96))
 
     # Layer 1: surface-sliding iris sampled from front.png
@@ -327,13 +361,20 @@ def build_eye_layers(v_dtype, frame, front_rgb, surf_fn, eye_spec, gaze=(0.0, 0.
         else:
             ml = (er2 <= 1.28) & ((ev <= upper_curve + lash_half_w) | (ev >= lower_curve - 0.08))
     else:
-        lid_bottom_v = -0.82 + blink * 1.70
+        # Upper lid lowers to v_meet and lower lid rises to meet it so blink=1.0 seals 100% of the eye opening
+        v_meet = 0.62
+        lid_bottom_v = -0.82 + blink * (v_meet - (-0.82))
+        lower_v = 1.16 - blink * (1.16 - v_meet)
         arch_amp = 0.24 * (1.0 - blink) - 0.16 * blink
         curve_v = lid_bottom_v - arch_amp * arch_shape
+        lower_curve = lower_v - (-0.16 * blink) * arch_shape
         dist_to_lash = ev - curve_v
         lash_half_w = 0.15
         is_lash = np.abs(dist_to_lash) <= 0.14
-        ml = ((er2 <= 1.20) & is_lash) if blink <= 0.02 else ((er2 <= 1.25) & (ev <= curve_v + 0.16) & (ev >= -1.20))
+        if blink <= 0.02:
+            ml = (er2 <= 1.20) & is_lash
+        else:
+            ml = (er2 <= 1.30) & ((ev <= curve_v + 0.16) | (ev >= lower_curve - 0.10))
 
     lx, ly = egx[ml], egy[ml]
     ldist = dist_to_lash[ml]
@@ -342,6 +383,70 @@ def build_eye_layers(v_dtype, frame, front_rgb, surf_fn, eye_spec, gaze=(0.0, 0.
     p2 = p2 + lid_offset * n2
     lash_w = np.clip(1.0 - np.abs(ldist) / lash_half_w, 0.0, 1.0)[:, None]
     rgb2 = skin_rgb * (1.0 - lash_w) + lash_rgb * lash_w
-    op2 = np.clip((1.28 - ler) / 0.20, 0.0, 1.0) * 0.98
+    op2 = np.clip((1.30 - ler) / 0.20, 0.0, 1.0) * 0.98
     s_lid = make_patch_splats(v_dtype, frame, p2, n2, pitch, pitch, rgb2, op2)
     return s_bg, s_iris, s_lid
+
+
+def build_mouth_layer(v_dtype, frame, front_rgb, surf_fn, mouth_spec, mouth_open=1.0):
+    """Build surface-hugging dynamic mouth layer (mouth_open in [0.0, 1.0]).
+    - mouth_open=1.0 reproduces the character's open mouth sampled from front.png.
+    - mouth_open=0.0 seals the opening seamlessly with skin_rgb + a soft closed-mouth smile curve.
+    """
+    m_open = float(np.clip(mouth_open, 0.0, 1.0))
+    cx, cy = mouth_spec["center"]
+    rx, ry = mouth_spec["radii"]
+    img_off = mouth_spec["img_offset"]
+    skin_rgb = np.array(mouth_spec["skin_rgb"], float)
+    line_rgb = np.array(mouth_spec["line_rgb"], float)
+    pitch = float(mouth_spec.get("pitch", 0.75))
+    iris_offset = float(mouth_spec.get("iris_offset", 0.75))
+
+    xs = np.arange(cx - rx * 1.22, cx + rx * 1.22 + 1e-6, pitch)
+    ys = np.arange(cy - ry * 1.22, cy + ry * 1.22 + 1e-6, pitch)
+    gx, gy = np.meshgrid(xs, ys)
+    u = (gx - cx) / rx
+    v = (gy - cy) / ry
+    r2 = u * u + v * v
+    m0 = r2 <= 1.22
+
+    # Base skin cover flush on face surface
+    p_base, n_base = surf_fn(gx[m0], gy[m0])
+    p_base = p_base + (0.35 * iris_offset) * n_base
+    r_val = np.sqrt(r2[m0])
+    # Soft closed-mouth line appears smoothly as mouth closes (m_open < 0.30)
+    close_w = float(np.clip((0.30 - m_open) / 0.30, 0.0, 1.0))
+    u0, v0 = u[m0], v[m0]
+    line_curve = -0.18 + 0.22 * (1.0 - np.clip(u0 * u0, 0.0, 1.0))
+    in_line = (np.abs(u0) <= 0.72) & (np.abs(v0 - line_curve) <= 0.22)
+    lw = np.where(in_line, np.clip(1.0 - np.abs(v0 - line_curve) / 0.22, 0.0, 1.0), 0.0) * close_w
+    rgb_base = skin_rgb[None, :] * (1.0 - lw[:, None]) + line_rgb[None, :] * lw[:, None]
+    op_base = np.clip((1.22 - r_val) / 0.22, 0.0, 1.0) * 0.97
+    s_base = make_patch_splats(v_dtype, frame, p_base, n_base, pitch, pitch, rgb_base, op_base)
+
+    if m_open <= 0.08:
+        return s_base
+
+    # Open-mouth layer sampled from front.png, scaled vertically around upper lip (v_top = -0.75)
+    v_top = -0.75
+    cy_top = cy + v_top * ry
+    step_m = pitch * 0.88
+    mxs = np.arange(cx - rx * 1.05, cx + rx * 1.05 + 1e-6, step_m)
+    mys = np.arange(cy_top, cy_top + 1.85 * ry * m_open + 1e-6, step_m)
+    if len(mys) == 0:
+        return s_base
+    mgx, mgy = np.meshgrid(mxs, mys)
+    mu = (mgx - cx) / rx
+    # Map scaled Y back to full open-mouth Y in front.png
+    src_y = cy_top + (mgy - cy_top) / max(m_open, 0.12)
+    mv_src = (src_y - cy) / ry
+    mr2 = mu * mu + mv_src * mv_src
+    mm = mr2 <= 1.02
+    if not mm.any():
+        return s_base
+    mrgb = sample_rgb(front_rgb, mgx[mm] + img_off[0], src_y[mm] + img_off[1])
+    pm, nm = surf_fn(mgx[mm], mgy[mm])
+    pm = pm + iris_offset * nm
+    op_open = np.clip((1.02 - np.sqrt(mr2[mm])) / 0.18, 0.0, 1.0) * 0.97 * float(np.clip((m_open - 0.08) / 0.18, 0.0, 1.0))
+    s_open = make_patch_splats(v_dtype, frame, pm, nm, step_m, step_m, mrgb, op_open)
+    return np.concatenate([s_base, s_open])

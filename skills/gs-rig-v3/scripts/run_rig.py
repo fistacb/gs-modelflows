@@ -118,16 +118,16 @@ def main():
             e_span = max(abs(specs[-1]["iris_center"][0] - specs[0]["iris_center"][0]) * 2.3, 24.0 * u)
             e_view = (etile, np.array([mx, my + 2.0 * u, float(mp[0, 2]) - 4.0 * u]), etile / e_span)
             e_states = [
-                ("neutral", (0.0, 0.0), 0.0, 0.0),
-                ("look_right", (3.8 * u, 0.0), 0.0, 0.0),
-                ("wink_L", (0.0, 0.0), 0.0, 1.0),
-                ("blink_closed", (0.0, 0.0), 1.0, 1.0),
+                ("neutral", (0.0, 0.0), 0.0, 0.0, 1.0),
+                ("look_right", (3.8 * u, 0.0), 0.0, 0.0, 1.0),
+                ("wink_L", (0.0, 0.0), 0.0, 1.0, 0.5),
+                ("blink_closed", (0.0, 0.0), 1.0, 1.0, 0.0),
             ]
             e_angles = [0, 45, -45]
             ecanvas = Image.new("RGB", (len(e_angles) * etile, len(e_states) * (etile + 24)), "#203342")
             epen = ImageDraw.Draw(ecanvas)
-            for r_i, (sname, gaze, bl_r, bl_l) in enumerate(e_states):
-                cloud = lr.compose_pose_cloud(rig, frame, front_rgb, {}, gaze=gaze, blink_R=bl_r, blink_L=bl_l)
+            for r_i, (sname, gaze, bl_r, bl_l, m_op) in enumerate(e_states):
+                cloud = lr.compose_pose_cloud(rig, frame, front_rgb, {}, gaze=gaze, blink_R=bl_r, blink_L=bl_l, mouth_open=m_op)
                 for c_i, ang in enumerate(e_angles):
                     left, top = c_i * etile, r_i * (etile + 24)
                     epen.text((left + 8, top + 5), f"{sname}  /  {ang:+d} deg", fill="white")
