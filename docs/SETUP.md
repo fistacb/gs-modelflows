@@ -50,34 +50,59 @@ Install **Blender 4.2+** (tested on Blender 5.1) and ensure `blender` is on `PAT
 
 ---
 
-## 4. Local ComfyUI for image-to-3DGS generation
+## 4. Image-to-3DGS Generation Setup
 
-`gs-to-sprite` and `gs-to-mesh` work **without** ComfyUI (using any existing `.ply` file).
-To generate new 3DGS `.ply` models from a 2D image via `step0_generate_ply.py`:
+`gs-to-sprite` and `gs-to-mesh` work **without** any generator if you already have a `.ply` or `v1/` package.
+To generate new characters from a 2D image, **the recommended v3 flow (`gs-modeling-v3` → `gs-rig-v3`) calls the local IDOL SDK directly — no ComfyUI required**.
 
-Install ComfyUI (`>= 0.41.0`) and start it on port `8188` (or set `GS_COMFYUI_URL` to match your port).
+### 4a. Local IDOL SDK (Recommended for v3 — No ComfyUI Needed)
 
-**New setup? Start with IDOL (4a).** TripoSplat is optional: you do not need its nodes or weights to run IDOL. A clone or skill install does not install the IDOL SDK, ComfyUI node, or model weights.
+1. Install CUDA-enabled PyTorch and [speridlabs/idol-sdk](https://github.com/speridlabs/idol-sdk) into a Python 3.10+ venv (or the same environment): `pip install -e <idol-sdk>`.
+2. Accept the gated model terms for `facebook/dinov3-vith16plus-pretrain-lvd1689m` and `black-forest-labs/FLUX.2-dev` on Hugging Face and run `hf auth login` (`speridlabs/idol` weights download on first run; up to ~7.2 GB VRAM).
+3. If `idol-sdk` lives in a separate venv, point `GS_IDOL_PYTHON` to its Python executable (optionally set `HF_HOME`, and `HF_HUB_OFFLINE=1` for offline cached runs):
 
-### 4a. IDOL (default)
+```bash
+# Linux/macOS
+export GS_IDOL_PYTHON="/path/to/idol-venv/bin/python"
 
-`step0_generate_ply.py` uses **speridlabs Idol** by default (`"generator": "idol"`; switch with `"generator": "triposplat"` or `--generator triposplat`). Idol runs inside the same ComfyUI through the bundled custom node `IdolImageToSplat`:
+# PowerShell
+$env:GS_IDOL_PYTHON = "D:\tools\idol-venv\Scripts\python.exe"
+```
 
-1. Install [idol-sdk](https://github.com/speridlabs/idol-sdk) into ComfyUI's Python environment (`<venv>/python -m pip install -e <idol-sdk>`). Record `pip freeze` first: it can change the diffusers / huggingface_hub versions.
-2. Copy `skills/gs-modeling/resources/comfyui_nodes/ComfyUI-Idol` into ComfyUI's `custom_nodes` (`<base-directory>/custom_nodes` when ComfyUI is started with `--base-directory`).
-3. Accept the gated model terms for `facebook/dinov3-vith16plus-pretrain-lvd1689m` and `black-forest-labs/FLUX.2-dev` on Hugging Face and run `hf auth login`. The Idol weights (`speridlabs/idol`) and these models are downloaded at first run and are subject to their own licenses — check each model card before use.
-4. (Optional) To keep the Hugging Face cache elsewhere, write `{"hf_home": "<path>"}` to the copied node's `idol_env.json`.
+4. Run `python check_env.py` and confirm `"flow_readiness": { "gs-modeling-v3": true, "gs-rig-v3": true }`.
+
+**Minimal v3 commands (front RGBA PNG → static PLY → rigged `v1/`)**:
+
+```bash
+# 1. Generate static 3DGS PLY + fixed-camera QA sheet
+python skills/gs-modeling-v3/scripts/run.py front_rgba.png work/my-char/run01
+
+# 2. Build measured layered rig & v1/ package (compatible with all downstream skills)
+python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01 --plan work/my-char/rig_plan.json --auto-repair
+```
+
+> Synthetic self-tests (no GPU / IDOL required):
+> `python -B skills/gs-modeling-v3/scripts/test_cli.py` and `python -B skills/gs-rig-v3/scripts/test_cli.py`
+
+---
+
+### 4b. Local ComfyUI (Optional: Legacy v1 / Static Props / TripoSplat)
+
+Only needed if you run the legacy v1 `skills/gs-modeling/scripts/step0_generate_ply.py` or TripoSplat. Install ComfyUI (`>= 0.41.0`) and start it on port `8188` (or set `GS_COMFYUI_URL`).
+
+#### IDOL inside ComfyUI
+
+1. Install [idol-sdk](https://github.com/speridlabs/idol-sdk) into ComfyUI's Python environment (`<venv>/python -m pip install -e <idol-sdk>`).
+2. Copy `skills/gs-modeling/resources/comfyui_nodes/ComfyUI-Idol` into ComfyUI's `custom_nodes`.
+3. Accept the gated terms for `facebook/dinov3-vith16plus-pretrain-lvd1689m` and `black-forest-labs/FLUX.2-dev` on Hugging Face and run `hf auth login`.
+4. (Optional) Write `{"hf_home": "<path>"}` to the copied node's `idol_env.json`.
 5. Restart ComfyUI and confirm `/object_info/IdolImageToSplat` is not empty.
-
-Idol needs up to ~7.2 GB VRAM; without Triton (typical on Windows) `torch.compile` is disabled automatically. `step1_normalize.py` detects Idol output by the `<stem>_camera.json` written next to the PLY. Details: [IDOL generation reference](../skills/gs-modeling/references/stage2_generate.md).
-
-For a smoke test from the repository root, copy the [config template](../skills/gs-modeling/resources/character_config.template.json) to `character_config.json` and save a prepared transparent input as `front_rgba.png`. With no override this uses IDOL:
 
 ```bash
 python skills/gs-modeling/scripts/step0_generate_ply.py --config character_config.json --image front_rgba.png --seed 46
 ```
 
-### 4b. TripoSplat (optional)
+#### TripoSplat (optional)
 
 To opt in to TripoSplat, use `"generator": "triposplat"` in the config or add `--generator triposplat` to the smoke-test command above. Precedence is `--generator`, then `GS_GENERATOR`, then the config, then IDOL.
 

@@ -2,22 +2,50 @@
 
 # gs-modelflows
 
-ローカル環境で完結する **3D Gaussian Splatting（3DGS）** アセット制作パイプラインと、**マルチエージェント対応スキル**（**Antigravity** / **Claude Code** / **OpenAI Codex** 互換）をまとめたリポジトリです。
+ローカル環境で完結する **3D Gaussian Splatting（3DGS）** アセット制作パイプラインと、**マルチエージェント対応スキル**（**Antigravity** / **Claude Code** / **OpenAI Codex** 互換）をまとめたリポジトリです。  
+**1 枚の 2D キャラクター画**から、同一キャラの **リグ付き 3DGS (`v1/`)・HD-2D ゲームスプライト・10k ローポリ 3D GLB・3D プリント用水密 STL** まで展開できます。
 
-1 枚の 2D リファレンス画像からクリーンなリグ付き 3DGS キャラクターを作成し、用途に応じて以下の **12 種類のモジュラースキル** へ展開できます。
+<p align="center">
+  <img src="docs/assets/showcase/29_rose_lowpoly_weapon_battle.gif" width="720" alt="同一 3DGS キャラから展開した HD-2D スプライトと 10k リグ付きローポリ GLB の同期比較" />
+</p>
 
-1. **3DGS モデリング v3（`gs-modeling-v3`・キャラ制作の推奨標準）** — ローカルの `speridlabs/idol` による新規 3DGS 生成、外縁黒線の自動ソフト化（側面黒線＆奥行き改善）、体幹の自動垂直起こし（`auto_upright`）、承認済み真横画（`side_image`）からの厚み復元・密度維持ブリッジ、`face_dome` ＋ `side_face_profile`（真横輪郭合わせ）、体積保存シアーによる `head_neck_align`（首〜頭姿勢補正）。
+## まず試す（2 つの導線）
+
+### 1. まずブラウザで触る（環境構築不要）
+- 👉 **[WebGL インタラクティブデモを開く](https://fistacb.github.io/gs-modelflows/demo/)** — ブラウザ上で 3DGS キャラクターを動かして雰囲気を確認できます。
+
+### 2. 自分の画像から作る（推奨 v3 一本道：ComfyUI 不要）
+新規キャラクター制作の現行手順は **`正面透過 PNG` → `gs-modeling-v3`（静的 PLY）→ `gs-rig-v3`（リグ付き `v1/`）→ `gs-to-sprite` / `gs-to-mesh`** の一本道です。ローカルの IDOL SDK 導入条件は **[v3 セットアップ手順（docs/SETUP.ja.md#4a）](docs/SETUP.ja.md#4a-ローカル-idol-sdkv3-推奨comfyui-不要)** を参照してください。
+
+```bash
+# 1. パッケージ導入 & 環境確認（flow_readiness.gs-modeling-v3 / gs-rig-v3 が true であることを確認）
+pip install -e ".[all]"
+python check_env.py
+
+# 2. 正面透過 PNG -> 静的 3DGS PLY（ローカル IDOL SDK・ComfyUI 不要）
+python skills/gs-modeling-v3/scripts/run.py front_rgba.png work/my-char/run01
+
+# 3. 計測ベースのリギング -> 下流スキル互換の v1/ パッケージ出力
+python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01 --plan work/my-char/rig_plan.json --auto-repair
+```
+
+<details>
+<summary>全 12 スキル一覧を見る（用途別の展開先）</summary>
+
+1. **3DGS モデリング v3（`gs-modeling-v3`・キャラ制作の推奨標準）** — ローカルの `speridlabs/idol` による新規 3DGS 生成、外縁黒線の自動ソフト化、体幹の自動垂直起こし（`auto_upright`）、承認済み真横画（`side_image`）からの厚み復元・密度維持ブリッジ、`face_dome` ＋ `side_face_profile`（真横輪郭合わせ）、体積保存シアーによる `head_neck_align`（首〜頭姿勢補正）。
 2. **3DGS 多層ケージリギング v3（`gs-rig-v3`・キャラリグの推奨標準）** — 正面計測ボーン、4 接合タイプ多層ケージ（`draped` / `slung` / `rooted` / `cinched`）、部位バリア＆脚クロス防止ガード付き Harmonic DQS 自動修復、RGB NCC 位置合わせ＆3D実肌色再塗装による 3 層サーフェス可動目・動的口（`mouth_open`）、剛体パーツの表示切替（`hide_parts`）、既存下流スキル互換の `v1/` パッケージ出力。
 3. **静的プロップ量産 ＆ 共通 3DGS ランタイム（`gs-modeling`）** — 静的プロップ／地形アセットの一括生成（`mode: static_prop` → `v1_prop/`）と、下流スキルが参照する共通ユーティリティ（`vork_render.py` / `ply_io.py` / `splat_ops.py`）を提供。※旧キャラ制作フロー（`gs-modeling-v2` / `3dgs-hybrid-doll-pipeline`）は v3 へ統合し廃止済み。
-4. **2D / HD-2D ゲームスプライト＆アートスタイル変換（`gs-to-sprite`）** — `vork` 1 パス透過描画（または黒白 2 パス差分マッティング）、深度・法線マップ同時出力、色付き 1px アウトライン、統一パレット減色に加え、**深度連携の 8 種アートテーマ**（`--style paper_theater`, `papercut`, `sumie`, `shadow_puppet`, `stained_glass`, `watercolor`, `cyber_neon`, `paper_relief`）でペーパーシアター／シャドーボックス／水墨画などの画風へ一括変換。
-5. **水密メッシュ・3D プリント STL ＆ ゲーム用 10k リグ付きローポリ GLB（`gs-to-mesh`）** — 同一の 3DGS アセットから用途別に 2 系統へ展開：**（a）3D プリント向け**：高解像度 `vork` 16-bit 深度 TSDF 統合（突き抜け耐性＋ノズル未満クロージング）または密度場抽出、Exact Boolean 岩地ミニチュア台座合体（`attach_miniature_base.py`）、FDM 向け 3 項目印刷適性 QA（`check_print_mesh_qa.py`）；**（b）3D ゲーム向け**：`build_game_lowpoly_glb.py` による **約 10,000 tris リグ付きローポリ `.glb`** 自動変換（2 パス穴なし 1024px Albedo＋Normal ベイク＆**メッシュ表面ジオデシック距離スキニング**で Unity / Godot / Unreal / Three.js へ即投入可能）。
-6. **立体ステージ ＆ 水彩分離合成（`gs-stage`）** — 多層 3D フレーム・差し替え可能テーマ・独立プロップ・真の 3D 立体交差ウォークスルーに加え、2 パス深度連携の穴なしクリア水彩ポスト処理（`watercolor_post.py`）を提供。
+4. **2D / HD-2D ゲームスプライト＆アートスタイル変換（`gs-to-sprite`）** — `vork` 1 パス透過描画（または黒白 2 パス差分マッティング）、深度・法線マップ同時出力、色付き 1px アウトライン、統一パレット減色、**深度連携の 8 種アートテーマ**（`--style paper_theater`, `papercut`, `sumie`, `shadow_puppet`, `stained_glass`, `watercolor`, `cyber_neon`, `paper_relief`）。
+5. **水密メッシュ・3D プリント STL ＆ ゲーム用 10k リグ付きローポリ GLB（`gs-to-mesh`）** — **（a）3D プリント向け**：高解像度 `vork` 16-bit 深度 TSDF 統合または密度場抽出、Exact Boolean 台座合体（`attach_miniature_base.py`）、FDM 3 項目印刷適性 QA（`check_print_mesh_qa.py`）；**（b）3D ゲーム向け**：`build_game_lowpoly_glb.py` による約 10,000 tris リグ付き `.glb` 変換（2 パス 1024px Albedo＋Normal ベイク＆メッシュ表面ジオデシック距離スキニング）。
+6. **立体ステージ ＆ 水彩分離合成（`gs-stage`）** — 多層 3D フレーム・差し替え可能テーマ・独立プロップ・真の 3D 立体交差ウォークスルーに加え、2 パス深度連携のクリア水彩ポスト処理（`watercolor_post.py`）を提供。
 7. **画像・動画からのポーズ＆モーション転写（`gs-pose-from-ref`）** — 参考写真 1 枚や動画から 17 関節を抽出し、リグ済み `v1/` キャラへ転写（`--to-sprite` でそのまま HD-2D スプライト化）。
-8. **3DGS リライト ＆ ワールド 3D 光源（`gs-relight`）** — 再学習なしで `realistic`（物理調）/`anime`（セル調）リライト（`relight_ply.py`）に加え、キャラ＆ステージ統一の 3D ボクセル太陽光シャドウレイマーチ・点光源・移動波法線による水面反射＆きらめき（`world_lighting.py`）を提供。
-9. **3DGS 空間エフェクト生成（`gs-vfx`）** — 蛍・火の粉・落ち葉・雪・雨・霧をループ可能な 3DGS `.ply` 連番で生成し、`vork` 上で真の 3D 奥行き遮蔽＋光学ブルーム合成。
+8. **3DGS リライト ＆ ワールド 3D 光源（`gs-relight`）** — 再学習なしで `realistic` / `anime` リライト（`relight_ply.py`）に加え、キャラ＆ステージ統一の 3D ボクセル太陽光シャドウレイマーチ・点光源・移動波法線による水面反射＆きらめき（`world_lighting.py`）を提供。
+9. **3DGS 空間エフェクト生成（`gs-vfx`）** — 蛍・火の粉・落ち葉・雪・雨・霧をループ可能な 3DGS `.ply` 連番で生成し、`vork` 上で 3D 奥行き遮蔽＋光学ブルーム合成。
 10. **深度ボケ付きサムネ＆キャラ紹介カード（`gs-poster`）** — `vork` 16-bit 深度マップによる被写界深度ボケ＋ジャンル別 OFL フォント（`Cinzel` / `しっぽり明朝`）で 16:9 サムネ＆ 3:4 キャラカードを自動生成。
 11. **空間環境音＆足音自動生成（`gs-audio`）** — 純 Python＋任意 CC0 サンプルのハイブリッド 48 kHz ステレオ WAV 生成（風・焚き火・雨・川・洞窟＋材質別歩行軌跡・左右パン・距離減衰・リバーブ）。
 12. **カメラ角度別の作画補正（`gs-view-correct`）** — 元のリグやモーションを変えずに、`v1/` の歩行スプライト出力でカメラの水平角ごとに骨の回転を加える。[設定と使用例](skills/gs-view-correct/SKILL.md)。
+
+</details>
 
 ---
 
@@ -49,7 +77,9 @@
 
 ## ショーケース：1 枚の 2D 画像 → リグ付き 3DGS → 8 方向 HD-2D スプライト
 
-**正面の 2D キャラクター画像 1 枚**から、`gs-modeling` で動的まばたき・視線・口パク＆マント破れ防止 Harmonic DQS リグ付きの 3DGS モデルを構築し、そのまま `gs-to-sprite` へ渡して多方向で絵柄が一貫した HD-2D ゲームスプライト＆透過 GIF を出力する一連の作例です。
+> **注記（旧作例について）**: 以下の既存ショーケースは旧 v1 フロー（`gs-modeling`）で制作した作例です。新規キャラクター制作は現行の **v3 一本道（`gs-modeling-v3` → `gs-rig-v3`）** を推奨します（出力される `v1/` パッケージ形式は互換のため、下流の `gs-to-sprite` / `gs-to-mesh` / `gs-stage` へそのまま渡せます）。
+
+**正面の 2D キャラクター画像 1 枚**からリグ付き 3DGS モデルを構築し、そのまま `gs-to-sprite` へ渡して多方向で絵柄が一貫した HD-2D ゲームスプライト＆透過 GIF を出力する一連の作例です。
 
 | 1. 入力（2D デザイン画 1 枚） | 2. リグ付き 3DGS（`gs-modeling`・360° 8 方向） |
 | :---: | :---: |
@@ -101,10 +131,10 @@
 - **出力検証結果（`hood01_lantern_32mm_fdm.stl`）**: `nonmanifold_edges = 0` · `components = 1` · `min_z = 0.0 mm` · 外寸 `32.0 × 31.9 × 44.2 mm` · FDM `0.4 mm` ノズル肉厚監査（`p05 = 0.45 mm` / 中央値 `1.47 mm` / 1 ノズル未満 `2.8%`）
 
 ### ゲーム用 10k リグ付きローポリ GLB ＆ 武器バトルモーション（`gs-to-mesh`）
-**3D プリント**では法線マップを使えないため高解像度 TSDF メッシュが最適ですが、**3D ゲーム（Unity / Godot / Unreal / Three.js）** では軽量ポリゴン＋ベイク済み PBR テクスチャ＋リグが必須です。`build_game_lowpoly_glb.py` を使うと、任意のリグ済み `v1/` 3DGS キャラを 1 コマンドで **約 10,000 tris のリグ付き `.glb`（約 2.6〜3.5 MB）** へ変換できます：
-- **2 パス穴なしテクスチャベイク（1024px）**: 低ポリ自身の頂点カラーを先に UV へ焼き込み、その上から高ポリ→低ポリの Albedo ＆ タンジェント空間 Normal を重ねベイク（`use_clear=False`）することで、細い髪束やリボンのレイミス黒抜けを完全に解消。
-- **メッシュ表面ジオデシック距離スキニング（21〜22 ボーン）**: ユークリッド距離ではなく **メッシュ表面に沿った Dijkstra 最短経路距離** でスキニングウェイトを割り当てるため、腕を大きく振り上げてもスカートやマントが引きつれません。
-- **手足ジョイント中心補正（`gs-modeling`）**: `clamp_shoulder_half_width` / `snap_leg_joint_y_center` により肩・股関節・膝・足首をメッシュ断面の中心へ自動配置し、`skeleton_audit_front_side.png` で前後・側面からボーン重なりを監査します。
+**3D プリント**では法線マップを使えないため高解像度 TSDF メッシュが最適ですが、**3D ゲーム（Unity / Godot / Unreal / Three.js）** では軽量ポリゴン＋ベイク済み PBR テクスチャ＋リグが必要です。`build_game_lowpoly_glb.py` を使うと、リグ済み `v1/` 3DGS キャラを 1 コマンドで **約 10,000 tris のリグ付き `.glb`（約 2.6〜3.5 MB）** へ変換できます（以下 3 体の作例で確認）：
+- **2 パス穴対策テクスチャベイク（1024px）**: 低ポリ自身の頂点カラーを先に UV へ焼き込み、その上から高ポリ→低ポリの Albedo ＆ タンジェント空間 Normal を重ねベイク（`use_clear=False`）することで、細い髪束やリボンのレイミス黒抜けを抑えています（作例 3 体で確認）。
+- **メッシュ表面ジオデシック距離スキニング（21〜22 ボーン）**: ユークリッド距離ではなく **メッシュ表面に沿った Dijkstra 最短経路距離** でスキニングウェイトを割り当てることで、腕を大きく振り上げてもスカートやマントの引きつれを抑えています。
+- **手足ジョイント中心補正**: `clamp_shoulder_half_width` / `snap_leg_joint_y_center` により肩・股関節・膝・足首をメッシュ断面の中心へ配置し、`skeleton_audit_front_side.png` で前後・側面からボーン重なりを監査します。
 
 以下は同一の 3DGS キャラ 3 体（`rose-knight-01`, `sakura-archer-01`, `snowdrop-02`）について、**左：HD-2D バトルスプライト（`gs-to-sprite`）** と **右：10k リグ付きローポリ 3D モデル＋専用武器（`gs-to-mesh`）** のフレーム同期比較です：
 
@@ -276,8 +306,8 @@ python skills/gs-to-sprite/scripts/build_sprite_stack.py \
 ### エージェントへの指示例（使い方イメージ）
 **Antigravity** / **Claude Code** / **Codex** にスキルを導入した状態で、2D 画像を添付して自然言語で依頼するだけで実行できます：
 
-- **1 枚の画像からリグ付き 3DGS キャラを作る（`gs-modeling`）**:
-  > *「このデザイン画から `gs-modeling` でリグ付き 3DGS キャラを作って。動的アイ・口パク・QA 動画まで確認して」*
+- **1 枚の画像からリグ付き 3DGS キャラを作る（現行 v3：`gs-modeling-v3` → `gs-rig-v3`）**:
+  > *「この正面画（＋真横画）から `gs-modeling-v3` で静的 3DGS を作って輪郭と顔を計測補正し、そのまま `gs-rig-v3` で可動目・口・剛体ケージ付きの `v1/` リグパッケージと QA 動画まで作って」*
 - **8 方向 HD-2D 歩行スプライト＆ GIF を出す（`gs-to-sprite`）**:
   > *「`gs-to-sprite` で 8 方向の 80px・48 色の HD-2D 歩行スプライトと、`--scene-preview` 付きの GIF を作って」*
 - **ポーズを付けて 3D プリント用 STL を作る（`gs-to-mesh`）**:
@@ -302,15 +332,18 @@ gs-modelflows/
 ├── shared/                     # 共通 Python コア（PLY I/O, Harmonic DQS, プロシージャル口, 設定ローダー）
 ├── renderer/spark_demo/        # ヘッドレス three.js + Spark GPU SplatSkinning レンダラー
 ├── skills/                     # スキル本体（Single Source of Truth）
-│   ├── gs-modeling/            # 画像 → リグ付き 3DGS (v1/)・静的プロップ (v1_prop/)・vork_render.py
-│   ├── gs-stage/               # 多層 3D ステージフレーム × テーマ × 3D ウォークスルー
+│   ├── gs-modeling-v3/         # 【推奨】正面画(+真横画) -> ローカル IDOL -> 計測補正済み静的 3DGS PLY
+│   ├── gs-rig-v3/              # 【推奨】静的 PLY -> 4接合多層ケージ＋可動目口 -> 互換 v1/ パッケージ
+│   ├── gs-modeling/            # 静的プロップ量産 (v1_prop/)・共通ユーティリティ (vork_render.py / ply_io.py)
+│   ├── gs-stage/               # 多層 3D ステージフレーム × テーマ × 3D ウォークスルー × 水彩分離合成
 │   ├── gs-to-sprite/           # 3DGS → 2D / HD-2D スプライト・GIF・深度/法線マップ
-│   ├── gs-to-mesh/             # 3DGS → 高解像度 vork TSDF / 密度場メッシュ → STL・印刷 QA・台座
-│   ├── gs-relight/             # 再学習なし 物理調・アニメ調 3DGS リライト
+│   ├── gs-to-mesh/             # 3DGS → 高解像度 vork TSDF / 密度場メッシュ → STL・10k GLB・印刷 QA
+│   ├── gs-relight/             # 再学習なし 3DGS リライト & 3D ボクセル太陽光/水面反射 (world_lighting.py)
 │   ├── gs-pose-from-ref/       # 単画像・動画からの 3DGS ポーズ＆モーション転写
 │   ├── gs-vfx/                 # 3DGS 空間パーティクル＆天候エフェクト（.ply 連番）
 │   ├── gs-poster/              # 16-bit 深度ボケ 16:9 サムネ＆ 3:4 キャラ紹介カード
-│   └── gs-audio/               # プロシージャル＋ハイブリッド空間環境音＆足音 WAV 生成
+│   ├── gs-audio/               # プロシージャル＋ハイブリッド空間環境音＆足音 WAV 生成
+│   └── gs-view-correct/        # カメラ水平角ごとのローカル関節オフセット作画補正
 ├── .agents/skills/             # Codex / Agent Skills 対応ホストによる自動検出用
 ├── .claude/skills/             # Claude Code による自動検出用
 └── .agent/skills/              # Antigravity による自動検出用
@@ -322,7 +355,7 @@ gs-modelflows/
 
 ### 1. Python・レンダラーのセットアップ
 
-手順の詳細は [docs/SETUP.ja.md](docs/SETUP.ja.md)（英語版: [docs/SETUP.md](docs/SETUP.md)）を参照してください（任意のローカル ComfyUI + Idol / TripoSplat の導入手順も含みます）。
+手順の詳細は [docs/SETUP.ja.md](docs/SETUP.ja.md)（英語版: [docs/SETUP.md](docs/SETUP.md)）を参照してください（**v3 用ローカル IDOL SDK の導入条件は [4a](docs/SETUP.ja.md#4a-ローカル-idol-sdkv3-推奨comfyui-不要)**、旧 v1 / 静的プロップ用 ComfyUI は [4b](docs/SETUP.ja.md#4b-ローカル-comfyui任意旧-v1-フロー--静的プロップ--triposplat-用)）。
 
 ```bash
 pip install -e ".[all]"
@@ -335,8 +368,10 @@ python check_env.py
 
 | 環境変数 | 用途 | 既定値 |
 | :--- | :--- | :--- |
-| `GS_COMFYUI_DIR` | ローカル ComfyUI リポジトリのルート（`_splat_density` 高速化用） | *（未設定時は PyTorch フォールバックを使用）* |
-| `GS_COMFYUI_URL` | ローカル ComfyUI の API エンドポイント | `http://127.0.0.1:8188` |
+| `GS_IDOL_PYTHON` | **v3 推奨**：`speridlabs/idol-sdk` を入れた Python 実行ファイルのパス | 現在の Python |
+| `HF_HOME` | Hugging Face モデルキャッシュの保存先（オフライン時は `HF_HUB_OFFLINE=1`） | Hugging Face 既定 |
+| `GS_COMFYUI_DIR` | ローカル ComfyUI リポジトリのルート（旧 v1 / `_splat_density` 高速化用） | *（未設定時は PyTorch フォールバックを使用）* |
+| `GS_COMFYUI_URL` | ローカル ComfyUI の API エンドポイント（旧 v1 用） | `http://127.0.0.1:8188` |
 | `GS_BLENDER_BIN` | Blender CLI 実行ファイルのパス（`>= 4.2` / `5.x`） | `blender` |
 | `GS_SPARK_DIR` | `renderer/spark_demo` のパス（グローバルスキル利用時に推奨） | 自動検出 |
 | `SPARK_CHROME` | ヘッドレス WebGL 用 Chrome / Chromium 実行ファイルのパス | 自動検出 |
@@ -352,10 +387,10 @@ python check_env.py
 - **グローバルにインストール（別ワークスペースからも利用）**:
 
 ```bash
-# Install all 3 skills for all supported agents
+# 全 12 スキルを全対応エージェントへ配置
 python install_skills.py --target all
 
-# Or target a specific agent
+# 特定のエージェントのみ配置
 python install_skills.py --target claude
 python install_skills.py --target codex
 python install_skills.py --target antigravity
@@ -365,13 +400,19 @@ python install_skills.py --target antigravity
 
 ## 3 つのフロー概要
 
-### Flow 1: `gs-modeling`（画像 → リグ付き 3DGS）
-- クリーンな透過入力画像の準備（`step0_prep_image.py`, `gate0_check_input.py`）
-- 3DGS `.ply` の生成と正規化（`step0_generate_ply.py`, `step1_normalize.py`）
-- スケルトン合わせ、眼窩くり抜き、動的眼球・まぶた＆プロシージャル口の構築（`step2_fit_skeleton.py` .. `step5_merge_ply.py`）
-- `v1/` パッケージ凍結＆ GPU スキニング QA 動画レンダリング（`step7_build_v1_package.py`, `render_standard_qa_video.py`, `verify_gate.py`）
+### Flow 1: `gs-modeling-v3` → `gs-rig-v3`（正面画 → 静的 PLY → リグ付き `v1/`）
+```bash
+# 1. ローカル IDOL SDK で新規 3DGS 生成（外縁黒線ソフト化＋固定カメラ QA）
+python skills/gs-modeling-v3/scripts/run.py front_rgba.png work/my-char/run01
 
-### Flow 2: `gs-to-sprite`（3DGS → 2D / HD-2D スプライト＆ GIF）
+# 2. （任意）承認済み真横画による厚み・顔断面・首姿勢の計測補正
+python skills/gs-modeling-v3/scripts/run.py work/my-char/run01 work/my-char/pass01 --refine --config measures.json
+
+# 3. 4接合多層ケージ＋3層可動目口＋自動修復で下流互換の v1/ パッケージを構築
+python skills/gs-rig-v3/scripts/run_rig.py work/my-char/pass01 work/my-char/rig01 --plan rig_plan.json --auto-repair
+```
+
+### Flow 2: `gs-to-sprite`（`v1/` → 2D / HD-2D スプライト＆ GIF）
 ```bash
 python skills/gs-to-sprite/scripts/render_hd2d_sprites.py \
   --anim-json path/to/anim.json \
@@ -381,7 +422,7 @@ python skills/gs-to-sprite/scripts/render_hd2d_sprites.py \
   --scene-preview
 ```
 - 任意のスプライト解像度に対応（`64`, `80`, `128`, `160`, `224` など）
-- 黒・白 2 パス（`#000000` / `#ffffff`）の差分マッティングで 3DGS 特有のエッジのフリンジを完全に除去
+- 黒・白 2 パス（`#000000` / `#ffffff`）の差分マッティングで 3DGS 特有のエッジのフリンジを大幅に抑制
 - 明部を優先した統一パレット減色により、フレーム間の色チラつきを防止
 
 ### Flow 3: `gs-to-mesh`（3DGS → 密度場メッシュ → 水密 STL / GLB）

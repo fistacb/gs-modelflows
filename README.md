@@ -2,21 +2,51 @@ English | [日本語](README.ja.md)
 
 # gs-modelflows
 
-Modular local **3D Gaussian Splatting (3DGS)** asset pipelines and **multi-agent skills** (compatible with **Antigravity**, **Claude Code**, and **OpenAI Codex**).
+Modular local **3D Gaussian Splatting (3DGS)** asset pipelines and **multi-agent skills** (compatible with **Antigravity**, **Claude Code**, and **OpenAI Codex**).  
+Start from **a single 2D character image** and turn the same character into a **rigged 3DGS (`v1/`), 8-direction HD-2D game sprites, a 10k rigged low-poly 3D `.glb`, and a 3D-printable watertight `.stl`**.
 
-Start from a single 2D reference image, build a clean rigged 3DGS character, and branch into **12 modular skills**:
-1. **3DGS Modeling v3 (`gs-modeling-v3`) — Recommended for Characters** — Fresh local `speridlabs/idol` 3DGS generation with automatic outer-outline softening (eliminates 90° side ink seams), scale-free `auto_upright`, measured `side_image` thickness restoration with density-preserving Z-bridging, C² `face_dome` + `side_face_profile` alignment, and volume-preserving `head_neck_align`.
+<p align="center">
+  <img src="docs/assets/showcase/29_rose_lowpoly_weapon_battle.gif" width="720" alt="Same 3DGS character exported as synchronized HD-2D game sprites and a 10k rigged low-poly 3D GLB" />
+</p>
+
+## Get Started (Two Paths)
+
+### 1. Try in Your Browser (Zero Setup)
+- 👉 **[Open the Interactive WebGL Demo](https://fistacb.github.io/gs-modelflows/demo/)** — inspect and animate a rigged 3DGS character right in your browser.
+
+### 2. Build from Your Own Image (Recommended v3 Pipeline — No ComfyUI Needed)
+The current character pipeline is a single linear path: **`front RGBA PNG` → `gs-modeling-v3` (static PLY) → `gs-rig-v3` (rigged `v1/`) → `gs-to-sprite` / `gs-to-mesh`**.  
+See **[v3 Local IDOL SDK Setup (`docs/SETUP.md#4a`)](docs/SETUP.md#4a-local-idol-sdk-recommended-for-v3--no-comfyui-needed)** for the exact prerequisites.
+
+```bash
+# 1. Install package & verify readiness (confirm flow_readiness.gs-modeling-v3 / gs-rig-v3 are true)
+pip install -e ".[all]"
+python check_env.py
+
+# 2. Front RGBA PNG -> static 3DGS PLY (local IDOL SDK, no ComfyUI required)
+python skills/gs-modeling-v3/scripts/run.py front_rgba.png work/my-char/run01
+
+# 3. Measured layered rigging -> downstream-compatible v1/ package
+python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01 --plan work/my-char/rig_plan.json --auto-repair
+```
+
+<details>
+<summary>View all 12 modular skills</summary>
+
+1. **3DGS Modeling v3 (`gs-modeling-v3`) — Recommended for Characters** — Fresh local `speridlabs/idol` 3DGS generation with automatic outer-outline softening, scale-free `auto_upright`, measured `side_image` thickness restoration with density-preserving Z-bridging, C² `face_dome` + `side_face_profile` alignment, and volume-preserving `head_neck_align`.
 2. **3DGS Layered Rigging v3 (`gs-rig-v3`) — Recommended for Characters** — Front-measured skeleton, 4-mode layered rigid/flexible cages (`draped` / `slung` / `rooted` / `cinched`), limb-barrier Harmonic DQS with auto-repair (leg-barrier guard & pose-island rebinding), 3-layer surface-sliding movable eyes/eyelids (RGB NCC alignment + 3D skin repainting) & dynamic surface mouth (`mouth_open`), `hide_parts` prop toggling, and full `v1/` package compatibility with all downstream skills.
 3. **Static Props & Shared 3DGS Runtime (`gs-modeling`)** — Batch static prop/terrain generation (`mode: static_prop` → `v1_prop/`) plus shared headless `vork` / `ply_io` / `splat_ops` utilities imported by downstream skills. *(Legacy character flows `gs-modeling-v2` and `3dgs-hybrid-doll-pipeline` have been retired in favor of `gs-modeling-v3` + `gs-rig-v3`.)*
-4. **2D / HD-2D Game Sprites & Artistic Themes (`gs-to-sprite`)** — Multi-angle transparent sprite sheets (`.png`), animated `.gif`, and pixel-aligned Depth/Normal maps via 1-pass `vork` Vulkan rendering (or dual-background matting), plus **8 built-in depth-aware artistic styles** (`--style paper_theater`, `papercut`, `sumie`, `shadow_puppet`, `stained_glass`, `watercolor`, `cyber_neon`, `paper_relief`) for instant Paper Theater / Shadow Box / Sumi-e game art direction.
-5. **Watertight Mesh, 3D-Printable STL & Game-Ready 10k Rigged Low-Poly GLB (`gs-to-mesh`)** — Two specialized branches from the same 3DGS asset: **(a) 3D Printing**: high-resolution multi-view `vork` 16-bit depth TSDF Fusion (with ray-punchthrough protection & sub-nozzle closing) or Gaussian density extraction, Exact Boolean rocky miniature plinth attachment (`attach_miniature_base.py`), and 3-gate FDM printability QA (`check_print_mesh_qa.py`); **(b) 3D Games**: automated ~10,000-tri rigged low-poly `.glb` conversion (`build_game_lowpoly_glb.py`) with 2-pass hole-free 1024px Albedo + Normal baking and **mesh-surface Dijkstra geodesic skinning** (skirt/cape-safe 21–22 bone Armature for Unity, Godot, Unreal, and Three.js).
+4. **2D / HD-2D Game Sprites & Artistic Themes (`gs-to-sprite`)** — Multi-angle transparent sprite sheets (`.png`), animated `.gif`, and pixel-aligned Depth/Normal maps via 1-pass `vork` Vulkan rendering (or dual-background matting), plus **8 built-in depth-aware artistic styles** (`--style paper_theater`, `papercut`, `sumie`, `shadow_puppet`, `stained_glass`, `watercolor`, `cyber_neon`, `paper_relief`).
+5. **Watertight Mesh, 3D-Printable STL & Game-Ready 10k Rigged Low-Poly GLB (`gs-to-mesh`)** — **(a) 3D Printing**: high-resolution multi-view `vork` 16-bit depth TSDF Fusion or Gaussian density extraction, Exact Boolean miniature plinth attachment (`attach_miniature_base.py`), and 3-gate FDM printability QA (`check_print_mesh_qa.py`); **(b) 3D Games**: automated ~10,000-tri rigged low-poly `.glb` conversion (`build_game_lowpoly_glb.py`) with 2-pass 1024px Albedo + Normal baking and **mesh-surface Dijkstra geodesic skinning**.
 6. **3D Volumetric Stage & Watercolor Compositing (`gs-stage`)** — Decoupled multi-layer 3D Frame, swappable Themes, standalone Splat props, true 3D A\* multi-story walkthroughs, and 2-pass depth-aware clear watercolor character/background separation (`watercolor_post.py`).
 7. **Pose & Video Motion Transfer (`gs-pose-from-ref`)** — Transfer poses from a single reference image or full video (`pose_from_video.py`) onto any rigged `v1/` 3DGS character with optional `--to-sprite` HD-2D export.
 8. **3DGS Relighting & World Lighting (`gs-relight`)** — Zero-retraining physics-inspired (`realistic`) and cel-soft (`anime`) 3DGS relighting (`relight_ply.py`) plus unified world-space 3D voxel sun-shadow raymarching, point lights, and animated wave-normal water reflections (`world_lighting.py`).
-9. **3DGS Spatial VFX (`gs-vfx`)** — Loopable pure-Python 3DGS particle `.ply` sequences (`fireflies`, `embers`, `leaves`, `snow`, `rain`, `mist`) that composite in `vork` with true 3D depth occlusion + optical bloom.
+9. **3DGS Spatial VFX (`gs-vfx`)** — Loopable pure-Python 3DGS particle `.ply` sequences (`fireflies`, `embers`, `leaves`, `snow`, `rain`, `mist`) that composite in `vork` with 3D depth occlusion + optical bloom.
 10. **Depth-Bokeh Thumbnails & Character Cards (`gs-poster`)** — Automatic 16:9 video thumbnails and 3:4 collector character cards using `vork` 16-bit depth-aware bokeh and genre-matched OFL typography (`Cinzel` + `Shippori Mincho`).
 11. **Spatial Ambient & Footstep Audio (`gs-audio`)** — Pure-Python procedural + CC0 sample-hybrid 48 kHz stereo WAV generator (`wind`, `campfire`, `rain`, `river`, `cave_drone`, multi-surface walk trajectories with stereo panning & reverb).
 12. **Camera-angle Pose Corrections (`gs-view-correct`)** — Add small, camera-yaw-dependent local joint offsets to the built-in `v1/` walk sprite export without changing the source rig or motion. See the [setup and example](skills/gs-view-correct/SKILL.md).
+
+</details>
 
 ---
 
@@ -48,7 +78,9 @@ Start from a single 2D reference image, build a clean rigged 3DGS character, and
 
 ## Showcase: Single 2D Image → Rigged 3DGS → 8-Direction HD-2D Sprites
 
-Starting from **one front-facing 2D character image**, the agent runs `gs-modeling` end-to-end to build a rigged 3DGS character with dynamic blink/gaze/lip-sync and cape-safe Harmonic DQS skinning, then hands off directly to `gs-to-sprite` to export consistent 8-direction HD-2D game sprites and animated GIFs.
+> **Note on existing showcase assets**: The showcase examples below were produced with the legacy v1 flow (`gs-modeling`). For new characters, use the current **v3 pipeline (`gs-modeling-v3` → `gs-rig-v3`)**, which outputs the same `v1/` package format accepted by `gs-to-sprite`, `gs-to-mesh`, and `gs-stage`.
+
+Starting from **one front-facing 2D character image**, build a rigged 3DGS character and hand it off directly to `gs-to-sprite` to export consistent 8-direction HD-2D game sprites and animated GIFs.
 
 | 1. Input (Single 2D Image) | 2. Rigged 3DGS (`gs-modeling`, 360° 8-View) |
 | :---: | :---: |
@@ -100,10 +132,10 @@ Using the same Harmonic DQS skeleton, you can pose the character with custom 3DG
 - **Verified Print Output (`hood01_lantern_32mm_fdm.stl`)**: `nonmanifold_edges = 0` · `components = 1` · `min_z = 0.0 mm` · `32.0 × 31.9 × 44.2 mm` · FDM `0.4 mm` nozzle audit (`p05 = 0.45 mm`, `median = 1.47 mm`, `< 1 nozzle = 2.8%`).
 
 ### Game-Ready 10k Rigged Low-Poly GLB & Weapon Battle Animations (`gs-to-mesh`)
-While **3D printing** benefits from high-resolution TSDF meshes (since slicers ignore normal maps), **real-time 3D games** (Unity, Godot, Unreal, Three.js) need lightweight rigged `.glb` meshes with baked PBR textures. `build_game_lowpoly_glb.py` converts any rigged `v1/` 3DGS character into a **~10,000-triangle rigged `.glb` (~2.6–3.5 MB)** in one command:
-- **2-Pass Hole-Free Texture Bake (1024px)**: Self-bakes vertex colors into the UV atlas first, then overlays high-to-low Albedo & tangent-space Normal baking (`use_clear=False`) so thin hair strands and ribbon edges never suffer black ray-miss holes.
-- **Mesh-Surface Geodesic Skinning (21–22 Bones)**: Computes vertex-to-bone weights via **Dijkstra shortest paths along the mesh surface** instead of Euclidean distance — eliminating arm-to-skirt and cape weight bleed even during high overhead weapon swings.
-- **Centered Limb Pivots (`gs-modeling`)**: `clamp_shoulder_half_width` and `snap_leg_joint_y_center` keep shoulder/hip/knee/ankle joints cleanly centered inside the mesh volume, verified with an automatic `skeleton_audit_front_side.png` overlay.
+While **3D printing** benefits from high-resolution TSDF meshes (since slicers ignore normal maps), **real-time 3D games** (Unity, Godot, Unreal, Three.js) need lightweight rigged `.glb` meshes with baked PBR textures. `build_game_lowpoly_glb.py` converts a rigged `v1/` 3DGS character into a **~10,000-triangle rigged `.glb` (~2.6–3.5 MB)** in one command (verified on the 3 characters below):
+- **2-Pass Texture Bake (1024px)**: Self-bakes vertex colors into the UV atlas first, then overlays high-to-low Albedo & tangent-space Normal baking (`use_clear=False`) to suppress ray-miss holes on thin hair strands and ribbon edges (verified on 3 showcase models).
+- **Mesh-Surface Geodesic Skinning (21–22 Bones)**: Computes vertex-to-bone weights via **Dijkstra shortest paths along the mesh surface** instead of Euclidean distance, reducing arm-to-skirt and cape bleed during overhead weapon swings.
+- **Centered Limb Pivots**: `clamp_shoulder_half_width` and `snap_leg_joint_y_center` keep shoulder/hip/knee/ankle joints centered inside the mesh volume, verified with an automatic `skeleton_audit_front_side.png` overlay.
 
 Below, the exact same 3DGS heroines (`rose-knight-01`, `sakura-archer-01`, `snowdrop-02`) are shown side-by-side comparing their **HD-2D battle sprites** (`gs-to-sprite`) against their **10k rigged low-poly 3D `.glb` models** (`gs-to-mesh`) performing synchronized weapon battle motions:
 
@@ -275,8 +307,8 @@ Generate broadcast-clean 48 kHz stereo WAV tracks directly from a scene JSON spe
 ### Example Agent Prompts (How to Use)
 Once installed in **Antigravity**, **Claude Code**, or **Codex**, just attach a 2D character image and ask naturally:
 
-- **Build a rigged 3DGS character (`gs-modeling`)**:
-  > *"Create a rigged 3DGS character from this image using `gs-modeling`, including dynamic eyes, lip-sync mouth, and a QA video."*
+- **Build a rigged 3DGS character (current v3: `gs-modeling-v3` → `gs-rig-v3`)**:
+  > *"From this front image (and side view), generate and refine a static 3DGS with `gs-modeling-v3`, then rig it with `gs-rig-v3` (layered cages, movable eyes/mouth, `v1/` package, and QA video)."*
 - **Export HD-2D walking sprites (`gs-to-sprite`)**:
   > *"Using `gs-to-sprite`, generate an 8-direction 80px HD-2D walking sprite sheet (48 colors, `pitch 14°`) with `--scene-preview` and an animated GIF."*
 - **Pose and export a 3D-printable STL (`gs-to-mesh`)**:
@@ -287,7 +319,7 @@ Once installed in **Antigravity**, **Claude Code**, or **Codex**, just attach a 
   - Retro RPG: `--size 64 --colors 32 --num-frames 4`
   - Classic HD-2D: `--size 80 --colors 48 --pitch 14 --fov 11 --scene-preview`
   - High-res ARPG / Action: `--size 160 --colors 128 --pitch 0 --no-outline`
-- **Future motion retargeting**: Because the pipeline cleanly separates `v1/rig_skeleton.json` → `anim.json` → `gs-to-sprite`, external motion generators (such as Kimodo or BVH/SMPL retargeting) can drive the 21-bone rig to batch-produce arbitrary 8-direction attack, spellcast, idle, or dance sprites with 100% character consistency.
+- **Future motion retargeting**: Because the pipeline cleanly separates `v1/rig_skeleton.json` → `anim.json` → `gs-to-sprite`, external motion generators (such as Kimodo or BVH/SMPL retargeting) can drive the rig to batch-produce 8-direction attack, spellcast, idle, or dance sprites while preserving character identity.
 
 ---
 
@@ -301,15 +333,18 @@ gs-modelflows/
 ├── shared/                     # Core Python modules (PLY I/O, Harmonic DQS, procedural mouth, config)
 ├── renderer/spark_demo/        # Headless three.js + Spark GPU SplatSkinning renderer
 ├── skills/                     # Canonical skill sources (Single Source of Truth)
-│   ├── gs-modeling/            # Image -> Rigged 3DGS (v1/) & Static Props (v1_prop/) + vork_render.py
-│   ├── gs-stage/               # Multi-layer 3D Stage Frame x Theme x 3D Walkthrough
+│   ├── gs-modeling-v3/         # [Recommended] Front (+Side) -> Local IDOL -> Measured Static 3DGS PLY
+│   ├── gs-rig-v3/              # [Recommended] Static PLY -> 4-Mode Cages + Surface Eyes/Mouth -> v1/
+│   ├── gs-modeling/            # Static Props (v1_prop/) & shared utilities (vork_render.py / ply_io.py)
+│   ├── gs-stage/               # Multi-layer 3D Stage Frame x Theme x 3D Walkthrough x Watercolor Post
 │   ├── gs-to-sprite/           # 3DGS -> 2D / HD-2D Sprites, GIFs & Depth/Normal Maps
-│   ├── gs-to-mesh/             # 3DGS -> High-Res vork TSDF / Density Mesh -> STL + Print QA + Base
-│   ├── gs-relight/             # Zero-retraining Physics & Anime 3DGS Relighting
+│   ├── gs-to-mesh/             # 3DGS -> High-Res vork TSDF / Density Mesh -> STL / 10k GLB + Print QA
+│   ├── gs-relight/             # Zero-retraining Relighting & 3D Voxel Sun/Water Lighting (world_lighting.py)
 │   ├── gs-pose-from-ref/       # Single-Image & Video Motion Transfer onto Rigged v1/
 │   ├── gs-vfx/                 # Procedural 3DGS Spatial Particle & Weather VFX (.ply sequences)
 │   ├── gs-poster/              # 16-bit Depth-Bokeh 16:9 Thumbnails & 3:4 Character Cards
-│   └── gs-audio/               # Procedural + Sample-Hybrid Spatial Ambient & Footstep WAVs
+│   ├── gs-audio/               # Procedural + Sample-Hybrid Spatial Ambient & Footstep WAVs
+│   └── gs-view-correct/        # Camera-yaw-dependent local joint pose corrections
 ├── .agents/skills/             # Auto-discovered by Codex / Agent Skills hosts
 ├── .claude/skills/             # Auto-discovered by Claude Code
 └── .agent/skills/              # Auto-discovered by Antigravity
@@ -321,7 +356,7 @@ gs-modelflows/
 
 ### 1. Python & Renderer Setup
 
-See [docs/SETUP.md](docs/SETUP.md) for the complete step-by-step setup (including optional local ComfyUI + Idol / TripoSplat).
+See [docs/SETUP.md](docs/SETUP.md) for the complete step-by-step setup (**v3 Local IDOL SDK setup: [Section 4a](docs/SETUP.md#4a-local-idol-sdk-recommended-for-v3--no-comfyui-needed)**; optional legacy ComfyUI setup: [Section 4b](docs/SETUP.md#4b-local-comfyui-optional-legacy-v1--static-props--triposplat)).
 
 ```bash
 pip install -e ".[all]"
@@ -334,8 +369,10 @@ Optional environment variables (defaults auto-detect when available):
 
 | Variable | Purpose | Default |
 | :--- | :--- | :--- |
-| `GS_COMFYUI_DIR` | Local ComfyUI repository root (for `_splat_density` acceleration) | *(unset — uses PyTorch fallback)* |
-| `GS_COMFYUI_URL` | Local ComfyUI API endpoint | `http://127.0.0.1:8188` |
+| `GS_IDOL_PYTHON` | **Recommended (v3)**: Path to Python executable with `speridlabs/idol-sdk` installed | current Python |
+| `HF_HOME` | Hugging Face model cache directory (set `HF_HUB_OFFLINE=1` for offline cached runs) | Hugging Face default |
+| `GS_COMFYUI_DIR` | Local ComfyUI repository root (legacy v1 / `_splat_density` acceleration) | *(unset — uses PyTorch fallback)* |
+| `GS_COMFYUI_URL` | Local ComfyUI API endpoint (legacy v1) | `http://127.0.0.1:8188` |
 | `GS_BLENDER_BIN` | Path to Blender CLI executable (`>= 4.2` / `5.x`) | `blender` |
 | `GS_SPARK_DIR` | Path to `renderer/spark_demo` (recommended when using global skills) | auto-detected |
 | `SPARK_CHROME` | Path to Chrome/Chromium executable for headless WebGL | auto-detected |
@@ -351,7 +388,7 @@ Optional environment variables (defaults auto-detect when available):
 - **Global install (use from any workspace)**:
 
 ```bash
-# Install all 3 skills for all supported agents
+# Install all 12 skills for all supported agents
 python install_skills.py --target all
 
 # Or target a specific agent
@@ -364,13 +401,19 @@ python install_skills.py --target antigravity
 
 ## The Three Flows at a Glance
 
-### Flow 1: `gs-modeling` (Image → Rigged 3DGS)
-- Prepare clean alpha input (`step0_prep_image.py`, `gate0_check_input.py`)
-- Generate & normalize 3DGS `.ply` (`step0_generate_ply.py`, `step1_normalize.py`)
-- Fit skeleton, carve eye sockets, build dynamic eyeballs/eyelids & procedural mouth (`step2_fit_skeleton.py` .. `step5_merge_ply.py`)
-- Freeze `v1/` package & render GPU-skinned QA video (`step7_build_v1_package.py`, `render_standard_qa_video.py`, `verify_gate.py`)
+### Flow 1: `gs-modeling-v3` → `gs-rig-v3` (Front Image → Static PLY → Rigged `v1/`)
+```bash
+# 1. Generate static 3DGS via local IDOL SDK (auto outline softening + fixed-camera QA)
+python skills/gs-modeling-v3/scripts/run.py front_rgba.png work/my-char/run01
 
-### Flow 2: `gs-to-sprite` (3DGS → 2D / HD-2D Sprites & GIFs)
+# 2. (Optional) Apply measured side-view thickness, face profile, and head-neck alignment
+python skills/gs-modeling-v3/scripts/run.py work/my-char/run01 work/my-char/pass01 --refine --config measures.json
+
+# 3. Build 4-mode layered cages + 3-layer movable eyes/mouth -> downstream-compatible v1/
+python skills/gs-rig-v3/scripts/run_rig.py work/my-char/pass01 work/my-char/rig01 --plan rig_plan.json --auto-repair
+```
+
+### Flow 2: `gs-to-sprite` (`v1/` → 2D / HD-2D Sprites & GIFs)
 ```bash
 python skills/gs-to-sprite/scripts/render_hd2d_sprites.py \
   --anim-json path/to/anim.json \
@@ -380,8 +423,8 @@ python skills/gs-to-sprite/scripts/render_hd2d_sprites.py \
   --scene-preview
 ```
 - Supports arbitrary sprite resolutions (`64`, `80`, `128`, `160`, `224`, etc.)
-- Dual-background (`#000000` / `#ffffff`) difference matting removes 3DGS edge fringe completely
-- Unified palette quantization with highlight preservation prevents frame-to-frame flicker
+- Dual-background (`#000000` / `#ffffff`) difference matting suppresses 3DGS edge fringe cleanly
+- Unified palette quantization with highlight preservation reduces frame-to-frame flicker
 
 ### Flow 3: `gs-to-mesh` (3DGS → Density Mesh → Watertight STL / GLB)
 ```bash
