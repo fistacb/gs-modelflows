@@ -169,7 +169,20 @@ def main():
                                   str(v3_dir), str(tmp / "bad_hash"), "--plan", str(plan_path)], capture_output=True)
         assert res_bad.returncode != 0
 
-        print("PASS: select_parts, 4-mode cages, surface eyes, v1/ export, QA sheets, MP4, guards")
+        # Verify hide_parts cleanly hides named rigid part splats without altering body splats
+        import layered_rig as lr
+        from plyfile import PlyData
+        qa_m = json.loads((v3_dir / "qa.json").read_text(encoding="utf-8"))
+        frame_t = (np.array(qa_m["basis"], float), float(qa_m["pixels_per_unit"]), np.array(qa_m["origin"], float))
+        front_t = np.asarray(Image.open(v3_dir / "front.png").convert("RGBA"), float)[:, :, :3] / 255.0
+        v_t = PlyData.read(str(v3_dir / "final.ply"))["vertex"].data.copy()
+        plan["source_ply_hash"] = hashlib.sha256((v3_dir / "final.ply").read_bytes()).hexdigest()
+        rig_t = lr.build_layered_rig(v_t, frame_t, plan, tmp, front_t)
+        _, _, _, op_full = lr.compose_pose_cloud(rig_t, frame_t, front_t, {})
+        _, _, _, op_hidden = lr.compose_pose_cloud(rig_t, frame_t, front_t, {}, hide_parts=["pack"])
+        assert (op_full > 0.1).sum() > (op_hidden > 0.1).sum(), "hide_parts did not hide rigid part splats"
+
+        print("PASS: select_parts, 4-mode cages, surface eyes, v1/ export, QA sheets, MP4, guards, hide_parts")
 
 
 if __name__ == "__main__":

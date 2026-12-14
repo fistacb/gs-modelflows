@@ -1109,14 +1109,35 @@ def compose_pose_cloud(
     gaze=(0.0, 0.0), blink_R=0.0, blink_L=0.0,
     blink_style_R="neutral", blink_style_L="neutral",
     mouth_open: float = 1.0,
+    hide_parts=None,
 ):
     bmaps = fk_transforms(rig["bones"], rots)
     p_def, cov_def = apply_dqs(
         rig["p"], rig["cov"], rig["bone_names"], rig["weights"], bmaps,
         strain_nbr=rig.get("strain_nbr"), max_stretch=1.35,
     )
+    op_base = rig["op"]
+    if hide_parts:
+        hide_set = {str(nm) for nm in hide_parts}
+        hide_mask = np.zeros(len(op_base), dtype=bool)
+        # Match by rigid part bone weight (accepts either "rod_orb" or "part_rod_orb")
+        bnames = rig["bone_names"]
+        W_mat = rig["weights"]
+        for nm in hide_set:
+            for cand in (nm, f"part_{nm}"):
+                if cand in bnames:
+                    hide_mask |= (W_mat[:, bnames.index(cand)] > 0.25)
+        for cage in rig.get("cages", []):
+            cname = str(cage.get("name", ""))
+            if cname in hide_set or f"part_{cname}" in hide_set:
+                c_ids = cage.get("ids")
+                if c_ids is not None and len(c_ids):
+                    hide_mask[np.asarray(c_ids, dtype=int)] = True
+        if hide_mask.any():
+            op_base = op_base.copy()
+            op_base[hide_mask] = 0.0
     if rig["eye_bundle"] is None:
-        return (p_def, cov_def, rig["rgb"], rig["op"])
+        return (p_def, cov_def, rig["rgb"], op_base)
     eb = rig["eye_bundle"]
     eye_parts = []
     for sp in eb["specs"]:
@@ -1140,7 +1161,7 @@ def compose_pose_cloud(
         np.vstack([p_def, pe_def]),
         np.concatenate([cov_def, cove_def], axis=0),
         np.vstack([rig["rgb"], rgbe]),
-        np.concatenate([rig["op"], ope]),
+        np.concatenate([op_base, ope]),
     )
 
 
@@ -1495,10 +1516,21 @@ def auto_repair_weights(rig: dict) -> dict:
                     sep = np.linalg.norm(p_pose[isl_g[close_b]] - p_pose[anchor_main], axis=1)
                     if float(np.median(sep)) > 8.0 * u:
                         # Transfer entire island's weights to the dominant neighbor bone weights at the tear boundary
-                        W_target = np.mean(W[anchor_main], axis=0)
-                        W_target /= max(float(W_target.sum()), 1e-12)
-                        W[isl_g] = W_target
-                        rebound_island_pts += int(len(isl_g))
+                        W_target = np.mean(W[anchor_main], axis=0).copy()
+                        # Leg-barrier guard: below hip level, never rebind across center_x onto the opposite leg!
+                        bnames_l = rig["bone_names"]
+                        cx_l = float(rig["center_x"])
+                        leg_y_l = min(float(rig["bones"]["hip_R"]["head"][1]), float(rig["bones"]["hip_L"]["head"][1]))
+                        if float(np.median(p[isl_g, 1])) > leg_y_l:
+                            opp_bones = ("hip_L", "knee_L") if float(np.median(p[isl_g, 0])) < cx_l else ("hip_R", "knee_R")
+                            for ob in opp_bones:
+                                if ob in bnames_l:
+                                    W_target[bnames_l.index(ob)] = 0.0
+                        w_sum = float(W_target.sum())
+                        if w_sum >= 0.20:
+                            W_target /= w_sum
+                            W[isl_g] = W_target
+                            rebound_island_pts += int(len(isl_g))
 
             # Pass 4b: Prune any remaining truly stray floating specks after rebinding
             p_up3, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_up))
