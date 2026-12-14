@@ -251,6 +251,74 @@ def _apply_side_thickness(v, frame, ids, side_path, strength=0.75, max_z_scale=1
     return info, v_bridge
 
 
+def _apply_face_dome(v, frame, ids, face_box, bulge_ratio=0.30):
+    """Gently round a flat IDOL front face into a natural C2 dome without altering front (x, y)
+    or clipping bangs into skin (moves front-shell skin + bangs smoothly together).
+    """
+    fx0, fy0, fx1, fy1 = [float(x) for x in face_box]
+    cx = 0.5 * (fx0 + fx1)
+    # Center the dome slightly below eye level (nose bridge / mid-cheek) for natural anime/chibi roundness
+    cy = fy0 + 0.56 * (fy1 - fy0)
+    rx = max(0.55 * (fx1 - fx0), 1.0)
+    ry = max(0.62 * (fy1 - fy0), 1.0)
+
+    p, cov, _, op = unpack(v, *frame)
+    vis = op[ids] > 0.15
+    u = (p[ids, 0] - cx) / rx
+    vn = (p[ids, 1] - cy) / ry
+    r2 = u * u + vn * vn
+
+    # Isolate front-facing half of the head so back-of-head stays untouched
+    in_head = vis & (r2 <= 1.2)
+    check(in_head.sum() >= 24, "too few visible points in face_dome face_box")
+    z_mid_head = float(np.median(p[ids[in_head], 2]))
+    z_front_p85 = float(np.percentile(p[ids[in_head], 2], 85))
+    z_front_span = max(z_front_p85 - z_mid_head, 1.0)
+
+    # Measure existing center-to-outer-cheek bulge so we never over-bulge an already round face
+    m_center = in_head & (p[ids, 2] >= z_mid_head) & (r2 <= 0.16)
+    m_outer = in_head & (p[ids, 2] >= z_mid_head) & (r2 >= 0.45) & (r2 <= 0.85)
+    if m_center.sum() >= 8 and m_outer.sum() >= 8:
+        measured_bulge = max(0.0, float(np.percentile(p[ids[m_center], 2], 75) - np.percentile(p[ids[m_outer], 2], 75)))
+    else:
+        measured_bulge = 0.0
+    target_bulge = float(bulge_ratio) * (0.5 * (fx1 - fx0))
+    dz_amp = max(0.0, target_bulge - measured_bulge)
+    if dz_amp < 0.5:
+        return dict(face_dome_dz=0.0, face_dome_measured_bulge=round(measured_bulge, 2))
+
+    # Smooth C2 dome w(u, v) = (1 - r^2)^2 on front half (z > z_mid_head), smoothly faded in Z near z_mid_head
+    in_dome = (r2 < 1.0) & (p[ids, 2] > z_mid_head)
+    if not in_dome.any():
+        return dict(face_dome_dz=0.0, face_dome_measured_bulge=round(measured_bulge, 2))
+    idx_d = np.where(in_dome)[0]
+    ud, vd, r2d = u[idx_d], vn[idx_d], r2[idx_d]
+    # Smooth Z gate: 0 at z_mid_head, 1 on front face shell (z >= z_mid_head + 0.5 * z_front_span)
+    tz = np.clip((p[ids[idx_d], 2] - z_mid_head) / (0.5 * z_front_span), 0.0, 1.0)
+    gz = tz * tz * (3.0 - 2.0 * tz)
+    dgz_dz = np.where((tz > 0.0) & (tz < 1.0), 6.0 * tz * (1.0 - tz) / (0.5 * z_front_span), 0.0)
+
+    w_rad = (1.0 - r2d) ** 2
+    dw_dx = -4.0 * (1.0 - r2d) * ud / rx
+    dw_dy = -4.0 * (1.0 - r2d) * vd / ry
+
+    p_d = p[ids[idx_d]].copy()
+    p_d[:, 2] += dz_amp * w_rad * gz
+
+    # Exact Jacobian J (det = 1 + dz_amp * w_rad * dgz_dz >= 1 > 0 -> guaranteed fold-free!)
+    J = np.broadcast_to(np.eye(3), (len(idx_d), 3, 3)).copy()
+    J[:, 2, 0] = dz_amp * dw_dx * gz
+    J[:, 2, 1] = dz_amp * dw_dy * gz
+    J[:, 2, 2] = 1.0 + dz_amp * w_rad * dgz_dz
+    cov_d = J @ cov[ids[idx_d]] @ J.transpose(0, 2, 1)
+    pack(v, ids[idx_d], p_d, cov_d, *frame)
+    return dict(
+        face_dome_dz=round(float(dz_amp), 2),
+        face_dome_measured_bulge=round(float(measured_bulge), 2),
+        face_dome_points=int(len(idx_d)),
+    )
+
+
 def align(v, frame, cfg, frozen=(), base=None):
     prior = cfg["assumed"]
     ids = np.setdiff1d(np.arange(len(v)), frozen)
@@ -311,6 +379,12 @@ def align(v, frame, cfg, frozen=(), base=None):
         out.update(t_info)
         if v_bridge is not None and len(v_bridge):
             v_out = np.concatenate([v, v_bridge])
+    if prior.get("face_dome"):
+        fd = prior["face_dome"]
+        fbox = fd["face_box"] if isinstance(fd, dict) else fd
+        bratio = float(fd.get("bulge_ratio", 0.30)) if isinstance(fd, dict) else 0.30
+        all_ids = np.setdiff1d(np.arange(len(v_out)), frozen)
+        out.update(_apply_face_dome(v_out, frame, all_ids, fbox, bulge_ratio=bratio))
     return v_out, out
 
 
