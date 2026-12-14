@@ -53,13 +53,13 @@ def check_idol_python(idol_python: str | None) -> tuple[str, bool]:
     if idol_python and not Path(idol_python).is_file():
         return py_exe, False
     if py_exe == sys.executable:
-        return py_exe, check_module("idol")
+        return py_exe, importlib.util.find_spec("idol") is not None
     try:
         res = subprocess.run(
-            [py_exe, "-c", "import idol"],
+            [py_exe, "-c", "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('idol') else 1)"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=15,
+            timeout=10,
         )
         return py_exe, res.returncode == 0
     except Exception:
