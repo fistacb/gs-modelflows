@@ -1401,46 +1401,76 @@ def auto_repair_weights(rig: dict) -> dict:
                     p, W = rig["p"], rig["weights"]
                     bridged_splats = int(len(bi))
 
-    # --- Repair 4: Pose-driven floater pruning via 3D connected-component islands (catches 1..200pt torn clumps!) ---
+    # --- Repair 4: Pose-driven detached-island rebinding & floater pruning (NO hardcoded point-count cap!) ---
+    rebound_island_pts = 0
     pruned_islands = 0
     if len(p) >= 30:
         non_rigid_idx = np.where(~slung_mask)[0]
         if len(non_rigid_idx) >= 30:
-            p_up3, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_up))
-            p_wk3, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_walk))
-
-            def find_detached_islands(pts_sub, radius=5.5, max_island_pts=200):
+            def get_components(pts_sub, radius):
                 n_s = len(pts_sub)
                 pairs = cKDTree(pts_sub).query_pairs(r=radius, output_type="ndarray")
                 if not len(pairs):
-                    return np.zeros(n_s, dtype=bool), 0
+                    return 1, np.zeros(n_s, dtype=int), 0
                 adj = csr_matrix(
                     (np.ones(len(pairs) * 2), (np.r_[pairs[:, 0], pairs[:, 1]], np.r_[pairs[:, 1], pairs[:, 0]])),
                     shape=(n_s, n_s),
                 )
                 n_comp, labels = connected_components(adj, directed=False)
                 counts = np.bincount(labels)
-                main_lbl = int(np.argmax(counts))
-                # Any small disconnected island (< max_island_pts) that is NOT the main body
-                small = (labels != main_lbl) & (counts[labels] < max_island_pts)
-                n_isl = int(np.sum((np.arange(n_comp) != main_lbl) & (counts < max_island_pts)))
-                return small, n_isl
+                return n_comp, labels, int(np.argmax(counts))
 
-            # Check which points were part of the main body at rest, but detach into small floating islands in poses
-            rest_small, _ = find_detached_islands(p[non_rigid_idx], radius=6.5 * u, max_island_pts=200)
-            up_small, n_isl_up = find_detached_islands(p_up3[non_rigid_idx], radius=5.5 * u, max_island_pts=200)
-            wk_small, n_isl_wk = find_detached_islands(p_wk3[non_rigid_idx], radius=5.5 * u, max_island_pts=200)
+            # Identify which points were part of the main connected body at rest
+            _, rest_lbl, rest_main = get_components(p[non_rigid_idx], radius=6.5 * u)
+            rest_in_main = (rest_lbl == rest_main)
 
-            # Flag points that detach into small clumps in either pose (or were already tiny strays)
-            fl_sub = up_small | wk_small | rest_small
-            pruned_islands = n_isl_up + n_isl_wk
+            # Pass 4a: Rebind any torn island (e.g. left-behind glove/fingertip clump) to its rest-pose neighbor in the main body!
+            for pose_rots in (pose_up, pose_walk):
+                p_pose, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_rots))
+                n_c, lbl, main_c = get_components(p_pose[non_rigid_idx], radius=5.5 * u)
+                if n_c <= 1:
+                    continue
+                detached = (lbl != main_c) & rest_in_main
+                if not detached.any():
+                    continue
+                main_sub = np.where(lbl == main_c)[0]
+                if not len(main_sub):
+                    continue
+                tree_rest_main = cKDTree(p[non_rigid_idx[main_sub]])
+                for c_id in np.unique(lbl[detached]):
+                    isl_sub = np.where((lbl == c_id) & rest_in_main)[0]
+                    if not len(isl_sub):
+                        continue
+                    # Find nearest rest-pose points in the main body that pulled away from this island
+                    d_r, nn_m = tree_rest_main.query(p[non_rigid_idx[isl_sub]], k=1)
+                    close_b = d_r <= 12.0 * u
+                    if not close_b.any():
+                        continue
+                    anchor_main = non_rigid_idx[main_sub[nn_m[close_b]]]
+                    isl_g = non_rigid_idx[isl_sub]
+                    # Only rebind if the rest-pose neighbor actually moved away in this pose (confirms limb tear!)
+                    sep = np.linalg.norm(p_pose[isl_g[close_b]] - p_pose[anchor_main], axis=1)
+                    if float(np.median(sep)) > 8.0 * u:
+                        # Transfer entire island's weights to the dominant neighbor bone weights at the tear boundary
+                        W_target = np.mean(W[anchor_main], axis=0)
+                        W_target /= max(float(W_target.sum()), 1e-12)
+                        W[isl_g] = W_target
+                        rebound_island_pts += int(len(isl_g))
+
+            # Pass 4b: Prune any remaining truly stray floating specks after rebinding
+            p_up3, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_up))
+            p_wk3, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_walk))
+            n_u, up_lbl, up_main = get_components(p_up3[non_rigid_idx], radius=5.5 * u)
+            n_w, wk_lbl, wk_main = get_components(p_wk3[non_rigid_idx], radius=5.5 * u)
+            fl_sub = (up_lbl != up_main) | (wk_lbl != wk_main) | (~rest_in_main)
+            pruned_islands = max(0, n_u - 1) + max(0, n_w - 1)
             floater_mask = np.zeros(len(p), dtype=bool)
             floater_mask[non_rigid_idx[fl_sub]] = True
 
             n_fl = int(floater_mask.sum())
             max_prune = max(1, int(len(p) * 0.025))
             if n_fl > max_prune:
-                # Prioritize smallest detached clumps first up to safety cap (2.5% of total points)
+                # Prioritize most isolated detached points first up to safety cap (2.5% of total points)
                 d5_up = cKDTree(p_up3).query(p_up3, k=min(6, len(p)))[0][:, -1]
                 d5_wk = cKDTree(p_wk3).query(p_wk3, k=min(6, len(p)))[0][:, -1]
                 scores = np.where(floater_mask, np.maximum(d5_up, d5_wk), -1.0)
@@ -1467,6 +1497,7 @@ def auto_repair_weights(rig: dict) -> dict:
         repaired_seam_points=repaired_seam,
         smoothed_seam_pairs=smoothed_seam_pairs,
         bridged_seam_splats=bridged_splats,
+        rebound_island_points=rebound_island_pts,
         pruned_floaters=pruned_floaters,
         pruned_islands=pruned_islands,
         before_worst_tear_ratio=before_diag["worst_tear_ratio"],

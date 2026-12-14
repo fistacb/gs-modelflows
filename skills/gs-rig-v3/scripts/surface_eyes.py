@@ -294,14 +294,42 @@ def prepare_eye_rig(v_all, frame, front_rgb, eye_cfg, exclude_mask=None):
             iris_offset=iris_offset,
             pitch=pitch,
         )
-        # Repaint original 3D eye splats (behind bangs) seamlessly to 3D skin_rgb so closed lids never leak original iris
+        # Repaint original 3D eye splats (behind bangs) seamlessly to 3D skin_rgb so closed lids never leak original iris.
+        # Also grow onto directly adjacent dark upper-eyelash contour splats on the face shell (stops at skin & bangs).
         cx, cy = sp["open_center"]
         rx, ry = sp["open_radii"]
         u = (p_all[:, 0] - cx) / (rx * 1.24)
         v = (p_all[:, 1] - cy) / (ry * 1.24)
-        m_rep = ((u * u + v * v) <= 1.0) & (dz_signed >= -shallow_band) & (dz_signed <= repaint_z_hi)
+        on_face_shell = (dz_signed >= -shallow_band) & (dz_signed <= repaint_z_hi)
         if exclude_mask is not None:
-            m_rep &= ~exclude_mask
+            on_face_shell &= ~exclude_mask
+        m_rep = ((u * u + v * v) <= 1.0) & on_face_shell
+        # Grow onto connected dark lash contour touching the eye opening (never jumps across skin to eyebrows)
+        u_raw = (p_all[:, 0] - cx) / rx
+        v_raw = (p_all[:, 1] - cy) / ry
+        luma_all = 0.299 * rgb_all[:, 0] + 0.587 * rgb_all[:, 1] + 0.114 * rgb_all[:, 2]
+        skin_luma = float(0.299 * skin_rgb[0] + 0.587 * skin_rgb[1] + 0.114 * skin_rgb[2])
+        cand_lash = (
+            on_face_shell & (~m_rep)
+            & ((u_raw * u_raw + v_raw * v_raw) <= 1.75 ** 2)
+            & (v_raw <= 0.35)
+            & (luma_all < skin_luma * 0.72)
+        )
+        if m_rep.any() and cand_lash.any():
+            from scipy.spatial import cKDTree
+            lash_idx = np.where(cand_lash)[0]
+            seed_pts = p_all[m_rep]
+            step_r = max(3.2 * pitch, 2.5 * px_unit)
+            for _ in range(3):
+                if not len(lash_idx):
+                    break
+                d_l, _ = cKDTree(seed_pts).query(p_all[lash_idx], k=1)
+                hit = d_l <= step_r
+                if not hit.any():
+                    break
+                m_rep[lash_idx[hit]] = True
+                seed_pts = p_all[lash_idx[hit]]
+                lash_idx = lash_idx[~hit]
         repaint_mask |= m_rep
         resolved.append(sp)
 
