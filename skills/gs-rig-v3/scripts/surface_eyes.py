@@ -384,6 +384,64 @@ def prepare_eye_rig(v_all, frame, front_rgb, eye_cfg, exclude_mask=None):
     return surf_fn, resolved, drop_mask
 
 
+def iris_samples(eye_spec):
+    """Sample the iris in its rest position, shared by the renderer and gaze limiter."""
+    icx, icy = eye_spec["iris_center"]
+    irx, iry = eye_spec["iris_radii"]
+    step = float(eye_spec.get("pitch", 0.75)) * 0.85
+    xs = np.arange(icx - irx * 1.1, icx + irx * 1.1 + 1e-6, step)
+    ys = np.arange(icy - iry * 1.1, icy + iry * 1.1 + 1e-6, step)
+    gx, gy = np.meshgrid(xs, ys)
+    inside = ((gx - icx) / irx)**2 + ((gy - icy) / iry)**2 <= 1.0
+    return np.column_stack((gx[inside], gy[inside]))
+
+
+def iris_mask_radius(eye_spec, xy):
+    center = np.asarray(eye_spec["open_center"])
+    radii = np.asarray(eye_spec["open_radii"]) * 0.98
+    return np.linalg.norm((xy - center) / radii, axis=1)
+
+
+def iris_edge_weight(radius):
+    return np.clip((1.02 - radius) / 0.12, 0.0, 1.0)
+
+
+def iris_visibility(eye_spec, gaze=(0.0, 0.0), samples=None):
+    points = iris_samples(eye_spec) if samples is None else samples
+    radius = iris_mask_radius(eye_spec, points + np.asarray(gaze))
+    return int(np.count_nonzero(radius < 1.02)), float(iris_edge_weight(radius).sum())
+
+
+def limit_binocular_gaze(specs, gaze):
+    """Keep a common 2D displacement for both eyes; retain 95% of rest iris visibility.
+
+    The requested displacement remains in registered pixels. The effective travel
+    is limited by the actual apertures, iris sizes and offsets, not body height.
+    This does not repair an already misregistered neutral eye.
+    """
+    target = np.asarray(gaze, dtype=float)
+    if not specs or not np.any(target):
+        return tuple(target)
+    samples = [iris_samples(sp) for sp in specs]
+    rest = [iris_visibility(sp, samples=xy) for sp, xy in zip(specs, samples)]
+    def safe(scale):
+        for sp, xy, (n0, w0) in zip(specs, samples, rest):
+            n, w = iris_visibility(sp, target * scale, xy)
+            if n < 0.95 * n0 or w < 0.95 * w0:
+                return False
+        return True
+    if safe(1.0):
+        return tuple(target)
+    lo, hi = 0.0, 1.0
+    for _ in range(16):
+        mid = (lo + hi) * 0.5
+        if safe(mid):
+            lo = mid
+        else:
+            hi = mid
+    return tuple(target * lo)
+
+
 def build_eye_layers(v_dtype, frame, front_rgb, surf_fn, eye_spec, gaze=(0.0, 0.0), blink=0.0, blink_style="neutral"):
     """Build Layer 0 (sclera bg), Layer 1 (sliding iris), Layer 2 (skin-matched thin eyelid).
 
@@ -393,8 +451,6 @@ def build_eye_layers(v_dtype, frame, front_rgb, surf_fn, eye_spec, gaze=(0.0, 0.
     """
     cx, cy = eye_spec["open_center"]
     rx, ry = eye_spec["open_radii"]
-    icx, icy = eye_spec["iris_center"]
-    irx, iry = eye_spec["iris_radii"]
     img_offset = eye_spec["img_offset"]
     sclera_rgb = np.array(eye_spec["sclera_rgb"], float)
     skin_rgb = np.array(eye_spec["skin_rgb"], float)
@@ -421,27 +477,19 @@ def build_eye_layers(v_dtype, frame, front_rgb, surf_fn, eye_spec, gaze=(0.0, 0.
     s_bg = make_patch_splats(v_dtype, frame, p0, n0, pitch, pitch, rgb0, np.full(len(p0), 0.96))
 
     # Layer 1: surface-sliding iris sampled from front.png
-    du, dv = gaze
     step_i = pitch * 0.85
-    ixs = np.arange(icx - irx * 1.1, icx + irx * 1.1 + 1e-6, step_i)
-    iys = np.arange(icy - iry * 1.1, icy + iry * 1.1 + 1e-6, step_i)
-    igx, igy = np.meshgrid(ixs, iys)
-    iu = (igx - icx) / irx
-    iv = (igy - icy) / iry
-    mi = (iu * iu + iv * iv) <= 1.0
-    irgb = sample_rgb(front_rgb, igx[mi] + img_offset[0], igy[mi] + img_offset[1])
-    tx = igx[mi] + du
-    ty = igy[mi] + dv
-    tu = (tx - cx) / (rx * 0.98)
-    tv = (ty - cy) / (ry * 0.98)
-    tr = np.sqrt(tu * tu + tv * tv)
+    samples = iris_samples(eye_spec)
+    irgb = sample_rgb(front_rgb, samples[:, 0] + img_offset[0], samples[:, 1] + img_offset[1])
+    shifted = samples + np.asarray(gaze)
+    tx, ty = shifted.T
+    tr = iris_mask_radius(eye_spec, shifted)
     inside = tr <= 1.02
     tx, ty, irgb, tr = tx[inside], ty[inside], irgb[inside], tr[inside]
     p1, n1 = surf_fn(tx, ty)
     p1 = p1 + iris_offset * n1
     # Fade out Layer 1 (iris) cleanly when eyelid is nearly/fully closed so no dark iris leaks through rim
     iris_vis = float(np.clip((0.96 - blink) / 0.14, 0.0, 1.0))
-    op1 = np.clip((1.02 - tr) / 0.12, 0.0, 1.0) * 0.97 * iris_vis
+    op1 = iris_edge_weight(tr) * 0.97 * iris_vis
     s_iris = make_patch_splats(v_dtype, frame, p1, n1, step_i, step_i, irgb, op1)
 
     # Layer 2: thin skin-matched eyelid shell + curved lash line

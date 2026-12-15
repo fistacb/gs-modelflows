@@ -12,6 +12,29 @@ from plyfile import PlyData, PlyElement
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import layered_rig as lr
+import surface_eyes as se
+
+
+def test_binocular_gaze():
+    specs = [
+        dict(open_center=(0, 0), open_radii=(8, 3.9), iris_center=(-0.3, -0.1),
+             iris_radii=(3.7, 3.2), pitch=0.68),
+        dict(open_center=(30, 1), open_radii=(8.7, 4.1), iris_center=(29.8, 0.9),
+             iris_radii=(3.8, 3.2), pitch=0.68),
+    ]
+    assert se.limit_binocular_gaze(specs, (0, 0)) == (0, 0)
+    assert se.limit_binocular_gaze(specs, (0.25, 0)) == (0.25, 0)
+    for request in ((10.25, 0), (-10.25, 0), (9.4, -3.2), (0, 10)):
+        assert any(se.iris_visibility(sp, request)[1] < 0.5 * se.iris_visibility(sp)[1]
+                   for sp in specs)
+        applied = se.limit_binocular_gaze(specs, request)
+        assert 0 < np.linalg.norm(applied) < np.linalg.norm(request)
+        assert np.dot(request, applied) > 0
+        assert np.isclose(request[0] * applied[1], request[1] * applied[0])
+        for sp in specs:
+            assert np.all(np.asarray(se.iris_visibility(sp, applied))
+                          >= 0.95 * np.asarray(se.iris_visibility(sp)))
+
 
 
 def make_synthetic_v3(v3_dir: Path):
@@ -70,6 +93,7 @@ def make_synthetic_v3(v3_dir: Path):
 
 
 def main():
+    test_binocular_gaze()
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         v3_dir = tmp / "v3_out"
@@ -134,6 +158,15 @@ def main():
         assert (v1 / "eyes" / "eye_L_iris.ply").is_file()
         assert (out_dir / "rig_qa.png").is_file() and (out_dir / "eyes_qa.png").is_file()
         assert (out_dir / "rig_test.mp4").stat().st_size > 100
+        eyes = json.loads((out_dir / "eyes_qa.json").read_text(encoding="utf-8"))
+        for state in ("look_left", "look_right", "look_up_right"):
+            for eye in eyes[state]["eyes"].values():
+                assert eye["neutral_aperture_weight"] > 0
+                assert eye["aperture_weight"] >= 0.95 * eye["neutral_aperture_weight"]
+                assert eye["rendered_opacity_sum"] > 0
+        for eye in eyes["blink_closed"]["eyes"].values():
+            # make_patch_splats encodes every opacity with a 0.001 floor.
+            assert eye["rendered_opacity_sum"] <= 0.001001 * eye["total_samples"]
 
         cages = json.loads((v1 / "cages.json").read_text(encoding="utf-8"))["cages"]
         assert [c["mode"] for c in cages] == ["slung", "draped", "cinched", "rooted"]

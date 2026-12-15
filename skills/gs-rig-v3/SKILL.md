@@ -36,7 +36,9 @@ python scripts/run_rig.py work/project/pass03 work/project/rig01 --plan rig_plan
 
 ## 採否と目視確認
 
-- `rig_qa.png`（`neutral`, `walk_step`, `arms_up`, `bow_wink` × `0° / 45° / 90°`）と `eyes_qa.png`（視線移動・ウインク・両目閉じ）を目視確認する。
+- `rig_qa.png`（`neutral`, `walk_step`, `arms_up`, `bow_wink` × `0° / 45° / 90°`）と `eyes_qa.png`（左右・斜めの視線、ウインク、両目閉じ）を目視確認する。
+- 視線は両目に共通の移動量を使い、白目の開口・虹彩のサイズと位置に応じて自動で抑える。
+  `eyes_qa.json` に要求値と適用値、虹彩の残存量を出す。正面の目の位置ずれ・白目や瞼の見た目は別途確認する。
 - 確認項目：①剛体パーツ（`slung`）が1ミリも歪んでいないか、②腕上げ・歩行で脇腹・股・手袋境界にちぎれがないか、③衣服（`draped`）が脚を逃がしているか、④閉じ瞼が素の肌色に馴染み前髪の奥に収まっているか。
 - 境界ちぎれが出たらウェイトをごまかさず、`select_parts.py` でパーツID境界（ポリゴン・色・除外）を直して再実行する。
 - 開発用チェック：`python -B scripts/test_cli.py`（合成データで全機能テスト、数秒で完了）。

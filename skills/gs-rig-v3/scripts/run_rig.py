@@ -121,19 +121,38 @@ def main():
             e_states = [
                 ("neutral", (0.0, 0.0), 0.0, 0.0, 1.0),
                 ("look_right", (3.8 * u, 0.0), 0.0, 0.0, 1.0),
+                ("look_left", (-3.8 * u, 0.0), 0.0, 0.0, 1.0),
+                ("look_up_right", (3.5 * u, -1.2 * u), 0.0, 0.0, 1.0),
                 ("wink_L", (0.0, 0.0), 0.0, 1.0, 0.5),
                 ("blink_closed", (0.0, 0.0), 1.0, 1.0, 0.0),
             ]
             e_angles = [0, 45, -45]
             ecanvas = Image.new("RGB", (len(e_angles) * etile, len(e_states) * (etile + 24)), "#203342")
             epen = ImageDraw.Draw(ecanvas)
+            eye_qa = {}
             for r_i, (sname, gaze, bl_r, bl_l, m_op) in enumerate(e_states):
+                effective = se.limit_binocular_gaze(specs, gaze)
+                eye_qa[sname] = dict(requested_px=gaze, applied_px=effective, eyes={})
+                for sp in specs:
+                    n, w = se.iris_visibility(sp, effective)
+                    _, w0 = se.iris_visibility(sp)
+                    _, iris, _ = se.build_eye_layers(
+                        rig["v_base"].dtype, frame, front_rgb, rig["eye_bundle"]["surf_fn"],
+                        sp, gaze=effective, blink=bl_r if "R" in sp["name"] else bl_l,
+                    )
+                    _, _, _, op = se.unpack(iris, *frame)
+                    eye_qa[sname]["eyes"][sp["name"]] = dict(
+                        samples=n, total_samples=len(se.iris_samples(sp)),
+                        aperture_weight=w, neutral_aperture_weight=w0,
+                        rendered_opacity_sum=float(op.sum()),
+                    )
                 cloud = lr.compose_pose_cloud(rig, frame, front_rgb, {}, gaze=gaze, blink_R=bl_r, blink_L=bl_l, mouth_open=m_op)
                 for c_i, ang in enumerate(e_angles):
                     left, top = c_i * etile, r_i * (etile + 24)
                     epen.text((left + 8, top + 5), f"{sname}  /  {ang:+d} deg", fill="white")
                     ecanvas.paste(lr.render_cloud(cloud, e_view, ang), (left, top + 24))
             ecanvas.save(args.out / "eyes_qa.png")
+            (args.out / "eyes_qa.json").write_text(json.dumps(eye_qa, indent=2), encoding="utf-8")
 
     if args.movie_frames > 0 and not args.diagnose_only:
         se.check(args.movie_frames >= 4 and args.movie_size % 2 == 0, "invalid movie frames or size")

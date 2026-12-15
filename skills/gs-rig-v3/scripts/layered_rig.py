@@ -1139,6 +1139,7 @@ def compose_pose_cloud(
     if rig["eye_bundle"] is None:
         return (p_def, cov_def, rig["rgb"], op_base)
     eb = rig["eye_bundle"]
+    gaze = se.limit_binocular_gaze(eb["specs"], gaze)
     eye_parts = []
     for sp in eb["specs"]:
         is_r = "R" in sp["name"]
