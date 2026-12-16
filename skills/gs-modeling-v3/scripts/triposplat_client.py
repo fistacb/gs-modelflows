@@ -1,6 +1,10 @@
-"""TripoSplat through an already running ComfyUI (core TripoSplat nodes). Standard library only."""
+"""TripoSplat through ComfyUI (core TripoSplat nodes); comfy() starts one for the run if none answers. Standard library only."""
+import contextlib
 import json
+import os
 from pathlib import Path
+import subprocess
+import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -20,7 +24,8 @@ def _get(url, timeout=30):
 def _post(url, body, headers, timeout=60):
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8"))
+        body = r.read().decode("utf-8")
+    return json.loads(body) if body.strip() else None
 
 
 def generate(api, image, out, seed, points, log, timeout=1800):
@@ -65,3 +70,50 @@ def generate(api, image, out, seed, points, log, timeout=1800):
             return
         time.sleep(3)
     raise RuntimeError(f"TripoSplat timed out after {timeout}s")
+
+
+def reachable(api):
+    try:
+        _get(f"{api.rstrip('/')}/system_stats", timeout=5)
+        return True
+    except Exception:
+        return False
+
+
+@contextlib.contextmanager
+def comfy(api, python, main, model_paths, log, ready_timeout=300):
+    """Use the ComfyUI at api if it answers; otherwise start one for this run and stop it afterwards."""
+    if reachable(api):
+        log.write(f"[triposplat] using running ComfyUI at {api}\n")
+        yield
+        return
+    if not (python and main):
+        raise RuntimeError("ComfyUI is not running and GS_COMFY_PYTHON / GS_COMFY_MAIN are not set, so it cannot be started")
+    port = urllib.parse.urlparse(api).port or 8188
+    with tempfile.TemporaryDirectory(prefix="gsv3-comfy-") as base:
+        cmd = [python, main, "--base-directory", base, "--listen", "127.0.0.1", "--port", str(port),
+               "--disable-all-custom-nodes", "--disable-auto-launch"]
+        if model_paths:
+            cmd += ["--extra-model-paths-config", model_paths]
+        log.write("[triposplat] starting ComfyUI: " + " ".join(cmd) + "\n")
+        log.flush()
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
+                                env=dict(os.environ, PYTHONUTF8="1", PYTHONUNBUFFERED="1"))
+        try:
+            t0 = time.time()
+            while not reachable(api):
+                if proc.poll() is not None:
+                    raise RuntimeError(f"ComfyUI exited with code {proc.returncode} before it was ready")
+                if time.time()-t0 > ready_timeout:
+                    raise RuntimeError(f"ComfyUI not ready after {ready_timeout}s")
+                time.sleep(3)
+            log.write(f"[triposplat] ComfyUI ready in {time.time()-t0:.1f}s\n")
+            yield
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            log.write("[triposplat] ComfyUI stopped\n")

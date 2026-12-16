@@ -9,7 +9,7 @@ description: 正面デザイン画からローカルの speridlabs IDOL と Trip
 
 - 入力はユーザーが今回指定した正面画と承認済み補助図だけ。別キャラクター、過去の出力、以前の測定値、リグ、顔テンプレートを流用しない。モデルの既定ウェイトは使用可。生成済みキャッシュの採用、下記2つ以外の生成器、別視点の無断生成は禁止。
 - 静的な標準PLY（IDOL・TripoSplat）が対象。v1/v2の自動後処理、可動アイ、リグ付与、既存パッケージの編集は行わない。ポイント番号が変わる処理を既存の可動モデルに適用しない。
-- Python 3.10以上の作業環境で `python -m pip install -r requirements.txt`。別途、ローカルの公式IDOL SDKと対応するPyTorch、必要なウェイト・アクセス権があるPythonを `GS_IDOL_PYTHON` または `--idol-python` で指定。同一環境なら省略可。必要に応じてHF_HOMEを指定し、既存ウェイトだけで実行する場合はHF_HUB_OFFLINE=1。TripoSplat は ComfyUI（コアの TripoSplat ノードとウェイト入り）を起動しておき、`GS_COMFY_URL` か `--comfy-url`（既定 http://127.0.0.1:8193）で指す。片方が失敗したら candidates/<名前>/generation.log に残して、もう片方だけで続ける。両方失敗したら停止。片方だけ使うときは `--engines idol` などで明示する。
+- Python 3.10以上の作業環境で `python -m pip install -r requirements.txt`。別途、ローカルの公式IDOL SDKと対応するPyTorch、必要なウェイト・アクセス権があるPythonを `GS_IDOL_PYTHON` または `--idol-python` で指定。同一環境なら省略可。必要に応じてHF_HOMEを指定し、既存ウェイトだけで実行する場合はHF_HUB_OFFLINE=1。TripoSplat は ComfyUI（コアの TripoSplat ノード）で動かす。`--comfy-url`（`GS_COMFY_URL`、既定 http://127.0.0.1:8193）で応答があればそれを使い、なければ `--comfy-python` `--comfy-main` `--comfy-model-paths`（`GS_COMFY_PYTHON` `GS_COMFY_MAIN` `GS_COMFY_MODEL_PATHS`）で今回だけ起動し、終わったら止める。IDOL の生成が終わってから起動するので VRAM は取り合わない。どちらかの生成器が失敗したら candidates/<名前>/generation.log に残して停止する。黙って片方だけで続けない。片方だけ使うときは `--engines idol` などで明示する。
 - 出力はリポジトリの `work/<案件>/<新しい実行名>` など未作成のパスを選ぶ。以下はスキル直下からの例。配布先ではスクリプトの位置を基準に読み替える。
 
 ```sh

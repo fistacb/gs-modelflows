@@ -151,6 +151,10 @@ with tempfile.TemporaryDirectory(dir=root) as folder:
                         str(tmp/"no_engine"),"--engines","idol","--idol-python",str(tmp/"absent")],capture_output=True)
     assert bad.returncode and not (tmp/"no_engine"/"final.ply").exists()
     assert "failed" in read(tmp/"no_engine"/"selection.json")["candidates"]["idol"]
+    bad=subprocess.run([sys.executable,"-B",str(here/"run.py"),str(run/"front.png"),str(tmp/"no_comfy"),
+                        "--engines","triposplat","--comfy-url","http://127.0.0.1:9","--comfy-python","",
+                        "--comfy-main",""],capture_output=True,text=True)
+    assert bad.returncode and "cannot be started" in bad.stderr, bad.stderr
 
     # Engine choice: best on most metrics wins; a fixed-frame engine registers through its guess
     from score import choose, front_view, agreement
