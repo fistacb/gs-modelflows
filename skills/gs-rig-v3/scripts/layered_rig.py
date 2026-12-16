@@ -549,7 +549,8 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
         order_names = [it["name"] for it in raw_parts]
         parts.sort(key=lambda d: order_names.index(d["name"]))
 
-    # 3. Layer 0: Skeleton from front-2D measured joints + body-core median depth
+    # 3. Layer 0: Skeleton from front-2D measured joints + pure body-core median depth (excluding draped capes/coats & slung props!)
+    body_core_pure = vis & (~special_mask)
     body_core_vis = vis & (~slung_mask)
     if not body_core_vis.any():
         body_core_vis = vis
@@ -566,8 +567,13 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
             return arr
         se.check(len(arr) == 2, "joint must be [x, y] or [x, y, z]")
         x0, y0 = arr
-        m = body_core_vis & (np.hypot(p[:, 0] - x0, p[:, 1] - y0) <= r)
-        z0 = float(np.median(p[m, 2])) if m.sum() >= 8 else float(np.median(p[body_core_vis, 2]))
+        in_r = np.hypot(p[:, 0] - x0, p[:, 1] - y0) <= r
+        m_pure = body_core_pure & in_r
+        if m_pure.sum() >= 8:
+            z0 = float(np.median(p[m_pure, 2]))
+        else:
+            m = body_core_vis & in_r
+            z0 = float(np.median(p[m, 2])) if m.sum() >= 8 else float(np.median(p[body_core_vis, 2]))
         return [x0, y0, z0]
 
     j_in = plan["joints"]
@@ -802,6 +808,7 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
 
     # 7. Screened-Harmonic Laplacian diffusion over 3D kNN graph (eliminates hard coordinate seam cracks!)
     cinched_mask = np.zeros(len(v_base), dtype=bool)
+    draped_mask = np.zeros(len(v_base), dtype=bool)
     draped_id = np.zeros(len(v_base), dtype=np.int32)
     draped_idx_counter = 0
     for part in parts:
@@ -810,6 +817,7 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
         elif part["mode"] == "draped":
             draped_idx_counter += 1
             pm = part["mask"]
+            draped_mask |= pm
             anchor = np.array(part["anchor_pos"], float)
             hinge_y = float(part.get("hinge_y", anchor[1]))
             pts_p = p[pm]
@@ -846,6 +854,7 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
         p, cov, rgb, op = se.unpack(v_base, *frame)
         W = np.vstack([W, *back_weights])
         slung_mask = np.concatenate([slung_mask, np.zeros(len(v_back), dtype=bool)])
+        draped_mask = np.concatenate([draped_mask, np.zeros(len(v_back), dtype=bool)])
         draped_free_mask = np.concatenate([draped_free_mask, np.zeros(len(v_back), dtype=bool)])
 
     wsum = W.sum(axis=1)
@@ -928,7 +937,7 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
         cages=cages, sockets=sockets, head_bounds=head_bounds,
         eye_bundle=eye_bundle, id_files=id_files,
         center_x=cx, leg_y=leg_y, head_y=head_y, neck_top=neck_top,
-        face_box=face_box, slung_mask=slung_mask, draped_free_mask=draped_free_mask,
+        face_box=face_box, slung_mask=slung_mask, draped_mask=draped_mask, draped_free_mask=draped_free_mask,
         px_unit=px_unit, h_px=h_px,
         leg_scale=leg_motion_scale(bones, p),
         strain_nbr=build_strain_neighbors(p, slung_mask, px_unit=px_unit),
@@ -1345,6 +1354,7 @@ def auto_repair_weights(rig: dict) -> dict:
     W = rig["weights"]
     bidx = {name: i for i, name in enumerate(rig["bone_names"])}
     slung_mask = rig.get("slung_mask", np.zeros(len(p), dtype=bool))
+    draped_mask = rig.get("draped_mask", np.zeros(len(p), dtype=bool))
     draped_free_mask = rig.get("draped_free_mask", np.zeros(len(p), dtype=bool))
     u = float(rig.get("px_unit", 1.0))
     cx = rig["center_x"]
@@ -1378,6 +1388,7 @@ def auto_repair_weights(rig: dict) -> dict:
     # Bound downward propagation by anatomical forearm reach (elbow_y + 1.15 * upper_arm_len) so hip bags are never grabbed
     arm_len_R = float(np.linalg.norm(np.array(rig["bones"]["elbow_R"]["pos"][:2]) - np.array(rig["bones"]["shoulder_R"]["pos"][:2])))
     arm_len_L = float(np.linalg.norm(np.array(rig["bones"]["elbow_L"]["pos"][:2]) - np.array(rig["bones"]["shoulder_L"]["pos"][:2])))
+    hand_y_min = min(rig["bones"]["elbow_R"]["pos"][1], rig["bones"]["elbow_L"]["pos"][1])
     hand_y_max = max(
         rig["bones"]["elbow_R"]["pos"][1] + 1.25 * arm_len_R,
         rig["bones"]["elbow_L"]["pos"][1] + 1.25 * arm_len_L,
@@ -1390,8 +1401,8 @@ def auto_repair_weights(rig: dict) -> dict:
         p_up, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_up))
         arm_idx = np.where(is_arm)[0]
         non_arm_idx = np.where(
-            (~is_arm) & (~slung_mask)
-            & (p[:, 1] > rig["bones"]["neck"]["pos"][1])
+            (~is_arm) & (~slung_mask) & (~draped_mask)
+            & (p[:, 1] >= hand_y_min)
             & (p[:, 1] <= hand_y_max)
         )[0]
         if not len(non_arm_idx):
@@ -1414,8 +1425,8 @@ def auto_repair_weights(rig: dict) -> dict:
         p_up, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_up))
         arm_idx = np.where(is_arm)[0]
         non_arm_idx = np.where(
-            (~is_arm) & (~slung_mask)
-            & (p[:, 1] > rig["bones"]["neck"]["pos"][1])
+            (~is_arm) & (~slung_mask) & (~draped_mask)
+            & (p[:, 1] >= hand_y_min)
             & (p[:, 1] <= hand_y_max)
         )[0]
         if len(non_arm_idx):
