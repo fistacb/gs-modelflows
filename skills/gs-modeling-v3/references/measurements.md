@@ -8,7 +8,7 @@
 
 ## 登録と点の抽出
 
-座標は正面原画の左上を原点、右をx、下をy、手前をzとする。全軸を原画ピクセル単位で表す。直交投影で、標準ではIDOLのyawとpitch、原画のアルファ50%の外接矩形、モデルの不透明度0.1超の中心高さの0.1〜99.9パーセンタイルで仮登録する。背景なしのRGBAを推奨。不透過の背景や大きな外れ点がある場合は、見える同一部位の長さと位置を使い、`registration.pixels_per_unit` と `registration.origin` を設定する。原点は世界座標ゼロを投影した[x,y,z]。qa.jsonのbasisをBとして `p = B @ xyz * pixels_per_unit + origin`。登録変更後は点を選び直す。
+座標は正面原画の左上を原点、右をx、下をy、手前をzとする。全軸を原画ピクセル単位で表す。直交投影で、標準では生成物の体の縦軸（高さ5〜75%の断面の中央値を結んだ直線。頭と髪は含めない）、IDOLのyaw、原画のアルファ50%の外接矩形、モデルの不透明度0.1超の中心高さの0.1〜99.9パーセンタイルで仮登録する。背景なしのRGBAを推奨。不透過の背景や大きな外れ点がある場合は、見える同一部位の長さと位置を使い、`registration.pixels_per_unit` と `registration.origin` を設定する。原点は世界座標ゼロを投影した[x,y,z]。体の縦軸が測れない姿勢（寝そべり・大きく傾いた構図など）では `registration.up` にIDOL世界座標の上向き [x,y,z] を指定する。qa.jsonのbasisをBとして `p = B @ xyz * pixels_per_unit + origin`。登録変更後は点を選び直す。
 
 各段階のNPZには `xyz, rgb, opacity` を保存。RGBと不透明度は0〜1。以下は合成例の範囲検索。候補数と色・位置を確認し、装飾や同じ画素の前後を取り違えない。実際の選択は手動。保護するrawの点番号はトップレベルの `freeze` 配列へ。中心と属性を固定するが、他の点の重なりによる見えの変化は別途確認する。点番号を指定する項目（`freeze`、`prune.observed.ids`、`attach[].observed.ids`、`face.observed.replace`、`fringe.observed.ids`、`hair[].observed.start` / `end`）には、整数配列のほか設定ファイル基準の `.npy` / `.json` / `.txt` パス文字列も指定できる。点数が多いときは `--out` でファイル保存してパス参照を使うと、JSON肥大化と標準出力の膨張を防げる（参照ファイルのSHA-256は `qa.json` の `id_files` に記録される）。
 
