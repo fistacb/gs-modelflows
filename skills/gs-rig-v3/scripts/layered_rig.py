@@ -242,6 +242,7 @@ def solve_harmonic_weights(
     cx: float,
     leg_y: float,
     neck_top: float | None = None,
+    draped_id: np.ndarray | None = None,
     max_edge: float = 14.0,
     px_unit: float = 1.0,
 ) -> np.ndarray:
@@ -285,7 +286,13 @@ def solve_harmonic_weights(
     )
     # 2) Never connect left and right lower legs across center_x below leg_y
     leg_cross = (ps[src, 1] > leg_y) & (ps[dst, 1] > leg_y) & ((ps[src, 0] - cx) * (ps[dst, 0] - cx) < 0)
-    ok = (dist > 0.0) & (dist <= max_edge) & (~arm_cross) & (~leg_cross)
+    # 3) Never diffuse weights between free-hanging draped cloth (coat skirt / cape below hinge) and underlying limbs/torso
+    if draped_id is not None:
+        dr_s = draped_id[idx]
+        draped_cross = (dr_s[src] != dr_s[dst]) & ((dr_s[src] > 0) | (dr_s[dst] > 0))
+    else:
+        draped_cross = np.zeros(len(src), dtype=bool)
+    ok = (dist > 0.0) & (dist <= max_edge) & (~arm_cross) & (~leg_cross) & (~draped_cross)
     src, dst, dist = src[ok], dst[ok], dist[ok]
 
     sigma = max_edge * 0.35
@@ -795,14 +802,28 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
 
     # 7. Screened-Harmonic Laplacian diffusion over 3D kNN graph (eliminates hard coordinate seam cracks!)
     cinched_mask = np.zeros(len(v_base), dtype=bool)
+    draped_id = np.zeros(len(v_base), dtype=np.int32)
+    draped_idx_counter = 0
     for part in parts:
         if part["mode"] == "cinched":
             cinched_mask |= part["mask"]
+        elif part["mode"] == "draped":
+            draped_idx_counter += 1
+            pm = part["mask"]
+            anchor = np.array(part["anchor_pos"], float)
+            hinge_y = float(part.get("hinge_y", anchor[1]))
+            pts_p = p[pm]
+            span_y = float(part.get("blend_span", max(pts_p[:, 1].max() - hinge_y, 4.0) * 0.6)) if len(pts_p) else 4.0
+            # Keep hinge attachment band continuous with parent, but isolate free-hanging cloth below hinge
+            free_hang = pm & (p[:, 1] > hinge_y + 0.15 * max(span_y, 1.0))
+            draped_id[free_hang] = draped_idx_counter
+    draped_free_mask = draped_id > 0
     if bool(plan.get("harmonic_weights", True)) and len(p) > 20:
         free_mask = (~slung_mask) & (~cinched_mask)
         W = solve_harmonic_weights(
             p, W, free_mask, m_arm_R, m_arm_L, bones, cx, leg_y,
             neck_top=neck_top,
+            draped_id=draped_id,
             max_edge=float(plan.get("harmonic_max_edge", 14.0 * px_unit)),
             px_unit=px_unit,
         )
@@ -825,6 +846,7 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
         p, cov, rgb, op = se.unpack(v_base, *frame)
         W = np.vstack([W, *back_weights])
         slung_mask = np.concatenate([slung_mask, np.zeros(len(v_back), dtype=bool)])
+        draped_free_mask = np.concatenate([draped_free_mask, np.zeros(len(v_back), dtype=bool)])
 
     wsum = W.sum(axis=1)
     se.check(np.allclose(wsum, 1.0, atol=1e-5), f"unassigned vertices detected: {(np.abs(wsum-1)>1e-5).sum()}")
@@ -906,7 +928,7 @@ def build_layered_rig(v_orig, frame, plan: dict, base_dir: Path, front_rgb: np.n
         cages=cages, sockets=sockets, head_bounds=head_bounds,
         eye_bundle=eye_bundle, id_files=id_files,
         center_x=cx, leg_y=leg_y, head_y=head_y, neck_top=neck_top,
-        face_box=face_box, slung_mask=slung_mask,
+        face_box=face_box, slung_mask=slung_mask, draped_free_mask=draped_free_mask,
         px_unit=px_unit, h_px=h_px,
         leg_scale=leg_motion_scale(bones, p),
         strain_nbr=build_strain_neighbors(p, slung_mask, px_unit=px_unit),
@@ -1282,14 +1304,32 @@ def diagnose_rig(rig: dict) -> dict:
             if ey <= sy + 0.05 * torso_h:
                 joint_warnings.append(f"{el_k}.y={ey:.1f} not below {sh_k}.y={sy:.1f}")
 
+    weight_warnings = []
+    W_diag = rig["weights"]
+    bidx_diag = {n: i for i, n in enumerate(rig["bone_names"])}
+    for req_b in ("shoulder_R", "elbow_R", "shoulder_L", "elbow_L", "hip_R", "knee_R", "hip_L", "knee_L"):
+        if req_b in bidx_diag:
+            w_col = W_diag[:, bidx_diag[req_b]]
+            n_act = int((w_col > 0.25).sum())
+            w_mx = float(w_col.max()) if len(w_col) else 0.0
+            if n_act < 10 or w_mx < 0.35:
+                weight_warnings.append(f"{req_b} lost weights (n>0.25={n_act}, max={w_mx:.3f})")
+
     worst_tear_ratio = max((r["tear_ratio"] for r in pose_reports.values()), default=0.0)
     return dict(
-        passed=(worst_tear_ratio < 0.02 and max_rigid_drift < 1e-3 and cross_bleed < 1e-3 and face_head_w_min >= 0.95),
+        passed=(
+            worst_tear_ratio < 0.02
+            and max_rigid_drift < 1e-3
+            and cross_bleed < 1e-3
+            and face_head_w_min >= 0.95
+            and len(weight_warnings) == 0
+        ),
         worst_tear_ratio=round(worst_tear_ratio, 5),
         max_rigid_drift=round(max_rigid_drift, 6),
         leg_cross_bleed=round(cross_bleed, 6),
         face_head_weight_min=round(face_head_w_min, 4),
         joint_warnings=joint_warnings,
+        weight_warnings=weight_warnings,
         poses=pose_reports,
     )
 
@@ -1305,6 +1345,7 @@ def auto_repair_weights(rig: dict) -> dict:
     W = rig["weights"]
     bidx = {name: i for i, name in enumerate(rig["bone_names"])}
     slung_mask = rig.get("slung_mask", np.zeros(len(p), dtype=bool))
+    draped_free_mask = rig.get("draped_free_mask", np.zeros(len(p), dtype=bool))
     u = float(rig.get("px_unit", 1.0))
     cx = rig["center_x"]
     leg_y = rig.get("leg_y", 250.0 * u)
@@ -1434,12 +1475,14 @@ def auto_repair_weights(rig: dict) -> dict:
             d_max = np.maximum(dw_wk, dw_up)
             torn = (d_max > 10.0 * u) & (d_max / dr_g > 2.5)
             # Never blend or bridge across lower leg L/R barrier (y > leg_y + 10 * u)
-            # OR across the anatomical arm-vs-torso/pouch barrier below shoulder!
+            # OR across the anatomical arm-vs-torso/pouch barrier below shoulder
+            # OR across free-hanging draped cloth vs underlying limbs/torso!
             cross_leg = (p[src_g, 1] > leg_y + 10.0 * u) & (p[dst_g, 1] > leg_y + 10.0 * u) & ((p[src_g, 0] - cx) * (p[dst_g, 0] - cx) < 0)
             sh_y_bar = 0.5 * (rig["bones"]["shoulder_R"]["pos"][1] + rig["bones"]["shoulder_L"]["pos"][1]) + 10.0 * u
             is_arm_now = (W[:, arm_bones].sum(axis=1) > 0.5) if arm_bones else np.zeros(len(p), dtype=bool)
             cross_arm = (is_arm_now[src_g] != is_arm_now[dst_g]) & ((p[src_g, 1] > sh_y_bar) | (p[dst_g, 1] > sh_y_bar))
-            torn &= (~cross_leg) & (~cross_arm)
+            cross_draped = draped_free_mask[src_g] != draped_free_mask[dst_g]
+            torn &= (~cross_leg) & (~cross_arm) & (~cross_draped)
             if torn.any():
                 ti, tj = src_g[torn], dst_g[torn]
                 smoothed_seam_pairs = int(len(ti))
@@ -1484,6 +1527,8 @@ def auto_repair_weights(rig: dict) -> dict:
                     rig["weights"] = np.vstack([W, W_bridge])
                     slung_mask = np.concatenate([slung_mask, np.zeros(len(bi), dtype=bool)])
                     rig["slung_mask"] = slung_mask
+                    draped_free_mask = np.concatenate([draped_free_mask, draped_free_mask[bi] & draped_free_mask[bj]])
+                    rig["draped_free_mask"] = draped_free_mask
                     p, W = rig["p"], rig["weights"]
                     bridged_splats = int(len(bi))
 
@@ -1516,7 +1561,23 @@ def auto_repair_weights(rig: dict) -> dict:
             _, rest_lbl, rest_main = get_components(p[non_rigid_idx], radius=r_rest)
             rest_in_main = (rest_lbl == rest_main)
 
-            # Pass 4a: Rebind any torn island (e.g. left-behind glove/fingertip clump) to its rest-pose neighbor in the main body!
+            # Protect real moving limbs (e.g. arms swinging cleanly out from under a draped shoulder cape)
+            # and large anatomical segments (>2% of cloud) from ever being welded back to torso or pruned!
+            limb_bones = [
+                bidx[n] for n in ("shoulder_R", "elbow_R", "shoulder_L", "elbow_L", "hip_R", "knee_R", "hip_L", "knee_L")
+                if n in bidx
+            ]
+            max_rebind_island = max(400, int(0.02 * len(p)))
+
+            def is_protected_component(isl_g: np.ndarray) -> bool:
+                if len(isl_g) > max_rebind_island:
+                    return True
+                if limb_bones and len(isl_g) >= 30:
+                    if float(W[isl_g][:, limb_bones].sum(axis=1).mean()) > 0.5:
+                        return True
+                return False
+
+            # Pass 4a: Rebind any torn small straggler island (e.g. left-behind glove/fingertip clump) to its rest-pose neighbor!
             for pose_rots in (pose_up, pose_walk):
                 p_pose, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_rots))
                 n_c, lbl, main_c = get_components(p_pose[non_rigid_idx], radius=r_pose)
@@ -1533,13 +1594,15 @@ def auto_repair_weights(rig: dict) -> dict:
                     isl_sub = np.where((lbl == c_id) & rest_in_main)[0]
                     if not len(isl_sub):
                         continue
+                    isl_g = non_rigid_idx[isl_sub]
+                    if is_protected_component(isl_g):
+                        continue
                     # Find nearest rest-pose points in the main body that pulled away from this island
-                    d_r, nn_m = tree_rest_main.query(p[non_rigid_idx[isl_sub]], k=1)
+                    d_r, nn_m = tree_rest_main.query(p[isl_g], k=1)
                     close_b = d_r <= 12.0 * u
                     if not close_b.any():
                         continue
                     anchor_main = non_rigid_idx[main_sub[nn_m[close_b]]]
-                    isl_g = non_rigid_idx[isl_sub]
                     # Only rebind if the rest-pose neighbor actually moved away in this pose (confirms limb tear!)
                     sep = np.linalg.norm(p_pose[isl_g[close_b]] - p_pose[anchor_main], axis=1)
                     if float(np.median(sep)) > 8.0 * u:
@@ -1560,12 +1623,24 @@ def auto_repair_weights(rig: dict) -> dict:
                             W[isl_g] = W_target
                             rebound_island_pts += int(len(isl_g))
 
-            # Pass 4b: Prune any remaining truly stray floating specks after rebinding
+            # Pass 4b: Prune any remaining truly stray floating specks after rebinding (never prune protected limbs!)
             p_up3, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_up))
             p_wk3, _ = apply_dqs(p, rig["cov"], rig["bone_names"], W, fk_transforms(rig["bones"], pose_walk))
             n_u, up_lbl, up_main = get_components(p_up3[non_rigid_idx], radius=r_pose)
             n_w, wk_lbl, wk_main = get_components(p_wk3[non_rigid_idx], radius=r_pose)
-            fl_sub = (up_lbl != up_main) | (wk_lbl != wk_main) | (~rest_in_main)
+
+            def unprotected_detached(lbl_arr, main_id):
+                det = lbl_arr != main_id
+                if not det.any():
+                    return det
+                out = np.zeros(len(lbl_arr), dtype=bool)
+                for cid in np.unique(lbl_arr[det]):
+                    sub = np.where(lbl_arr == cid)[0]
+                    if not is_protected_component(non_rigid_idx[sub]):
+                        out[sub] = True
+                return out
+
+            fl_sub = unprotected_detached(up_lbl, up_main) | unprotected_detached(wk_lbl, wk_main) | (~rest_in_main)
             pruned_islands = max(0, n_u - 1) + max(0, n_w - 1)
             floater_mask = np.zeros(len(p), dtype=bool)
             floater_mask[non_rigid_idx[fl_sub]] = True
@@ -1590,6 +1665,7 @@ def auto_repair_weights(rig: dict) -> dict:
                 rig["op"] = rig["op"][keep]
                 rig["weights"] = rig["weights"][keep]
                 rig["slung_mask"] = slung_mask[keep]
+                rig["draped_free_mask"] = draped_free_mask[keep]
                 pruned_floaters = n_fl
 
     # Refresh strain neighbors after any bridge additions or floater pruning
