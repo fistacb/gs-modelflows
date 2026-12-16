@@ -148,8 +148,23 @@ with tempfile.TemporaryDirectory(dir=root) as folder:
     cfg["raw_hash"]="wrong"
     invoke("wrong",False)
     bad=subprocess.run([sys.executable,"-B",str(here/"run.py"),str(run/"front.png"),
-                        str(tmp/"no_engine"),"--idol-python",str(tmp/"absent")],capture_output=True)
+                        str(tmp/"no_engine"),"--engines","idol","--idol-python",str(tmp/"absent")],capture_output=True)
     assert bad.returncode and not (tmp/"no_engine"/"final.ply").exists()
+    assert "failed" in read(tmp/"no_engine"/"selection.json")["candidates"]["idol"]
+
+    # Engine choice: best on most metrics wins; a fixed-frame engine registers through its guess
+    from score import choose, front_view, agreement
+    pick, wins = choose(dict(a=dict(iou=.8,delta_e=20,ssim=.5), b=dict(iou=.7,delta_e=15,ssim=.6)))
+    assert pick=="b" and wins==dict(a=1,b=2)
+    pick, _ = choose(dict(a=dict(iou=.8,delta_e=20,ssim=.5), b=dict(iou=.7,delta_e=15,ssim=.4),
+                          c=dict(iou=.6,delta_e=25,ssim=.6)))
+    assert pick=="a"
+    front = np.asarray(Image.open(run/"front.png").convert("RGBA"),float)/255
+    m = agreement(*front_view(v,front,read(run/"camera.json"),size=128))
+    assert m["iou"] > 0 and np.isfinite(m["delta_e"]), m
+    t = v.copy(); t["x"], t["z"] = v["z"].copy(), -v["x"]
+    mt = agreement(*front_view(t,front,dict(guess=[[0,0,-1],[0,1,0],[-1,0,0]]),size=128))
+    assert abs(mt["iou"]-m["iou"]) < 1e-3, (m, mt)
 
     # Unit test: _apply_face_dome + _apply_side_face_profile on synthetic slanted face + side_image
     from geometry import _apply_face_dome, unpack
@@ -207,4 +222,4 @@ with tempfile.TemporaryDirectory(dir=root) as folder:
     nk_info = _apply_head_neck_align(v_nk, frame_syn, np.arange(n_syn), [25, 25, 55, 55])
     assert nk_info.get("head_neck_align_applied") is True and nk_info["head_neck_align_dz"] < -2.0, nk_info
 
-    print("PASS: stages, frozen vertex, external ID files, select_points --out, qa.stages, MP4, skip, overwrite guard, hashes, missing IDOL, side_face_profile, head_neck_align")
+    print("PASS: stages, frozen vertex, external ID files, select_points --out, qa.stages, MP4, skip, overwrite guard, hashes, missing IDOL, engine choice, side_face_profile, head_neck_align")
