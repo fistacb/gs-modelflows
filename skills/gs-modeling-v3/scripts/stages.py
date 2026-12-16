@@ -9,6 +9,7 @@ from PIL import Image, ImageDraw
 from plyfile import PlyData, PlyElement
 from scipy.spatial.transform import Rotation
 from geometry import check, unpack, deform, face, join
+from scipy.special import expit
 
 
 def sha(path):
@@ -28,12 +29,42 @@ def image(path):
         return np.asarray(im.convert("RGBA"), float)/255
 
 
+def upright(v, guess):
+    """Measure the body's long axis in the generated cloud. The head band is left out so
+    loose hair cannot tilt it; the camera pitch IDOL predicted says how the drawing was seen,
+    not how the model stands."""
+    xyz = np.column_stack([v[key] for key in "xyz"]).astype(float)
+    xyz = xyz[expit(v["opacity"]) > .1]
+    h = xyz @ -guess[1]
+    lo, hi = np.percentile(h, [.1, 99.9])
+    t = (h-lo)/max(hi-lo, 1e-9)
+    bands = np.linspace(.05, .75, 15)
+    rows = [xyz[(t >= a) & (t < b)] for a, b in zip(bands[:-1], bands[1:])]
+    rows = [r for r in rows if len(r) >= 3]
+    if len(rows) < 3:
+        return None
+    c = np.array([np.median(r, axis=0) for r in rows])
+    up = np.linalg.svd(c-c.mean(0))[2][0]
+    return up if up @ -guess[1] > 0 else -up
+
+
 def register(v, front, camera, override):
-    r = Rotation.from_euler("x", camera["pitch"]).as_matrix()
-    r = r @ Rotation.from_euler("z", camera["yaw"]-np.pi).as_matrix()
+    r = Rotation.from_euler("z", camera["yaw"]-np.pi).as_matrix()
     r = r @ np.array([[1,0,0],[0,0,1],[0,-1,0]])
-    basis = r[[0,2,1]] * np.array([[1],[-1],[-1]])
-    if override:
+    guess = r[[0,2,1]] * np.array([[1],[-1],[-1]])
+    up, source = upright(v, guess), "measured body axis"
+    if up is None:
+        up, source = -guess[1], "IDOL world up (cloud too small to measure)"
+    if override and "up" in override:
+        up = np.asarray(override["up"], float)
+        check(up.shape == (3,) and np.linalg.norm(up) > 0, "invalid registration up")
+        up, source = up/np.linalg.norm(up), "registration.up"
+    toward = guess[2]-(guess[2] @ up)*up
+    check(np.linalg.norm(toward) > .1, "body axis is parallel to the view")
+    toward /= np.linalg.norm(toward)
+    side = np.cross(-up, toward)
+    basis = np.stack([side if side @ guess[0] > 0 else -side, -up, toward])
+    if override and "pixels_per_unit" in override:
         scale, origin = float(override["pixels_per_unit"]), np.array(override["origin"], float)
     else:
         p, _, _, alpha = unpack(v, basis, 1, np.zeros(3))
@@ -44,7 +75,7 @@ def register(v, front, camera, override):
         origin = np.array([(x.max()+x.min())/2, (y.max()+y.min())/2, 0.])
         origin[:2] -= scale*(lo+hi)[:2]/2
     check(scale > 0 and origin.shape == (3,) and np.isfinite(origin).all(), "invalid registration")
-    return basis, scale, origin
+    return basis, scale, origin, source
 
 
 def render(cloud, view, angle):
@@ -144,9 +175,14 @@ def process(run, out, config):
     mesh = PlyData.read(run/"raw.ply")
     check(len(mesh.elements)==1, "only static IDOL vertex PLY supported")
     v = mesh["vertex"].data.copy()
-    frame = register(v,front,read(run/"camera.json"),cfg.get("registration"))
+    *frame, source = register(v,front,read(run/"camera.json"),cfg.get("registration"))
+    frame = tuple(frame)
     basis,scale,origin = frame
+    tilt = np.degrees(np.arccos(np.clip(abs(basis[1][1]), 0, 1)))
     report = dict(run=meta, orthographic=True, basis=basis.tolist(),
+                  up=dict(source=source,
+                          tilt_from_idol_world_deg=round(float(tilt),2),
+                          idol_camera_pitch_deg_unused=round(float(np.degrees(read(run/"camera.json")["pitch"])),2)),
                   pixels_per_unit=scale, origin=origin.tolist(), stages=[],
                   review="pending visual review, especially held-out 45 degrees")
     if run != out:
