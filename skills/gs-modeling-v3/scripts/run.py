@@ -70,7 +70,8 @@ def run_idol(args, image, cand, seed, log):
 
 def run_triposplat(args, image, cand, seed, log):
     import triposplat_client
-    triposplat_client.generate(args.comfy_url, image, cand, seed, args.points, log)
+    with triposplat_client.comfy(args.comfy_url, args.comfy_python, args.comfy_main, args.comfy_model_paths, log):
+        triposplat_client.generate(args.comfy_url, image, cand, seed, args.points, log)
 
 
 def generate(args):
@@ -123,12 +124,11 @@ def generate(args):
             renders.append((f"{engine}  " + "  ".join(f"{k} {x}" for k, x in info["front_agreement"].items()), color))
         except Exception as exc:
             info.update(failed=f"{type(exc).__name__}: {exc}")
-            print(f"WARNING: {engine} failed, see {cand / 'generation.log'}: {exc}", file=sys.stderr)
+            candidates[engine] = info
+            record(out / "selection.json", dict(candidates=candidates, chosen=None))
+            raise SystemExit(f"{engine} failed, see {cand / 'generation.log'}: {exc}")
         candidates[engine] = info
-    scored = {k: c["front_agreement"] for k, c in candidates.items() if "front_agreement" in c}
-    if not scored:
-        record(out / "selection.json", dict(candidates=candidates, chosen=None))
-        raise SystemExit("no engine produced a usable PLY; see candidates/*/generation.log")
+    scored = {k: c["front_agreement"] for k, c in candidates.items()}
     chosen, wins = choose(scored)
     if renders:
         sheet(drawn, renders, out / "selection.png")
@@ -153,7 +153,11 @@ def main():
     ap.add_argument("--engines", default="idol,triposplat",
                     help="comma list from idol,triposplat; every engine is generated and the front view closest to the drawing is kept")
     ap.add_argument("--comfy-url", default=os.environ.get("GS_COMFY_URL", "http://127.0.0.1:8193"),
-                    help="running ComfyUI with the core TripoSplat nodes")
+                    help="ComfyUI with the core TripoSplat nodes; started for this run if nothing answers there")
+    ap.add_argument("--comfy-python", default=os.environ.get("GS_COMFY_PYTHON"), help="python of the ComfyUI install")
+    ap.add_argument("--comfy-main", default=os.environ.get("GS_COMFY_MAIN"), help="ComfyUI main.py")
+    ap.add_argument("--comfy-model-paths", default=os.environ.get("GS_COMFY_MODEL_PATHS"),
+                    help="extra_model_paths yaml holding the TripoSplat, DINOv3 and Flux2 VAE weights")
     ap.add_argument("--seed", type=int)
     ap.add_argument("--config", type=Path)
     ap.add_argument("--refine", action="store_true", help="explicitly continue the named current run")
