@@ -1,0 +1,4 @@
+interface:
+  display_name: "GS マスコットモデリング"
+  short_description: "原画の計測から可動ガウススプラットと光源対応スプライトを制作"
+  default_prompt: "$gs-mascot-modeling で添付のマスコットを正面優先で立体化し、表情と動きを確認してください。"
