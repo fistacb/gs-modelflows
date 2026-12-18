@@ -1,0 +1,3 @@
+interface:
+  display_name: "GS Action Motion"
+  short_description: "Plan and test handheld prop motion for rigged 3DGS characters"
