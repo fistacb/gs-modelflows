@@ -4,11 +4,45 @@ English | [日本語](README.ja.md)
 
 Build **3D Gaussian Splatting (3DGS)** characters from reference art with Antigravity, Claude Code, or OpenAI Codex. Start with **[gs-character-modeling](skills/gs-character-modeling/SKILL.md)** for humanoids or **[gs-mascot-modeling](skills/gs-mascot-modeling/SKILL.md)** for mascots. Both build models locally on a **CPU**.
 
-[Character and mascot examples](#character-and-mascot-examples)
+[Choose a modeling skill](#choose-a-modeling-skill) · [CPU quick start](#cpu-quick-start) · [Earlier examples](#earlier-examples)
+
+## Character and mascot examples
+
+### Shadow strike
 
 <p align="center">
-  <img src="docs/assets/showcase/29_rose_lowpoly_weapon_battle.gif" width="720" alt="Same 3DGS character exported as synchronized HD-2D game sprites and a 10k rigged low-poly 3D GLB" />
+  <img src="docs/assets/modeling/ninja-shadow.gif" width="704" alt="A ninja breaks a lantern with a needle, dashes through the shadow and strikes from behind" />
 </p>
+
+A thrown needle puts out the lantern. Watch the warm light disappear from the bridge and the ninja’s clothes before the ambush.
+
+[Lantern light](docs/assets/modeling/ninja-lantern.gif) (GIF, 6.61 s) — Moonlight, warm lanterns, and enemy glow on a moving ninja.
+
+### Layered characters
+
+**Fleur** shows how the outfit builds up around the body. **Rowan** shows the finished hood and cape from eight angles.
+
+<img src="docs/assets/modeling/fleur-layers.png" width="680" alt="Fleur in five stages from the base to the finished outfit" />
+
+<img src="docs/assets/modeling/rowan-views.png" width="680" alt="Eight views of Rowan showing the hood, cape and boots" />
+
+### Mascots
+
+| Rabbit | Pear |
+| :---: | :---: |
+| <img src="docs/assets/modeling/rabbit.gif" width="152" alt="Rabbit animation" /> | <img src="docs/assets/modeling/pear.gif" width="152" alt="Pear animation" /> |
+
+### Motion and lighting tests
+
+These clips add rigging, motion, and effects after modeling. The static builder produces the model only.
+
+| Rowan · Hem contact | Sumi · Brush stroke |
+| :---: | :---: |
+| <img src="docs/assets/modeling/rowan-hem.gif" width="210" alt="Hem lifts as the leg moves" /> | <img src="docs/assets/modeling/sumi-fire.gif" width="298" alt="Sumi traces the kanji for fire with a large brush" /> |
+
+- [Rowan in a gust](docs/assets/modeling/rowan-wind.png) — Compare the cape and skirt from three angles.
+
+---
 
 ## Choose a modeling skill
 
@@ -100,42 +134,25 @@ python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01
 
 ---
 
-## Character and mascot examples
-
-### Layered characters
-
-**Fleur** shows how the outfit builds up around the body. **Rowan** shows the finished hood and cape from eight angles.
-
-<img src="docs/assets/modeling/fleur-layers.png" width="680" alt="Fleur in five stages from the base to the finished outfit" />
-
-<img src="docs/assets/modeling/rowan-views.png" width="680" alt="Eight views of Rowan showing the hood, cape and boots" />
-
-### Mascots
-
-| Rabbit | Pear |
-| :---: | :---: |
-| <img src="docs/assets/modeling/rabbit.gif" width="152" alt="Rabbit animation" /> | <img src="docs/assets/modeling/pear.gif" width="152" alt="Pear animation" /> |
-
-### Motion and lighting tests
-
-These clips add rigging, motion, and effects after modeling. The static builder produces the model only.
-
-| Rowan · Hem contact | Sumi · Brush stroke |
-| :---: | :---: |
-| <img src="docs/assets/modeling/rowan-hem.gif" width="210" alt="Hem lifts as the leg moves" /> | <img src="docs/assets/modeling/sumi-fire.gif" width="298" alt="Sumi traces the kanji for fire with a large brush" /> |
-
-- [Rowan in a gust](docs/assets/modeling/rowan-wind.png) — Compare the cape and skirt from three angles.
-- [Lantern light](docs/assets/modeling/ninja-lantern.gif) (GIF, 6.61 s) — Moonlight, warm lanterns, and enemy glow on a moving ninja.
-- [Shadow strike](docs/assets/modeling/ninja-shadow.gif) (GIF, 5.10 s) — A thrown needle breaks a lantern. The ninja crosses the darkened bridge and strikes from behind.
-
----
-
 ## Table of Contents
 
 - [Character and mascot examples](#character-and-mascot-examples)
 - [Choose a modeling skill](#choose-a-modeling-skill)
 - [CPU quick start](#cpu-quick-start)
 - [When do I need a GPU?](#when-do-i-need-a-gpu)
+- [Earlier examples](#earlier-examples)
+- [Architecture](#architecture)
+- [Quick Start](#quick-start)
+- [The Three Flows at a Glance](#the-three-flows-at-a-glance)
+- [License](#license)
+
+---
+
+## Earlier examples
+
+<details>
+<summary>Expand earlier examples, including sprite sheets, mesh exports, and animation tests</summary>
+
 - [Showcase: Single 2D Image → Rigged 3DGS → 8-Direction HD-2D Sprites](#showcase-single-2d-image--rigged-3dgs--8-direction-hd-2d-sprites)
   - [Facial Expressions, Rigging & Motion QA (`gs-modeling`)](#facial-expressions-rigging--motion-qa-gs-modeling)
   - [8-Direction HD-2D Game Sprites & Animated GIFs (`gs-to-sprite`)](#8-direction-hd-2d-game-sprites--animated-gifs-gs-to-sprite)
@@ -153,12 +170,6 @@ These clips add rigging, motion, and effects after modeling. The static builder 
   - [3DGS → Sprite Stacking & 2D→3D Portal Crossing (`build_sprite_stack.py`)](#3dgs--sprite-stacking--2d3d-portal-crossing-build_sprite_stackpy)
   - [Spatial Ambient & Footstep Audio (`gs-audio`)](#spatial-ambient--footstep-audio-gs-audio)
   - [Example Agent Prompts (How to Use)](#example-agent-prompts-how-to-use)
-- [Architecture](#architecture)
-- [Quick Start](#quick-start)
-- [The Three Flows at a Glance](#the-three-flows-at-a-glance)
-- [License](#license)
-
----
 
 ## Showcase: Single 2D Image → Rigged 3DGS → 8-Direction HD-2D Sprites
 
@@ -404,6 +415,8 @@ Once installed in **Antigravity**, **Claude Code**, or **Codex**, just attach a 
   - Classic HD-2D: `--size 80 --colors 48 --pitch 14 --fov 11 --scene-preview`
   - High-res ARPG / Action: `--size 160 --colors 128 --pitch 0 --no-outline`
 - **Future motion retargeting**: Because the pipeline cleanly separates `v1/rig_skeleton.json` → `anim.json` → `gs-to-sprite`, external motion generators (such as Kimodo or BVH/SMPL retargeting) can drive the rig to batch-produce 8-direction attack, spellcast, idle, or dance sprites while preserving character identity.
+
+</details>
 
 ---
 

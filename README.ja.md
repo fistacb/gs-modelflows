@@ -5,11 +5,45 @@
 イラストや三面図から **3D Gaussian Splatting（3DGS）** モデルを作るためのスキル集です。Antigravity、Claude Code、OpenAI Codex で利用できます。
 新規制作には、**人型なら [gs-character-modeling](skills/gs-character-modeling/SKILL.md)、マスコットなら [gs-mascot-modeling](skills/gs-mascot-modeling/SKILL.md)** を推奨します。どちらも CPU でモデルを生成できます。
 
-[人型とマスコットの作例](#人型とマスコットの作例)
+[推奨スキルの選び方](#推奨スキルの選び方) ・ [CPUで試す](#cpuで試す) ・ [旧作例](#旧作例)
+
+## 人型とマスコットの作例
+
+### 忍者の影討ち
 
 <p align="center">
-  <img src="docs/assets/showcase/29_rose_lowpoly_weapon_battle.gif" width="720" alt="同一 3DGS キャラから展開した HD-2D スプライトと 10k リグ付きローポリ GLB の同期比較" />
+  <img src="docs/assets/modeling/ninja-shadow.gif" width="704" alt="投げ針で提灯を壊し、暗がりを駆けて背後から斬り込む忍者" />
 </p>
+
+投げ針で提灯が割れると、橋と忍者の衣装から橙色の照り返しが消えます。暗がりを駆け抜け、背後から斬り込む瞬間にカメラが寄ります。
+
+[月光と提灯](docs/assets/modeling/ninja-lantern.gif)（GIF・6.61秒）— 忍者の移動に合わせて、月光・提灯・敵の光が衣装に映る様子。
+
+### 部品を重ねて作る人型モデル
+
+**Fleur** は身体に衣装や髪を重ねる過程、**Rowan** はフードとケープを含む完成形を8方向から確認した例です。
+
+<img src="docs/assets/modeling/fleur-layers.png" width="680" alt="Fleur の身体から衣装と髪を重ねた完成形までの5段階" />
+
+<img src="docs/assets/modeling/rowan-views.png" width="680" alt="Rowan のフード、ケープ、ブーツを8方向から確認" />
+
+### マスコット
+
+| ウサギ | 洋梨 |
+| :---: | :---: |
+| <img src="docs/assets/modeling/rabbit.gif" width="152" alt="ウサギの動作" /> | <img src="docs/assets/modeling/pear.gif" width="152" alt="洋梨の動作" /> |
+
+### モーションと照明のテスト
+
+以下は造形後にリグや動き、演出を追加した作例です。静的モデルの生成とは別の工程です。
+
+| Rowan　脚と裾の接触 | Sumi　大筆で「火」を描く動作 |
+| :---: | :---: |
+| <img src="docs/assets/modeling/rowan-hem.gif" width="210" alt="脚の動きに合わせて裾が持ち上がる様子" /> | <img src="docs/assets/modeling/sumi-fire.gif" width="298" alt="大筆の軌跡に沿って火の文字が現れる様子" /> |
+
+- [Rowan の風テスト](docs/assets/modeling/rowan-wind.png) — 風を受けたケープとスカートを3方向から比較。
+
+---
 
 ## 推奨スキルの選び方
 
@@ -93,42 +127,25 @@ python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01
 
 ---
 
-## 人型とマスコットの作例
-
-### 部品を重ねて作る人型モデル
-
-**Fleur** は身体に衣装や髪を重ねる過程、**Rowan** はフードとケープを含む完成形を8方向から確認した例です。
-
-<img src="docs/assets/modeling/fleur-layers.png" width="680" alt="Fleur の身体から衣装と髪を重ねた完成形までの5段階" />
-
-<img src="docs/assets/modeling/rowan-views.png" width="680" alt="Rowan のフード、ケープ、ブーツを8方向から確認" />
-
-### マスコット
-
-| ウサギ | 洋梨 |
-| :---: | :---: |
-| <img src="docs/assets/modeling/rabbit.gif" width="152" alt="ウサギの動作" /> | <img src="docs/assets/modeling/pear.gif" width="152" alt="洋梨の動作" /> |
-
-### モーションと照明のテスト
-
-以下は造形後にリグや動き、演出を追加した作例です。静的モデルの生成とは別の工程です。
-
-| Rowan　脚と裾の接触 | Sumi　大筆で「火」を描く動作 |
-| :---: | :---: |
-| <img src="docs/assets/modeling/rowan-hem.gif" width="210" alt="脚の動きに合わせて裾が持ち上がる様子" /> | <img src="docs/assets/modeling/sumi-fire.gif" width="298" alt="大筆の軌跡に沿って火の文字が現れる様子" /> |
-
-- [Rowan の風テスト](docs/assets/modeling/rowan-wind.png) — 風を受けたケープとスカートを3方向から比較。
-- [月光と提灯](docs/assets/modeling/ninja-lantern.gif)（GIF・6.61秒）— 忍者の移動に合わせて、月光・提灯・敵の光が衣装に映る様子。
-- [影討ち](docs/assets/modeling/ninja-shadow.gif)（GIF・5.10秒）— 投げ針で提灯を壊し、暗がりを抜けて背後から斬り込む一連の動作。
-
----
-
 ## 目次
 
 - [人型とマスコットの作例](#人型とマスコットの作例)
 - [推奨スキルの選び方](#推奨スキルの選び方)
 - [CPUで試す](#cpuで試す)
 - [GPUを使う工程](#gpuを使う工程)
+
+- [旧作例](#旧作例)
+- [Architecture](#architecture)
+- [Quick Start](#quick-start)
+- [3 つのフロー概要](#3-つのフロー概要)
+- [License](#license)
+
+---
+
+## 旧作例
+
+<details>
+<summary>スプライトシート、メッシュ出力、アニメーションなどの旧作例を開く</summary>
 
 - [ショーケース：1 枚の 2D 画像 → リグ付き 3DGS → 8 方向 HD-2D スプライト](#ショーケース1-枚の-2d-画像--リグ付き-3dgs--8-方向-hd-2d-スプライト)
   - [表情・リグ・全身モーション QA（`gs-modeling`）](#表情リグ全身モーション-qags-modeling)
@@ -147,12 +164,6 @@ python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01
   - [3DGS → スプライトスタッキング ＆ 2D→3D ポータル扉くぐり（`build_sprite_stack.py`）](#3dgs--スプライトスタッキング--2d3d-ポータル扉くぐりbuild_sprite_stackpy)
   - [空間環境音＆足音の自動合成（`gs-audio`）](#空間環境音足音の自動合成gs-audio)
   - [エージェントへの指示例（使い方イメージ）](#エージェントへの指示例使い方イメージ)
-- [Architecture](#architecture)
-- [Quick Start](#quick-start)
-- [3 つのフロー概要](#3-つのフロー概要)
-- [License](#license)
-
----
 
 ## ショーケース：1 枚の 2D 画像 → リグ付き 3DGS → 8 方向 HD-2D スプライト
 
@@ -398,6 +409,8 @@ python skills/gs-to-sprite/scripts/build_sprite_stack.py \
   - クラシック HD-2D 風：`--size 80 --colors 48 --pitch 14 --fov 11 --scene-preview`
   - 高精細 ARPG / アクション風：`--size 160 --colors 128 --pitch 0 --no-outline`
 - **今後のモーション拡張（Kimodo 等との連携）**: `v1/rig_skeleton.json` → `anim.json` → `gs-to-sprite` が疎結合に分離されているため、Kimodo などのモーション生成モデルや BVH/SMPL リターゲットを挟むだけで、攻撃・詠唱・待機・ダンス等の 8 方向 HD-2D スプライトをキャラの絵柄を崩さず自動量産できます。
+
+</details>
 
 ---
 
