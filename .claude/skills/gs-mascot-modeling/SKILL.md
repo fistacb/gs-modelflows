@@ -5,6 +5,15 @@ description: マスコット、ゆるキャラ、デフォルメ動物の正面�
 
 # GS マスコット制作
 
+## 計測からビルドまで
+
+原画から新規に断面を作る場合は [計測手順](references/design.md) の measure を実行し、parts の対象部品に `"section_plan":"align.json"` を指定する。sections と併記しない。パスは設計ファイル基準、計画内の front と side は計画ファイル基準の計測済み rows.json。build が sections と同じ断面計算を行い、採用した断面を design.json に保存する。再計測は元の計画付き設計を編集する。
+
+- 原画付きの新規計測では `python scripts/mascot.py build DESIGN.json NEW --require-measurements` を使い、計測を通らない手入力断面を検出する。既存設計・作例は通常の build でも再現できる。front 指定時はその外形も measurements.json に記録する。断面計測と原画の見た目の一致は別に確認する。
+- 透明領域の色を自動補完する。白背景は設計に white_threshold（例 245）を指定すると端に連続する白を除去する。白い部品が背景に接するときは透過済み画像を使う。
+- report.json の warnings と deviations を確認する。警告のある版を --base にする場合、pack または sprites に進める場合は原因を確認し、必要なときだけ `--warning-reason "切手の接触を今回の修正で直す"` のように実際の理由を記録する。理由は対象版の warning_decisions.jsonl に追記される。報告には未解決警告と計測の省略を明記する。
+
+
 単体導入はリポジトリ直下で `python install_skills.py --target codex --only gs-mascot-modeling` を実行する。断面生成・画像サンプリング・PLY 出力に必要な shared/ も同梱される。
 
 目的は、原画を読む判断に集中し、同じ生成・検証コードを案件ごとに書き直さないこと。AIが今回の資料を見て設計JSONを作る。ユーザーに座標表を作らせない。今回の指示・採用済み版が優先。以下のコマンドはスキル直下基準。出力は利用者の作業フォルダーの新規パス、実行は Python 3.10+。依存は python -m pip install -r requirements.txt で導入する。

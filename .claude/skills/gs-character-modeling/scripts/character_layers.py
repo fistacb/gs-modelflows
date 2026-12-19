@@ -18,7 +18,7 @@ else:
     raise ImportError("Missing shared geometry. Install this skill with install_skills.py --target codex --only gs-character-modeling.")
 
 from shared.geometry import Profile
-from shared.texture_sampling import rgb, sample
+from shared.texture_sampling import rgb, sample, prepare_texture
 from shared.ply_io import splat_ply_bytes
 
 
@@ -52,7 +52,44 @@ def measure(front, side, heights, origin, facing=-1):
     return np.asarray(rows, float).tolist()
 
 
-def build(config, output):
+def part_rows(item, load):
+    if "masks" not in item:
+        return item["rows"], "provided"
+    if "rows" in item or len(item["masks"]) not in (1, 2):
+        raise ValueError("Choose rows or one/two part masks")
+    masks = [load(f, "L") > 127 for f in item["masks"]]
+    front = masks[0]
+    heights = item.get("heights", np.flatnonzero(front.any(1)).tolist())
+    if len(masks) == 1:
+        ratio = item.get("depth_ratio")
+        if ratio is None or not np.isfinite(ratio) or ratio <= 0:
+            raise ValueError(f"{item['id']}: add side mask or explicit positive depth_ratio")
+        rows = measure(front, front, heights, 0)
+        for row in rows:
+            half = (row[2]-row[1])*ratio/2
+            row[3:] = [-half, half]
+        return rows, "estimated"
+    side = masks[1]
+    if "anchors" in item:
+        pairs = np.asarray(item["anchors"], float)
+        if (pairs.ndim != 2 or pairs.shape[1] != 2 or len(pairs)<2
+                or not np.isfinite(pairs).all() or (np.diff(pairs,axis=0)<=0).any()
+                or pairs.min()<0 or pairs[-1,0]>=len(front) or pairs[-1,1]>=len(side)
+                or min(heights)<pairs[0,0] or max(heights)>pairs[-1,0]):
+            raise ValueError("Use increasing [front_y, side_y] anchors covering all heights")
+        sy = np.rint(np.interp(heights, *pairs.T)).astype(int)
+        scale = np.ptp(pairs[:,0])/np.ptp(pairs[:,1])
+        rows = measure(front[heights], side[sy], range(len(sy)), item["origin"], item["facing"])
+        return [[y,l,r,a*scale,b*scale] for y,(_,l,r,a,b) in zip(heights,rows)], "aligned"
+    return measure(front, side, heights, item["origin"], item["facing"]), "measured"
+
+
+def build(config, output, before=None, allow=()):
+    import character_audit as audit
+    if allow and not before:
+        raise ValueError("--allow requires --before")
+    baseline = audit.read(before) if before else None
+    review = {"depth": {}, "front_without_back": [], "textures": {}, "deviations": []}
     cfg = json.loads(config.read_text(encoding="utf-8-sig"))
     cx, floor, unit = cfg["frame"]
     if not np.isfinite(cfg["frame"]).all() or unit <= 0:
@@ -67,13 +104,12 @@ def build(config, output):
         name = item["id"]
         if not name or name in parts:
             raise ValueError(f"empty or duplicate part {name}")
-        if "masks" in item:
-            if "rows" in item:
-                raise ValueError("choose rows or masks")
-            front, side = [load(f, "L") > 127 for f in item["masks"]]
-            rows = measure(front, side, item["heights"], item["origin"], item["facing"])
-        else:
-            rows = item["rows"]
+        rows, source = part_rows(item, load)
+        review["depth"][name] = source
+        if source == "estimated":
+            review["deviations"].append(f"{name}: estimated depth_ratio={item['depth_ratio']}")
+        if "front" in item and "back" not in item:
+            review["front_without_back"].append(name)
         profile = Profile(dict(item, sections=sections(rows)))
         step = item.get("step", cfg["step"])
         if not np.isfinite(step) or step <= 0:
@@ -84,7 +120,10 @@ def build(config, output):
         colors = np.tile(rgb(item["color"]), (len(q), 1))
         for key, mask, u in (("front", front, x), ("back", ~front, 2*cx-x)):
             if key in item:
-                img = load(item[key], "RGBA")
+                threshold = item.get("white_threshold", cfg.get("white_threshold"))
+                img = prepare_texture(load(item[key], "RGBA"), threshold)
+                review["textures"][name + "." + key] = dict(white_threshold=threshold,
+                    transparent_pixels=int((img[:,:,3]==0).sum()))
                 tex = sample(img, u, y)
                 valid = mask & (u >= 0) & (u < img.shape[1]) & (y >= 0) & (y < len(img))
                 alpha = (tex[:, 3] / 255 * valid)[:, None]
@@ -110,9 +149,25 @@ def build(config, output):
         layers=layers), ensure_ascii=False, indent=2), encoding="utf8")
 
 
+    report = output / "audit.json"
+    review["before"] = str(before) if before else None
+    review["allow"] = list(allow)
+    try:
+        state = audit.read(output)
+        review["changed"] = audit.compare(baseline, state, allow) if before else None
+        review["status"] = "passed"
+    except ValueError as exc:
+        review.update(status="failed", error=str(exc))
+        raise
+    finally:
+        report.write_text(json.dumps(review, indent=2, ensure_ascii=False), encoding="utf8")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--before", type=Path)
+    parser.add_argument("--allow", nargs="+", default=[])
     args = parser.parse_args()
-    build(args.config, args.output)
+    build(args.config, args.output, args.before, args.allow)
