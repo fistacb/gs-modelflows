@@ -105,13 +105,9 @@ python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01
 
 ### マスコット
 
-ピンクのサメは横から見たヒレと尾の形を確認できます。下の3つのループはスプライトサイズでの動作テストです。
-
-<img src="docs/assets/modeling/shark-views.png" width="576" alt="ピンクのサメの8方向図" />
-
-| ピンクのサメ | ウサギ | 洋梨 |
-| :---: | :---: | :---: |
-| <img src="docs/assets/modeling/shark.gif" width="152" alt="サメの動作" /> | <img src="docs/assets/modeling/rabbit.gif" width="152" alt="ウサギの動作" /> | <img src="docs/assets/modeling/pear.gif" width="152" alt="洋梨の動作" /> |
+| ウサギ | 洋梨 |
+| :---: | :---: |
+| <img src="docs/assets/modeling/rabbit.gif" width="152" alt="ウサギの動作" /> | <img src="docs/assets/modeling/pear.gif" width="152" alt="洋梨の動作" /> |
 
 ### モーションと照明のテスト
 

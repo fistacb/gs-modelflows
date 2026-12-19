@@ -112,13 +112,9 @@ python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01
 
 ### Mascots
 
-The pink shark turnaround shows the fin and tail in profile. The three short loops below test movement at sprite size.
-
-<img src="docs/assets/modeling/shark-views.png" width="576" alt="Pink shark from eight angles" />
-
-| Pink shark | Rabbit | Pear |
-| :---: | :---: | :---: |
-| <img src="docs/assets/modeling/shark.gif" width="152" alt="Shark animation" /> | <img src="docs/assets/modeling/rabbit.gif" width="152" alt="Rabbit animation" /> | <img src="docs/assets/modeling/pear.gif" width="152" alt="Pear animation" /> |
+| Rabbit | Pear |
+| :---: | :---: |
+| <img src="docs/assets/modeling/rabbit.gif" width="152" alt="Rabbit animation" /> | <img src="docs/assets/modeling/pear.gif" width="152" alt="Pear animation" /> |
 
 ### Motion and lighting tests
 
