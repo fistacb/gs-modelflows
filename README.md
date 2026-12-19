@@ -4,6 +4,8 @@ English | [日本語](README.ja.md)
 
 Build **3D Gaussian Splatting (3DGS)** characters from reference art with Antigravity, Claude Code, or OpenAI Codex. Start with **[gs-character-modeling](skills/gs-character-modeling/SKILL.md)** for humanoids or **[gs-mascot-modeling](skills/gs-mascot-modeling/SKILL.md)** for mascots. Both build models locally on a **CPU**.
 
+[Character and mascot examples](#character-and-mascot-examples)
+
 <p align="center">
   <img src="docs/assets/showcase/29_rose_lowpoly_weapon_battle.gif" width="720" alt="Same 3DGS character exported as synchronized HD-2D game sprites and a 10k rigged low-poly 3D GLB" />
 </p>
@@ -98,8 +100,43 @@ python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01
 
 ---
 
+## Character and mascot examples
+
+### Layered characters
+
+**Fleur** shows how the outfit builds up around the body. **Rowan** shows the finished hood and cape from eight angles.
+
+<img src="docs/assets/modeling/fleur-layers.png" width="680" alt="Fleur in five stages from the base to the finished outfit" />
+
+<img src="docs/assets/modeling/rowan-views.png" width="680" alt="Eight views of Rowan showing the hood, cape and boots" />
+
+### Mascots
+
+The pink shark turnaround shows the fin and tail in profile. The three short loops below test movement at sprite size.
+
+<img src="docs/assets/modeling/shark-views.png" width="576" alt="Pink shark from eight angles" />
+
+| Pink shark | Rabbit | Pear |
+| :---: | :---: | :---: |
+| <img src="docs/assets/modeling/shark.gif" width="152" alt="Shark animation" /> | <img src="docs/assets/modeling/rabbit.gif" width="152" alt="Rabbit animation" /> | <img src="docs/assets/modeling/pear.gif" width="152" alt="Pear animation" /> |
+
+### Motion and lighting tests
+
+These clips add rigging, motion, and effects after modeling. The static builder produces the model only.
+
+| Rowan · Hem contact | Sumi · Brush stroke |
+| :---: | :---: |
+| <img src="docs/assets/modeling/rowan-hem.gif" width="210" alt="Hem lifts as the leg moves" /> | <img src="docs/assets/modeling/sumi-fire.gif" width="298" alt="Sumi traces the kanji for fire with a large brush" /> |
+
+- [Rowan in a gust](docs/assets/modeling/rowan-wind.png) — Compare the cape and skirt from three angles.
+- [Lantern light](docs/assets/modeling/ninja-lantern.gif) (GIF, 6.61 s) — Moonlight, warm lanterns, and enemy glow on a moving ninja.
+- [Shadow strike](docs/assets/modeling/ninja-shadow.gif) (GIF, 5.10 s) — A thrown needle breaks a lantern. The ninja crosses the darkened bridge and strikes from behind.
+
+---
+
 ## Table of Contents
 
+- [Character and mascot examples](#character-and-mascot-examples)
 - [Choose a modeling skill](#choose-a-modeling-skill)
 - [CPU quick start](#cpu-quick-start)
 - [When do I need a GPU?](#when-do-i-need-a-gpu)

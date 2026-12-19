@@ -5,6 +5,8 @@
 イラストや三面図から **3D Gaussian Splatting（3DGS）** モデルを作るためのスキル集です。Antigravity、Claude Code、OpenAI Codex で利用できます。
 新規制作には、**人型なら [gs-character-modeling](skills/gs-character-modeling/SKILL.md)、マスコットなら [gs-mascot-modeling](skills/gs-mascot-modeling/SKILL.md)** を推奨します。どちらも CPU でモデルを生成できます。
 
+[人型とマスコットの作例](#人型とマスコットの作例)
+
 <p align="center">
   <img src="docs/assets/showcase/29_rose_lowpoly_weapon_battle.gif" width="720" alt="同一 3DGS キャラから展開した HD-2D スプライトと 10k リグ付きローポリ GLB の同期比較" />
 </p>
@@ -91,8 +93,43 @@ python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01
 
 ---
 
+## 人型とマスコットの作例
+
+### 部品を重ねて作る人型モデル
+
+**Fleur** は身体に衣装や髪を重ねる過程、**Rowan** はフードとケープを含む完成形を8方向から確認した例です。
+
+<img src="docs/assets/modeling/fleur-layers.png" width="680" alt="Fleur の身体から衣装と髪を重ねた完成形までの5段階" />
+
+<img src="docs/assets/modeling/rowan-views.png" width="680" alt="Rowan のフード、ケープ、ブーツを8方向から確認" />
+
+### マスコット
+
+ピンクのサメは横から見たヒレと尾の形を確認できます。下の3つのループはスプライトサイズでの動作テストです。
+
+<img src="docs/assets/modeling/shark-views.png" width="576" alt="ピンクのサメの8方向図" />
+
+| ピンクのサメ | ウサギ | 洋梨 |
+| :---: | :---: | :---: |
+| <img src="docs/assets/modeling/shark.gif" width="152" alt="サメの動作" /> | <img src="docs/assets/modeling/rabbit.gif" width="152" alt="ウサギの動作" /> | <img src="docs/assets/modeling/pear.gif" width="152" alt="洋梨の動作" /> |
+
+### モーションと照明のテスト
+
+以下は造形後にリグや動き、演出を追加した作例です。静的モデルの生成とは別の工程です。
+
+| Rowan　脚と裾の接触 | Sumi　大筆で「火」を描く動作 |
+| :---: | :---: |
+| <img src="docs/assets/modeling/rowan-hem.gif" width="210" alt="脚の動きに合わせて裾が持ち上がる様子" /> | <img src="docs/assets/modeling/sumi-fire.gif" width="298" alt="大筆の軌跡に沿って火の文字が現れる様子" /> |
+
+- [Rowan の風テスト](docs/assets/modeling/rowan-wind.png) — 風を受けたケープとスカートを3方向から比較。
+- [月光と提灯](docs/assets/modeling/ninja-lantern.gif)（GIF・6.61秒）— 忍者の移動に合わせて、月光・提灯・敵の光が衣装に映る様子。
+- [影討ち](docs/assets/modeling/ninja-shadow.gif)（GIF・5.10秒）— 投げ針で提灯を壊し、暗がりを抜けて背後から斬り込む一連の動作。
+
+---
+
 ## 目次
 
+- [人型とマスコットの作例](#人型とマスコットの作例)
 - [推奨スキルの選び方](#推奨スキルの選び方)
 - [CPUで試す](#cpuで試す)
 - [GPUを使う工程](#gpuを使う工程)
