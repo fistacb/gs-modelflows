@@ -2,20 +2,68 @@ English | [日本語](README.ja.md)
 
 # gs-modelflows
 
-Modular local **3D Gaussian Splatting (3DGS)** asset pipelines and **multi-agent skills** (compatible with **Antigravity**, **Claude Code**, and **OpenAI Codex**).  
-Start from **a single 2D character image** and turn the same character into a **rigged 3DGS (`v1/`), 8-direction HD-2D game sprites, a 10k rigged low-poly 3D `.glb`, and a 3D-printable watertight `.stl`**.
+Build **3D Gaussian Splatting (3DGS)** characters from reference art with Antigravity, Claude Code, or OpenAI Codex. Start with **[gs-character-modeling](skills/gs-character-modeling/SKILL.md)** for humanoids or **[gs-mascot-modeling](skills/gs-mascot-modeling/SKILL.md)** for mascots. Both build models locally on a **CPU**.
 
 <p align="center">
   <img src="docs/assets/showcase/29_rose_lowpoly_weapon_battle.gif" width="720" alt="Same 3DGS character exported as synchronized HD-2D game sprites and a 10k rigged low-poly 3D GLB" />
 </p>
 
-## Get Started (Two Paths)
+## Choose a modeling skill
 
-### 1. Try in Your Browser (Zero Setup)
-- 👉 **[Open the Interactive WebGL Demo](https://fistacb.github.io/gs-modelflows/demo/)** — inspect and animate a rigged 3DGS character right in your browser.
+| Reference and goal | Recommended skill | Output |
+| --- | --- | --- |
+| A humanoid illustration or turnaround with distinct hair, clothing, and accessories | [`gs-character-modeling`](skills/gs-character-modeling/SKILL.md) | A layered `static.ply` and a `parts.json` map for editing individual parts |
+| A stylized creature, plush toy, or mascot with a simple silhouette | [`gs-mascot-modeling`](skills/gs-mascot-modeling/SKILL.md) | Static and rigged PLY files, a preview, and a geometry review report |
 
-### 2. Build from Your Own Image (Recommended v3 Pipeline — No ComfyUI Needed)
-The current character pipeline is a single linear path: **`front RGBA PNG` → `gs-modeling-v3` (static PLY) → `gs-rig-v3` (rigged `v1/`) → `gs-to-sprite` / `gs-to-mesh`**.  
+Choose by structure. A small witch with layered clothing fits the character skill. A round bird with movable wings fits the mascot skill. Each skill works independently and uses the same [shared geometry and PLY code](shared/).
+
+### Start with reference art
+
+Open this repository in your coding agent, attach the artwork, and use one of these prompts. A side view helps establish depth. A back view helps place details hidden from the front.
+
+**Humanoid**
+> Use `skills/gs-character-modeling/SKILL.md` to build a static 3DGS model from the attached art. Preserve the front view and check the result from the front, side, and back.
+
+**Mascot**
+> Use `skills/gs-mascot-modeling/SKILL.md` to model the attached mascot. Check its silhouette from several angles and show a short rig test.
+
+The agent interprets the artwork and prepares a design JSON with measured sections and parts. The Python builders take that JSON as input. For a humanoid, each cross-section sets the width and depth of a part at a given height. The builder interpolates between sections and places overlapping 3D Gaussians along the surface. Clothing, hair, and the underlying body occupy separate ranges of splats in one PLY. The mascot builder also supports simple rounded parts. See the [character design format](skills/gs-character-modeling/references/workflow.md) and [mascot examples](skills/gs-mascot-modeling/examples/).
+
+### CPU quick start
+
+Run the commands for your chosen skill from the repository root with Python 3.10+ in a virtual environment. Use a fresh output directory for each build.
+
+```bash
+# Humanoid: prepare design.json using the character workflow linked above.
+python -m pip install numpy scipy pillow
+python skills/gs-character-modeling/scripts/character_layers.py design.json work/human-01
+python skills/gs-character-modeling/scripts/character_audit.py work/human-01
+```
+
+```bash
+# Mascot: try the bundled pear design without preparing any artwork.
+python -m pip install -r skills/gs-mascot-modeling/requirements.txt
+python skills/gs-mascot-modeling/scripts/mascot.py build skills/gs-mascot-modeling/examples/pear.json work/pear-01
+```
+
+### When do I need a GPU?
+
+| Task | Hardware and runtime |
+| --- | --- |
+| Character build and audit, mascot build and review | CPU only. These commands need no CUDA, IDOL, ComfyUI, or Spark setup. |
+| Mascot skill's own sprite, map, and GIF export | CPU using NumPy, SciPy, Pillow, and OpenCV. |
+| [Spark renderer](renderer/spark_demo/) for WebGL previews and sprite capture | Uses GPU acceleration by default. Set `SPARK_SOFTWARE=1` for software WebGL with SwiftShader. |
+| [Local IDOL inference](docs/SETUP.md#4a-local-idol-sdk-recommended-for-v3--no-comfyui-needed) with `gs-modeling-v3` | The documented setup uses CUDA-enabled PyTorch. |
+| [Mesh extraction](skills/gs-to-mesh/SKILL.md) | CUDA acceleration is available for density extraction. |
+
+These requirements cover the local tools. Running a vision model locally to interpret the artwork has separate hardware requirements.
+
+[Try the interactive WebGL demo](https://fistacb.github.io/gs-modelflows/demo/) to inspect and animate a rigged model in your browser.
+
+### Alternative: generate from a front image with IDOL
+
+Choose `gs-modeling-v3` when you want the local IDOL SDK to infer the initial shape from a front RGBA image. Use `gs-rig-v3` to turn that run into a rigged `v1/` package for sprite or mesh export. This route does not require ComfyUI.
+
 See **[v3 Local IDOL SDK Setup (`docs/SETUP.md#4a`)](docs/SETUP.md#4a-local-idol-sdk-recommended-for-v3--no-comfyui-needed)** for the exact prerequisites.
 
 ```bash
@@ -31,10 +79,10 @@ python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01
 ```
 
 <details>
-<summary>View all 12 modular skills</summary>
+<summary>Browse additional skills</summary>
 
-1. **3DGS Modeling v3 (`gs-modeling-v3`) — Recommended for Characters** — Fresh local `speridlabs/idol` 3DGS generation with automatic outer-outline softening, scale-free `auto_upright`, measured `side_image` thickness restoration with density-preserving Z-bridging, C² `face_dome` + `side_face_profile` alignment, and volume-preserving `head_neck_align`.
-2. **3DGS Layered Rigging v3 (`gs-rig-v3`) — Recommended for Characters** — Front-measured skeleton, 4-mode layered rigid/flexible cages (`draped` / `slung` / `rooted` / `cinched`), limb-barrier Harmonic DQS with auto-repair (leg-barrier guard & pose-island rebinding), 3-layer surface-sliding movable eyes/eyelids (RGB NCC alignment + 3D skin repainting) & dynamic surface mouth (`mouth_open`), `hide_parts` prop toggling, and full `v1/` package compatibility with all downstream skills.
+1. **3DGS Modeling v3 (`gs-modeling-v3`)** — Fresh local `speridlabs/idol` 3DGS generation with automatic outer-outline softening, scale-free `auto_upright`, measured `side_image` thickness restoration with density-preserving Z-bridging, C² `face_dome` + `side_face_profile` alignment, and volume-preserving `head_neck_align`.
+2. **3DGS Layered Rigging v3 (`gs-rig-v3`)** — Front-measured skeleton, 4-mode layered rigid/flexible cages (`draped` / `slung` / `rooted` / `cinched`), limb-barrier Harmonic DQS with auto-repair (leg-barrier guard & pose-island rebinding), 3-layer surface-sliding movable eyes/eyelids (RGB NCC alignment + 3D skin repainting) & dynamic surface mouth (`mouth_open`), `hide_parts` prop toggling, and full `v1/` package compatibility with all downstream skills.
 3. **Static Props & Shared 3DGS Runtime (`gs-modeling`)** — Batch static prop/terrain generation (`mode: static_prop` → `v1_prop/`) plus shared headless `vork` / `ply_io` / `splat_ops` utilities imported by downstream skills. *(Legacy character flows `gs-modeling-v2` and `3dgs-hybrid-doll-pipeline` have been retired in favor of `gs-modeling-v3` + `gs-rig-v3`.)*
 4. **2D / HD-2D Game Sprites & Artistic Themes (`gs-to-sprite`)** — Multi-angle transparent sprite sheets (`.png`), animated `.gif`, and pixel-aligned Depth/Normal maps via 1-pass `vork` Vulkan rendering (or dual-background matting), plus **8 built-in depth-aware artistic styles** (`--style paper_theater`, `papercut`, `sumie`, `shadow_puppet`, `stained_glass`, `watercolor`, `cyber_neon`, `paper_relief`).
 5. **Watertight Mesh, 3D-Printable STL & Game-Ready 10k Rigged Low-Poly GLB (`gs-to-mesh`)** — **(a) 3D Printing**: high-resolution multi-view `vork` 16-bit depth TSDF Fusion or Gaussian density extraction, Exact Boolean miniature plinth attachment (`attach_miniature_base.py`), and 3-gate FDM printability QA (`check_print_mesh_qa.py`); **(b) 3D Games**: automated ~10,000-tri rigged low-poly `.glb` conversion (`build_game_lowpoly_glb.py`) with 2-pass 1024px Albedo + Normal baking and **mesh-surface Dijkstra geodesic skinning**.
@@ -52,6 +100,9 @@ python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01
 
 ## Table of Contents
 
+- [Choose a modeling skill](#choose-a-modeling-skill)
+- [CPU quick start](#cpu-quick-start)
+- [When do I need a GPU?](#when-do-i-need-a-gpu)
 - [Showcase: Single 2D Image → Rigged 3DGS → 8-Direction HD-2D Sprites](#showcase-single-2d-image--rigged-3dgs--8-direction-hd-2d-sprites)
   - [Facial Expressions, Rigging & Motion QA (`gs-modeling`)](#facial-expressions-rigging--motion-qa-gs-modeling)
   - [8-Direction HD-2D Game Sprites & Animated GIFs (`gs-to-sprite`)](#8-direction-hd-2d-game-sprites--animated-gifs-gs-to-sprite)
@@ -333,8 +384,10 @@ gs-modelflows/
 ├── shared/                     # Core Python modules (PLY I/O, Harmonic DQS, procedural mouth, config)
 ├── renderer/spark_demo/        # Headless three.js + Spark GPU SplatSkinning renderer
 ├── skills/                     # Canonical skill sources (Single Source of Truth)
-│   ├── gs-modeling-v3/         # [Recommended] Front (+Side) -> Local IDOL -> Measured Static 3DGS PLY
-│   ├── gs-rig-v3/              # [Recommended] Static PLY -> 4-Mode Cages + Surface Eyes/Mouth -> v1/
+│   ├── gs-character-modeling/  # Recommended for layered humanoids (CPU)
+│   ├── gs-mascot-modeling/     # Recommended for mascots (CPU)
+│   ├── gs-modeling-v3/         # Front (+Side) -> Local IDOL -> Measured Static 3DGS PLY
+│   ├── gs-rig-v3/              # IDOL run -> 4-Mode Cages + Surface Eyes/Mouth -> v1/
 │   ├── gs-modeling/            # Static Props (v1_prop/) & shared utilities (vork_render.py / ply_io.py)
 │   ├── gs-stage/               # Multi-layer 3D Stage Frame x Theme x 3D Walkthrough x Watercolor Post
 │   ├── gs-to-sprite/           # 3DGS -> 2D / HD-2D Sprites, GIFs & Depth/Normal Maps
@@ -354,7 +407,9 @@ gs-modelflows/
 
 ## Quick Start
 
-### 1. Python & Renderer Setup
+### 1. Python and renderer setup for IDOL and Spark
+
+For the two recommended modeling skills, use the [CPU quick start](#cpu-quick-start).
 
 See [docs/SETUP.md](docs/SETUP.md) for the complete step-by-step setup (**v3 Local IDOL SDK setup: [Section 4a](docs/SETUP.md#4a-local-idol-sdk-recommended-for-v3--no-comfyui-needed)**; optional legacy ComfyUI setup: [Section 4b](docs/SETUP.md#4b-local-comfyui-optional-legacy-v1--static-props--triposplat)).
 
@@ -388,8 +443,12 @@ Optional environment variables (defaults auto-detect when available):
 - **Global install (use from any workspace)**:
 
 ```bash
-# Install all 12 skills for all supported agents
+# Install all registered skills for all supported agents
 python install_skills.py --target all
+
+# Install a single skill with its shared Python modules
+python install_skills.py --target codex --only gs-character-modeling
+python install_skills.py --target claude --only gs-mascot-modeling
 
 # Or target a specific agent
 python install_skills.py --target claude
@@ -400,6 +459,8 @@ python install_skills.py --target antigravity
 ---
 
 ## The Three Flows at a Glance
+
+These examples cover the IDOL pipeline and downstream exports. For measured character and mascot builds, see [Choose a modeling skill](#choose-a-modeling-skill).
 
 ### Flow 1: `gs-modeling-v3` → `gs-rig-v3` (Front Image → Static PLY → Rigged `v1/`)
 ```bash
