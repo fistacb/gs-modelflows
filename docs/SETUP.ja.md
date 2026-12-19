@@ -2,6 +2,8 @@
 
 # 環境構築ガイド（`gs-modelflows`）
 
+新規の人型・マスコット制作は[推奨スキルの選び方](../README.ja.md#推奨スキルの選び方)から始めてください。どちらも IDOL や Spark を導入せずに CPU で生成できます。
+
 人間およびコーディングエージェント（Antigravity / Claude Code / Codex）が、ゼロから依存環境をセットアップするためのガイドです。
 どのフローが実行可能な状態かは、いつでも `python check_env.py` で確認できます。
 
@@ -51,9 +53,9 @@ $env:GS_SPARK_DIR = "C:\path\to\gs-modelflows\renderer\spark_demo"
 ## 4. 画像から 3DGS を生成する環境
 
 `gs-to-sprite` と `gs-to-mesh` は既存の `.ply` / `v1/` があれば生成器 **なし** で動作します。
-2D 画像から新しく 3DGS を生成する場合、**推奨の v3 フロー（`gs-modeling-v3` → `gs-rig-v3`）はローカル IDOL SDK を直接使うため ComfyUI は不要**です。
+正面画像から IDOL で初期形状を推定する場合は、`gs-modeling-v3` がローカル SDK を直接呼び出します。ComfyUI は不要です。
 
-### 4a. ローカル IDOL SDK（v3 推奨：ComfyUI 不要）
+### 4a. ローカル IDOL SDK
 
 `gs-modeling-v3` は外部の ComfyUI サーバを経由せず、ローカル Python 環境の [speridlabs/idol-sdk](https://github.com/speridlabs/idol-sdk) を直接呼び出します：
 

@@ -2,20 +2,62 @@
 
 # gs-modelflows
 
-ローカル環境で完結する **3D Gaussian Splatting（3DGS）** アセット制作パイプラインと、**マルチエージェント対応スキル**（**Antigravity** / **Claude Code** / **OpenAI Codex** 互換）をまとめたリポジトリです。  
-**1 枚の 2D キャラクター画**から、同一キャラの **リグ付き 3DGS (`v1/`)・HD-2D ゲームスプライト・10k ローポリ 3D GLB・3D プリント用水密 STL** まで展開できます。
+イラストや三面図から **3D Gaussian Splatting（3DGS）** モデルを作るためのスキル集です。Antigravity、Claude Code、OpenAI Codex で利用できます。
+新規制作には、**人型なら [gs-character-modeling](skills/gs-character-modeling/SKILL.md)、マスコットなら [gs-mascot-modeling](skills/gs-mascot-modeling/SKILL.md)** を推奨します。どちらも CPU でモデルを生成できます。
 
 <p align="center">
   <img src="docs/assets/showcase/29_rose_lowpoly_weapon_battle.gif" width="720" alt="同一 3DGS キャラから展開した HD-2D スプライトと 10k リグ付きローポリ GLB の同期比較" />
 </p>
 
-## まず試す（2 つの導線）
+## 推奨スキルの選び方
 
-### 1. まずブラウザで触る（環境構築不要）
-- 👉 **[WebGL インタラクティブデモを開く](https://fistacb.github.io/gs-modelflows/demo/)** — ブラウザ上で 3DGS キャラクターを動かして雰囲気を確認できます。
+| 作りたいもの | 推奨スキル | 主な出力 |
+| --- | --- | --- |
+| 髪や衣装、小物を別々に調整したい人型キャラクター | [gs-character-modeling](skills/gs-character-modeling/SKILL.md) | 静的モデル `static.ply` と部品表 `parts.json` |
+| ぬいぐるみや動物など、シンプルな形のマスコット | [gs-mascot-modeling](skills/gs-mascot-modeling/SKILL.md) | 静的・リグ付き PLY、プレビュー、検査レポート |
 
-### 2. 自分の画像から作る（推奨 v3 一本道：ComfyUI 不要）
-新規キャラクター制作の現行手順は **`正面透過 PNG` → `gs-modeling-v3`（静的 PLY）→ `gs-rig-v3`（リグ付き `v1/`）→ `gs-to-sprite` / `gs-to-mesh`** の一本道です。ローカルの IDOL SDK 導入条件は **[v3 セットアップ手順（docs/SETUP.ja.md#4a）](docs/SETUP.ja.md#4a-ローカル-idol-sdkv3-推奨comfyui-不要)** を参照してください。
+エージェントに画像を添付し、作りたいものに合わせて次のどちらかを送ってください。
+
+> `skills/gs-character-modeling/SKILL.md` に従い、添付画像の人型キャラクターを静的な3DGSモデルにしてください。正面の印象を優先し、正面・側面・背面から確認してください。
+
+> `skills/gs-mascot-modeling/SKILL.md` に従い、添付画像のマスコットを3DGSで制作してください。多方向のシルエットとリグの動きを確認してください。
+
+エージェントが原画を読み取り、部品の断面や配色を設計 JSON にまとめます。生成スクリプトは各断面の幅と奥行きを補間し、表面に小さな3Dガウスを重ねて配置します。人型では身体・髪・衣装を部品ごとに管理でき、マスコットでは楕円体も使えます。
+
+### CPUで試す
+
+Python 3.10 以上の仮想環境で、リポジトリ直下から必要な方だけ実行してください。出力先には毎回新しいフォルダを指定します。
+
+**人型**　[設計 JSON の書き方と最小例](skills/gs-character-modeling/references/workflow.md) を参考に `design.json` を用意します。
+
+```bash
+python -m pip install numpy scipy pillow
+python skills/gs-character-modeling/scripts/character_layers.py design.json work/human-01
+python skills/gs-character-modeling/scripts/character_audit.py work/human-01
+```
+
+**マスコット**　同梱の洋梨のサンプルで試せます。
+
+```bash
+python -m pip install -r skills/gs-mascot-modeling/requirements.txt
+python skills/gs-mascot-modeling/scripts/mascot.py build skills/gs-mascot-modeling/examples/pear.json work/pear-01
+```
+
+### GPUを使う工程
+
+| 工程 | 実行環境 |
+| --- | --- |
+| 人型の生成・検査、マスコットの生成・検査と専用スプライト出力 | CPU で実行可能。CUDA、IDOL、ComfyUI、Spark の導入は不要です。 |
+| Spark による WebGL 描画 | 通常は GPU を使用。`SPARK_SOFTWARE=1` でソフトウェア描画に切り替えられます。 |
+| IDOL による画像からの初期形状推定 | 本リポジトリの手順では CUDA 対応 PyTorch を使用します。 |
+| メッシュ化 | 密度抽出に CUDA を利用できます。 |
+
+画像解析用の AI モデルも手元で動かす場合は、そのモデルの動作環境が別途必要です。
+
+[ブラウザで既存モデルを動かす（WebGL デモ）](https://fistacb.github.io/gs-modelflows/demo/)
+
+### 別の選択肢　IDOL で初期形状を推定する場合
+正面の透過 PNG からローカル IDOL SDK で初期形状を推定する場合は `gs-modeling-v3` を使います。その実行結果から `gs-rig-v3` でリグ付き `v1/` を作成できます。[IDOL の導入手順](docs/SETUP.ja.md#4a-ローカル-idol-sdk)を参照してください。
 
 ```bash
 # 1. パッケージ導入 & 環境確認（flow_readiness.gs-modeling-v3 / gs-rig-v3 が true であることを確認）
@@ -30,10 +72,10 @@ python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01
 ```
 
 <details>
-<summary>全 12 スキル一覧を見る（用途別の展開先）</summary>
+<summary>その他のスキルを見る</summary>
 
-1. **3DGS モデリング v3（`gs-modeling-v3`・キャラ制作の推奨標準）** — ローカルの `speridlabs/idol` による新規 3DGS 生成、外縁黒線の自動ソフト化、体幹の自動垂直起こし（`auto_upright`）、承認済み真横画（`side_image`）からの厚み復元・密度維持ブリッジ、`face_dome` ＋ `side_face_profile`（真横輪郭合わせ）、体積保存シアーによる `head_neck_align`（首〜頭姿勢補正）。
-2. **3DGS 多層ケージリギング v3（`gs-rig-v3`・キャラリグの推奨標準）** — 正面計測ボーン、4 接合タイプ多層ケージ（`draped` / `slung` / `rooted` / `cinched`）、部位バリア＆脚クロス防止ガード付き Harmonic DQS 自動修復、RGB NCC 位置合わせ＆3D実肌色再塗装による 3 層サーフェス可動目・動的口（`mouth_open`）、剛体パーツの表示切替（`hide_parts`）、既存下流スキル互換の `v1/` パッケージ出力。
+1. **3DGS モデリング v3（`gs-modeling-v3`）** — ローカルの `speridlabs/idol` による新規 3DGS 生成、外縁黒線の自動ソフト化、体幹の自動垂直起こし（`auto_upright`）、承認済み真横画（`side_image`）からの厚み復元・密度維持ブリッジ、`face_dome` ＋ `side_face_profile`（真横輪郭合わせ）、体積保存シアーによる `head_neck_align`（首〜頭姿勢補正）。
+2. **3DGS 多層ケージリギング v3（`gs-rig-v3`）** — 正面計測ボーン、4 接合タイプ多層ケージ（`draped` / `slung` / `rooted` / `cinched`）、部位バリア＆脚クロス防止ガード付き Harmonic DQS 自動修復、RGB NCC 位置合わせ＆3D実肌色再塗装による 3 層サーフェス可動目・動的口（`mouth_open`）、剛体パーツの表示切替（`hide_parts`）、既存下流スキル互換の `v1/` パッケージ出力。
 3. **静的プロップ量産 ＆ 共通 3DGS ランタイム（`gs-modeling`）** — 静的プロップ／地形アセットの一括生成（`mode: static_prop` → `v1_prop/`）と、下流スキルが参照する共通ユーティリティ（`vork_render.py` / `ply_io.py` / `splat_ops.py`）を提供。※旧キャラ制作フロー（`gs-modeling-v2` / `3dgs-hybrid-doll-pipeline`）は v3 へ統合し廃止済み。
 4. **2D / HD-2D ゲームスプライト＆アートスタイル変換（`gs-to-sprite`）** — `vork` 1 パス透過描画（または黒白 2 パス差分マッティング）、深度・法線マップ同時出力、色付き 1px アウトライン、統一パレット減色、**深度連携の 8 種アートテーマ**（`--style paper_theater`, `papercut`, `sumie`, `shadow_puppet`, `stained_glass`, `watercolor`, `cyber_neon`, `paper_relief`）。
 5. **水密メッシュ・3D プリント STL ＆ ゲーム用 10k リグ付きローポリ GLB（`gs-to-mesh`）** — **（a）3D プリント向け**：高解像度 `vork` 16-bit 深度 TSDF 統合または密度場抽出、Exact Boolean 台座合体（`attach_miniature_base.py`）、FDM 3 項目印刷適性 QA（`check_print_mesh_qa.py`）；**（b）3D ゲーム向け**：`build_game_lowpoly_glb.py` による約 10,000 tris リグ付き `.glb` 変換（2 パス 1024px Albedo＋Normal ベイク＆メッシュ表面ジオデシック距離スキニング）。
@@ -50,6 +92,10 @@ python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01
 ---
 
 ## 目次
+
+- [推奨スキルの選び方](#推奨スキルの選び方)
+- [CPUで試す](#cpuで試す)
+- [GPUを使う工程](#gpuを使う工程)
 
 - [ショーケース：1 枚の 2D 画像 → リグ付き 3DGS → 8 方向 HD-2D スプライト](#ショーケース1-枚の-2d-画像--リグ付き-3dgs--8-方向-hd-2d-スプライト)
   - [表情・リグ・全身モーション QA（`gs-modeling`）](#表情リグ全身モーション-qags-modeling)
@@ -77,7 +123,7 @@ python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01
 
 ## ショーケース：1 枚の 2D 画像 → リグ付き 3DGS → 8 方向 HD-2D スプライト
 
-> **注記（旧作例について）**: 以下の既存ショーケースは旧 v1 フロー（`gs-modeling`）で制作した作例です。新規キャラクター制作は現行の **v3 一本道（`gs-modeling-v3` → `gs-rig-v3`）** を推奨します（出力される `v1/` パッケージ形式は互換のため、下流の `gs-to-sprite` / `gs-to-mesh` / `gs-stage` へそのまま渡せます）。
+> 以下は旧 v1 フロー（`gs-modeling`）で制作した作例です。新規制作は[推奨スキルの選び方](#推奨スキルの選び方)を参照してください。
 
 **正面の 2D キャラクター画像 1 枚**からリグ付き 3DGS モデルを構築し、そのまま `gs-to-sprite` へ渡して多方向で絵柄が一貫した HD-2D ゲームスプライト＆透過 GIF を出力する一連の作例です。
 
@@ -332,8 +378,10 @@ gs-modelflows/
 ├── shared/                     # 共通 Python コア（PLY I/O, Harmonic DQS, プロシージャル口, 設定ローダー）
 ├── renderer/spark_demo/        # ヘッドレス three.js + Spark GPU SplatSkinning レンダラー
 ├── skills/                     # スキル本体（Single Source of Truth）
-│   ├── gs-modeling-v3/         # 【推奨】正面画(+真横画) -> ローカル IDOL -> 計測補正済み静的 3DGS PLY
-│   ├── gs-rig-v3/              # 【推奨】静的 PLY -> 4接合多層ケージ＋可動目口 -> 互換 v1/ パッケージ
+│   ├── gs-character-modeling/  # 【推奨】人型の積層モデリング（CPU）
+│   ├── gs-mascot-modeling/     # 【推奨】マスコットのモデリング（CPU）
+│   ├── gs-modeling-v3/         # 正面画から IDOL で初期形状を推定
+│   ├── gs-rig-v3/              # IDOL の実行結果からリグ付き v1/ を作成
 │   ├── gs-modeling/            # 静的プロップ量産 (v1_prop/)・共通ユーティリティ (vork_render.py / ply_io.py)
 │   ├── gs-stage/               # 多層 3D ステージフレーム × テーマ × 3D ウォークスルー × 水彩分離合成
 │   ├── gs-to-sprite/           # 3DGS → 2D / HD-2D スプライト・GIF・深度/法線マップ
@@ -353,9 +401,11 @@ gs-modelflows/
 
 ## Quick Start
 
-### 1. Python・レンダラーのセットアップ
+### 1. IDOL・Spark 用のセットアップ
 
-手順の詳細は [docs/SETUP.ja.md](docs/SETUP.ja.md)（英語版: [docs/SETUP.md](docs/SETUP.md)）を参照してください（**v3 用ローカル IDOL SDK の導入条件は [4a](docs/SETUP.ja.md#4a-ローカル-idol-sdkv3-推奨comfyui-不要)**、旧 v1 / 静的プロップ用 ComfyUI は [4b](docs/SETUP.ja.md#4b-ローカル-comfyui任意旧-v1-フロー--静的プロップ--triposplat-用)）。
+推奨の2スキルでモデルを生成する場合は、[CPUで試す](#cpuで試す)を参照してください。
+
+手順の詳細は [docs/SETUP.ja.md](docs/SETUP.ja.md)（英語版: [docs/SETUP.md](docs/SETUP.md)）を参照してください（**v3 用ローカル IDOL SDK の導入条件は [4a](docs/SETUP.ja.md#4a-ローカル-idol-sdk)**、旧 v1 / 静的プロップ用 ComfyUI は [4b](docs/SETUP.ja.md#4b-ローカル-comfyui任意旧-v1-フロー--静的プロップ--triposplat-用)）。
 
 ```bash
 pip install -e ".[all]"
@@ -368,7 +418,7 @@ python check_env.py
 
 | 環境変数 | 用途 | 既定値 |
 | :--- | :--- | :--- |
-| `GS_IDOL_PYTHON` | **v3 推奨**：`speridlabs/idol-sdk` を入れた Python 実行ファイルのパス | 現在の Python |
+| `GS_IDOL_PYTHON` | IDOL 使用時の設定。`speridlabs/idol-sdk` を入れた Python 実行ファイルのパス | 現在の Python |
 | `HF_HOME` | Hugging Face モデルキャッシュの保存先（オフライン時は `HF_HUB_OFFLINE=1`） | Hugging Face 既定 |
 | `GS_COMFYUI_DIR` | ローカル ComfyUI リポジトリのルート（旧 v1 / `_splat_density` 高速化用） | *（未設定時は PyTorch フォールバックを使用）* |
 | `GS_COMFYUI_URL` | ローカル ComfyUI の API エンドポイント（旧 v1 用） | `http://127.0.0.1:8188` |
@@ -387,7 +437,7 @@ python check_env.py
 - **グローバルにインストール（別ワークスペースからも利用）**:
 
 ```bash
-# 全 12 スキルを全対応エージェントへ配置
+# 登録済みのスキルを全対応エージェントへ配置
 python install_skills.py --target all
 
 # 特定のエージェントのみ配置
@@ -399,6 +449,8 @@ python install_skills.py --target antigravity
 ---
 
 ## 3 つのフロー概要
+
+以下は IDOL を使う場合と、スプライト・メッシュへの変換例です。人型とマスコットの制作は[推奨スキルの選び方](#推奨スキルの選び方)から始めてください。
 
 ### Flow 1: `gs-modeling-v3` → `gs-rig-v3`（正面画 → 静的 PLY → リグ付き `v1/`）
 ```bash

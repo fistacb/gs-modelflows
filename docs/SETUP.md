@@ -2,6 +2,8 @@ English | [日本語](SETUP.ja.md)
 
 # Environment Setup Guide (`gs-modelflows`)
 
+For new humanoids and mascots, start with the [recommended CPU workflows](../README.md#choose-a-modeling-skill). They do not require IDOL or Spark.
+
 This guide helps humans and coding agents (Antigravity, Claude Code, Codex) set up all dependencies from scratch.
 Run `python check_env.py` at any time to verify which flows are ready.
 
@@ -53,9 +55,9 @@ Install **Blender 4.2+** (tested on Blender 5.1) and ensure `blender` is on `PAT
 ## 4. Image-to-3DGS Generation Setup
 
 `gs-to-sprite` and `gs-to-mesh` work **without** any generator if you already have a `.ply` or `v1/` package.
-To generate new characters from a 2D image, **the recommended v3 flow (`gs-modeling-v3` → `gs-rig-v3`) calls the local IDOL SDK directly — no ComfyUI required**.
+If you want IDOL to infer the initial shape from a front image, `gs-modeling-v3` calls the local SDK directly without ComfyUI.
 
-### 4a. Local IDOL SDK (Recommended for v3 — No ComfyUI Needed)
+### 4a. Local IDOL SDK
 
 1. Install CUDA-enabled PyTorch and [speridlabs/idol-sdk](https://github.com/speridlabs/idol-sdk) into a Python 3.10+ venv (or the same environment): `pip install -e <idol-sdk>`.
 2. Accept the gated model terms for `facebook/dinov3-vith16plus-pretrain-lvd1689m` and `black-forest-labs/FLUX.2-dev` on Hugging Face and run `hf auth login` (`speridlabs/idol` weights download on first run; up to ~7.2 GB VRAM).

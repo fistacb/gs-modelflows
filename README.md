@@ -53,7 +53,7 @@ python skills/gs-mascot-modeling/scripts/mascot.py build skills/gs-mascot-modeli
 | Character build and audit, mascot build and review | CPU only. These commands need no CUDA, IDOL, ComfyUI, or Spark setup. |
 | Mascot skill's own sprite, map, and GIF export | CPU using NumPy, SciPy, Pillow, and OpenCV. |
 | [Spark renderer](renderer/spark_demo/) for WebGL previews and sprite capture | Uses GPU acceleration by default. Set `SPARK_SOFTWARE=1` for software WebGL with SwiftShader. |
-| [Local IDOL inference](docs/SETUP.md#4a-local-idol-sdk-recommended-for-v3--no-comfyui-needed) with `gs-modeling-v3` | The documented setup uses CUDA-enabled PyTorch. |
+| [Local IDOL inference](docs/SETUP.md#4a-local-idol-sdk) with `gs-modeling-v3` | The documented setup uses CUDA-enabled PyTorch. |
 | [Mesh extraction](skills/gs-to-mesh/SKILL.md) | CUDA acceleration is available for density extraction. |
 
 These requirements cover the local tools. Running a vision model locally to interpret the artwork has separate hardware requirements.
@@ -64,7 +64,7 @@ These requirements cover the local tools. Running a vision model locally to inte
 
 Choose `gs-modeling-v3` when you want the local IDOL SDK to infer the initial shape from a front RGBA image. Use `gs-rig-v3` to turn that run into a rigged `v1/` package for sprite or mesh export. This route does not require ComfyUI.
 
-See **[v3 Local IDOL SDK Setup (`docs/SETUP.md#4a`)](docs/SETUP.md#4a-local-idol-sdk-recommended-for-v3--no-comfyui-needed)** for the exact prerequisites.
+See **[v3 Local IDOL SDK Setup (`docs/SETUP.md#4a`)](docs/SETUP.md#4a-local-idol-sdk)** for the exact prerequisites.
 
 ```bash
 # 1. Install package & verify readiness (confirm flow_readiness.gs-modeling-v3 / gs-rig-v3 are true)
@@ -129,7 +129,7 @@ python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01
 
 ## Showcase: Single 2D Image → Rigged 3DGS → 8-Direction HD-2D Sprites
 
-> **Note on existing showcase assets**: The showcase examples below were produced with the legacy v1 flow (`gs-modeling`). For new characters, use the current **v3 pipeline (`gs-modeling-v3` → `gs-rig-v3`)**, which outputs the same `v1/` package format accepted by `gs-to-sprite`, `gs-to-mesh`, and `gs-stage`.
+> The examples below use the legacy v1 workflow (`gs-modeling`). For new characters and mascots, [choose a modeling skill](#choose-a-modeling-skill).
 
 Starting from **one front-facing 2D character image**, build a rigged 3DGS character and hand it off directly to `gs-to-sprite` to export consistent 8-direction HD-2D game sprites and animated GIFs.
 
@@ -411,7 +411,7 @@ gs-modelflows/
 
 For the two recommended modeling skills, use the [CPU quick start](#cpu-quick-start).
 
-See [docs/SETUP.md](docs/SETUP.md) for the complete step-by-step setup (**v3 Local IDOL SDK setup: [Section 4a](docs/SETUP.md#4a-local-idol-sdk-recommended-for-v3--no-comfyui-needed)**; optional legacy ComfyUI setup: [Section 4b](docs/SETUP.md#4b-local-comfyui-optional-legacy-v1--static-props--triposplat)).
+See [docs/SETUP.md](docs/SETUP.md) for the complete step-by-step setup (**v3 Local IDOL SDK setup: [Section 4a](docs/SETUP.md#4a-local-idol-sdk)**; optional legacy ComfyUI setup: [Section 4b](docs/SETUP.md#4b-local-comfyui-optional-legacy-v1--static-props--triposplat)).
 
 ```bash
 pip install -e ".[all]"
@@ -424,7 +424,7 @@ Optional environment variables (defaults auto-detect when available):
 
 | Variable | Purpose | Default |
 | :--- | :--- | :--- |
-| `GS_IDOL_PYTHON` | **Recommended (v3)**: Path to Python executable with `speridlabs/idol-sdk` installed | current Python |
+| `GS_IDOL_PYTHON` | IDOL only. Path to Python executable with `speridlabs/idol-sdk` installed | current Python |
 | `HF_HOME` | Hugging Face model cache directory (set `HF_HUB_OFFLINE=1` for offline cached runs) | Hugging Face default |
 | `GS_COMFYUI_DIR` | Local ComfyUI repository root (legacy v1 / `_splat_density` acceleration) | *(unset — uses PyTorch fallback)* |
 | `GS_COMFYUI_URL` | Local ComfyUI API endpoint (legacy v1) | `http://127.0.0.1:8188` |
