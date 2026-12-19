@@ -129,13 +129,18 @@ def main() -> None:
             "dir": os.environ.get("GS_COMFYUI_DIR"),
             "reachable": check_comfyui(comfy_url),
         },
-        "flow_readiness": {
+        "legacy_flow_readiness": {
             "gs-modeling-v3": bool(v3_base_ok and idol_ok),
             "gs-modeling-v3-refine-only": v3_base_ok,
             "gs-rig-v3": v3_base_ok,
+            "gs-modeling": bool(np_ok and sp_ok and pil_ok and cv2_ok and shutil.which("node") and find_chrome() and vendor_ok),
+        },
+        "flow_readiness": {
+            "gs-character-modeling": bool(np_ok and sp_ok and pil_ok),
+            "gs-mascot-modeling": bool(np_ok and sp_ok and pil_ok and cv2_ok),
+            "gs-prop-modeling": bool(np_ok and sp_ok and pil_ok),
             "gs-to-sprite": bool(np_ok and pil_ok and shutil.which("node") and find_chrome() and vendor_ok),
             "gs-to-mesh": bool(np_ok and sp_ok and skimg_ok and torch_ok and blender_bin),
-            "gs-modeling": bool(np_ok and sp_ok and pil_ok and cv2_ok and shutil.which("node") and find_chrome() and vendor_ok),
         },
     }
     print(json.dumps(report, indent=2))

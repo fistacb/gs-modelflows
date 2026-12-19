@@ -552,7 +552,8 @@ def main() -> None:
     map_d = assemble_map(frame, theme, vf, args.props_root, out_ply)
 
     if args.vork_showcase:
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "gs-modeling" / "scripts"))
+        sys.path.insert(0, str(next(root / "shared" for root in Path(__file__).resolve().parents[1:5]
+            if (root / "shared" / "splat_ops.py").is_file())))
         from vork_render import render_batch_vork
         v_views = [
             ("v0_sw", -26.0, 22.0, 12.6, [0.0, 1.05, 0.0]),

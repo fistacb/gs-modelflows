@@ -17,9 +17,10 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-_GS_MOD = Path(__file__).resolve().parent.parent.parent / "gs-modeling" / "scripts"
-if _GS_MOD.exists() and str(_GS_MOD) not in sys.path:
-    sys.path.insert(0, str(_GS_MOD))
+_SHARED_DIR = next(root / "shared" for root in Path(__file__).resolve().parents[1:5]
+            if (root / "shared" / "splat_ops.py").is_file())
+if _SHARED_DIR.exists() and str(_SHARED_DIR) not in sys.path:
+    sys.path.insert(0, str(_SHARED_DIR))
 
 from ply_io import read_ply, write_ply
 import harmonic_dqs as hdqs

@@ -1,0 +1,3 @@
+interface:
+  display_name: "Procedural GS Props"
+  short_description: "Build static 3D Gaussian props on the CPU"

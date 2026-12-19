@@ -29,10 +29,11 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
-# Allow importing shared vork_render / harmonic_dqs / ply_io from sibling gs-modeling
-_GS_MOD_SCRIPTS = Path(__file__).resolve().parent.parent.parent / "gs-modeling" / "scripts"
-if _GS_MOD_SCRIPTS.exists() and str(_GS_MOD_SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(_GS_MOD_SCRIPTS))
+# Allow importing shared vork_render / harmonic_dqs / ply_io from shared/
+_SHARED_DIR = next(root / "shared" for root in Path(__file__).resolve().parents[1:5]
+            if (root / "shared" / "splat_ops.py").is_file())
+if _SHARED_DIR.exists() and str(_SHARED_DIR) not in sys.path:
+    sys.path.insert(0, str(_SHARED_DIR))
 
 try:
     from vork_render import render_batch_vork, resolve_vork_exe

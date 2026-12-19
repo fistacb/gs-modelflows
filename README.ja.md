@@ -51,6 +51,7 @@
 | --- | --- | --- |
 | 髪や衣装、小物を別々に調整したい人型キャラクター | [gs-character-modeling](skills/gs-character-modeling/SKILL.md) | 静的モデル `static.ply` と部品表 `parts.json` |
 | ぬいぐるみや動物など、シンプルな形のマスコット | [gs-mascot-modeling](skills/gs-mascot-modeling/SKILL.md) | 静的・リグ付き PLY、プレビュー、検査レポート |
+| 提灯・木箱・樽などの小物（CPU） | [gs-prop-modeling](skills/gs-prop-modeling/SKILL.md) | 静的PLY、編集用JSON、4方向プレビュー、gs-stage用メタデータ |
 
 エージェントに画像を添付し、作りたいものに合わせて次のどちらかを送ってください。
 
@@ -79,32 +80,44 @@ python -m pip install -r skills/gs-mascot-modeling/requirements.txt
 python skills/gs-mascot-modeling/scripts/mascot.py build skills/gs-mascot-modeling/examples/pear.json work/pear-01
 ```
 
+```bash
+python -m pip install -r skills/gs-prop-modeling/requirements.txt
+python skills/gs-prop-modeling/scripts/build_prop.py skills/gs-prop-modeling/examples/lantern.json work/props/lantern
+```
+
+人型・マスコット・小物はCPUで生成できます。小物の出力は `work/props/lantern/v1_prop/` です。
+
 ### GPUを使う工程
 
 | 工程 | 実行環境 |
 | --- | --- |
 | 人型の生成・検査、マスコットの生成・検査と専用スプライト出力 | CPU で実行可能。CUDA、IDOL、ComfyUI、Spark の導入は不要です。 |
 | Spark による WebGL 描画 | 通常は GPU を使用。`SPARK_SOFTWARE=1` でソフトウェア描画に切り替えられます。 |
-| IDOL による画像からの初期形状推定 | 本リポジトリの手順では CUDA 対応 PyTorch を使用します。 |
+| 旧版の IDOL による画像からの初期形状推定 | 本リポジトリの手順では CUDA 対応 PyTorch を使用します。 |
 | メッシュ化 | 密度抽出に CUDA を利用できます。 |
 
 画像解析用の AI モデルも手元で動かす場合は、そのモデルの動作環境が別途必要です。
 
 [ブラウザで既存モデルを動かす（WebGL デモ）](https://fistacb.github.io/gs-modelflows/demo/)
 
+旧版は [old/](old/) に保管し、通常のインストールから除外しています。
+
+<details>
+<summary>旧版の生成・リギング手順</summary>
+
 ### 別の選択肢　IDOL で初期形状を推定する場合
 正面の透過 PNG からローカル IDOL SDK で初期形状を推定する場合は `gs-modeling-v3` を使います。その実行結果から `gs-rig-v3` でリグ付き `v1/` を作成できます。[IDOL の導入手順](docs/SETUP.ja.md#4a-ローカル-idol-sdk)を参照してください。
 
 ```bash
-# 1. パッケージ導入 & 環境確認（flow_readiness.gs-modeling-v3 / gs-rig-v3 が true であることを確認）
+# 1. パッケージ導入 & 環境確認（legacy_flow_readiness.gs-modeling-v3 / gs-rig-v3 が true であることを確認）
 pip install -e ".[all]"
 python check_env.py
 
 # 2. 正面透過 PNG -> 静的 3DGS PLY（ローカル IDOL SDK・ComfyUI 不要）
-python skills/gs-modeling-v3/scripts/run.py front_rgba.png work/my-char/run01
+python old/gs-modeling-v3/scripts/run.py front_rgba.png work/my-char/run01
 
 # 3. 計測ベースのリギング -> 下流スキル互換の v1/ パッケージ出力
-python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01 --plan work/my-char/rig_plan.json --auto-repair
+python old/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01 --plan work/my-char/rig_plan.json --auto-repair
 ```
 
 <details>
@@ -127,20 +140,7 @@ python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01
 
 ---
 
-## 目次
-
-- [人型とマスコットの作例](#人型とマスコットの作例)
-- [推奨スキルの選び方](#推奨スキルの選び方)
-- [CPUで試す](#cpuで試す)
-- [GPUを使う工程](#gpuを使う工程)
-
-- [旧作例](#旧作例)
-- [Architecture](#architecture)
-- [Quick Start](#quick-start)
-- [3 つのフロー概要](#3-つのフロー概要)
-- [License](#license)
-
----
+</details>
 
 ## 旧作例
 
@@ -414,103 +414,18 @@ python skills/gs-to-sprite/scripts/build_sprite_stack.py \
 
 ---
 
-## Architecture
+## インストールと出力
 
-```text
-gs-modelflows/
-├── AGENTS.md                   # Codex / 汎用エージェント向け指示書
-├── CLAUDE.md                   # Claude Code 向け指示書
-├── install_skills.py           # リポジトリ内スキル同期 & Antigravity / Claude / Codex へのグローバル配置
-├── shared/                     # 共通 Python コア（PLY I/O, Harmonic DQS, プロシージャル口, 設定ローダー）
-├── renderer/spark_demo/        # ヘッドレス three.js + Spark GPU SplatSkinning レンダラー
-├── skills/                     # スキル本体（Single Source of Truth）
-│   ├── gs-character-modeling/  # 【推奨】人型の積層モデリング（CPU）
-│   ├── gs-mascot-modeling/     # 【推奨】マスコットのモデリング（CPU）
-│   ├── gs-modeling-v3/         # 正面画から IDOL で初期形状を推定
-│   ├── gs-rig-v3/              # IDOL の実行結果からリグ付き v1/ を作成
-│   ├── gs-modeling/            # 静的プロップ量産 (v1_prop/)・共通ユーティリティ (vork_render.py / ply_io.py)
-│   ├── gs-stage/               # 多層 3D ステージフレーム × テーマ × 3D ウォークスルー × 水彩分離合成
-│   ├── gs-to-sprite/           # 3DGS → 2D / HD-2D スプライト・GIF・深度/法線マップ
-│   ├── gs-to-mesh/             # 3DGS → 高解像度 vork TSDF / 密度場メッシュ → STL・10k GLB・印刷 QA
-│   ├── gs-relight/             # 再学習なし 3DGS リライト & 3D ボクセル太陽光/水面反射 (world_lighting.py)
-│   ├── gs-pose-from-ref/       # 単画像・動画からの 3DGS ポーズ＆モーション転写
-│   ├── gs-vfx/                 # 3DGS 空間パーティクル＆天候エフェクト（.ply 連番）
-│   ├── gs-poster/              # 16-bit 深度ボケ 16:9 サムネ＆ 3:4 キャラ紹介カード
-│   ├── gs-audio/               # プロシージャル＋ハイブリッド空間環境音＆足音 WAV 生成
-│   └── gs-view-correct/        # カメラ水平角ごとのローカル関節オフセット作画補正
-├── .agents/skills/             # Codex / Agent Skills 対応ホストによる自動検出用
-├── .claude/skills/             # Claude Code による自動検出用
-└── .agent/skills/              # Antigravity による自動検出用
-```
-
----
-
-## Quick Start
-
-### 1. IDOL・Spark 用のセットアップ
-
-推奨の2スキルでモデルを生成する場合は、[CPUで試す](#cpuで試す)を参照してください。
-
-手順の詳細は [docs/SETUP.ja.md](docs/SETUP.ja.md)（英語版: [docs/SETUP.md](docs/SETUP.md)）を参照してください（**v3 用ローカル IDOL SDK の導入条件は [4a](docs/SETUP.ja.md#4a-ローカル-idol-sdk)**、旧 v1 / 静的プロップ用 ComfyUI は [4b](docs/SETUP.ja.md#4b-ローカル-comfyui任意旧-v1-フロー--静的プロップ--triposplat-用)）。
+必要なエージェントを codex、claude、antigravity から選びます。既存のスキルを更新するときだけ `--force` を指定してください。旧版のグローバルインストールは変更しません。
 
 ```bash
-pip install -e ".[all]"
-cd renderer/spark_demo && npm install && npm run sync-vendor
-cd ../..
+python install_skills.py --target codex
 python check_env.py
 ```
 
-任意の環境変数（利用可能な場合は既定値で自動検出されます）：
+[環境設定](docs/SETUP.ja.md)
 
-| 環境変数 | 用途 | 既定値 |
-| :--- | :--- | :--- |
-| `GS_IDOL_PYTHON` | IDOL 使用時の設定。`speridlabs/idol-sdk` を入れた Python 実行ファイルのパス | 現在の Python |
-| `HF_HOME` | Hugging Face モデルキャッシュの保存先（オフライン時は `HF_HUB_OFFLINE=1`） | Hugging Face 既定 |
-| `GS_COMFYUI_DIR` | ローカル ComfyUI リポジトリのルート（旧 v1 / `_splat_density` 高速化用） | *（未設定時は PyTorch フォールバックを使用）* |
-| `GS_COMFYUI_URL` | ローカル ComfyUI の API エンドポイント（旧 v1 用） | `http://127.0.0.1:8188` |
-| `GS_BLENDER_BIN` | Blender CLI 実行ファイルのパス（`>= 4.2` / `5.x`） | `blender` |
-| `GS_SPARK_DIR` | `renderer/spark_demo` のパス（グローバルスキル利用時に推奨） | 自動検出 |
-| `SPARK_CHROME` | ヘッドレス WebGL 用 Chrome / Chromium 実行ファイルのパス | 自動検出 |
-| `SPARK_SOFTWARE` | `1` を指定すると SwiftShader によるソフトウェア WebGL を強制 | `0` |
-
-> **プラットフォームと言語に関する補足**:
-> - 主に **Windows 11（NVIDIA GPU）** で動作確認しています。macOS / Linux でもクロスプラットフォーム向け WebGL フラグで動作します（`SPARK_SOFTWARE=1` のフォールバックも利用可能）。
-> - トップレベルのドキュメントは英語（`README.md`, `AGENTS.md`, `docs/SETUP.md`）と日本語（`README.ja.md`, `docs/SETUP.ja.md`）の両方を用意しており、各 `SKILL.md` の詳細手順は日本語で記述されています（対応する各コーディングエージェントからそのまま読み込めます）。
-
-### 2. Antigravity / Claude Code / Codex での利用
-
-- **プロジェクト単位で利用（設定不要）**: `git clone` して Antigravity / Claude Code / Codex で `gs-modelflows` を開くだけで、`.agent/skills/`・`.claude/skills/`・`.agents/skills/` が自動的に認識されます。
-- **グローバルにインストール（別ワークスペースからも利用）**:
-
-```bash
-# 登録済みのスキルを全対応エージェントへ配置
-python install_skills.py --target all
-
-# 特定のエージェントのみ配置
-python install_skills.py --target claude
-python install_skills.py --target codex
-python install_skills.py --target antigravity
-```
-
----
-
-## 3 つのフロー概要
-
-以下は IDOL を使う場合と、スプライト・メッシュへの変換例です。人型とマスコットの制作は[推奨スキルの選び方](#推奨スキルの選び方)から始めてください。
-
-### Flow 1: `gs-modeling-v3` → `gs-rig-v3`（正面画 → 静的 PLY → リグ付き `v1/`）
-```bash
-# 1. ローカル IDOL SDK で新規 3DGS 生成（外縁黒線ソフト化＋固定カメラ QA）
-python skills/gs-modeling-v3/scripts/run.py front_rgba.png work/my-char/run01
-
-# 2. （任意）承認済み真横画による厚み・顔断面・首姿勢の計測補正
-python skills/gs-modeling-v3/scripts/run.py work/my-char/run01 work/my-char/pass01 --refine --config measures.json
-
-# 3. 4接合多層ケージ＋3層可動目口＋自動修復で下流互換の v1/ パッケージを構築
-python skills/gs-rig-v3/scripts/run_rig.py work/my-char/pass01 work/my-char/rig01 --plan rig_plan.json --auto-repair
-```
-
-### Flow 2: `gs-to-sprite`（`v1/` → 2D / HD-2D スプライト＆ GIF）
+### `gs-to-sprite`（`v1/` → 2D / HD-2D スプライト＆ GIF）
 ```bash
 python skills/gs-to-sprite/scripts/render_hd2d_sprites.py \
   --anim-json path/to/anim.json \
@@ -523,7 +438,7 @@ python skills/gs-to-sprite/scripts/render_hd2d_sprites.py \
 - 黒・白 2 パス（`#000000` / `#ffffff`）の差分マッティングで 3DGS 特有のエッジのフリンジを大幅に抑制
 - 明部を優先した統一パレット減色により、フレーム間の色チラつきを防止
 
-### Flow 3: `gs-to-mesh`（3DGS → 密度場メッシュ → 水密 STL / GLB）
+### `gs-to-mesh`（3DGS → 密度場メッシュ → 水密 STL / GLB）
 ```bash
 # 1. Extract watertight surface mesh from 3DGS Gaussian density field
 python skills/gs-to-mesh/scripts/extract_density_mesh.py \

@@ -1,3 +1,5 @@
+CPU生成は [README](../README.ja.md) を参照。IDOL・ComfyUIによる旧生成手順は任意です。
+
 [English](SETUP.md) | 日本語
 
 # 環境構築ガイド（`gs-modelflows`）
@@ -71,33 +73,33 @@ export GS_IDOL_PYTHON="/path/to/idol-venv/bin/python"
 $env:GS_IDOL_PYTHON = "D:\tools\idol-venv\Scripts\python.exe"
 ```
 
-4. `python check_env.py` で `"flow_readiness": { "gs-modeling-v3": true, "gs-rig-v3": true }` になることを確認します。
+4. `python check_env.py` で `"legacy_flow_readiness": { "gs-modeling-v3": true, "gs-rig-v3": true }` になることを確認します。
 
 **v3 の最小コマンド（正面透過 PNG → 静的 PLY → リグ付き `v1/`）**：
 
 ```bash
 # 1. 新規 3DGS 生成（静的 PLY + QA シート出力）
-python skills/gs-modeling-v3/scripts/run.py front_rgba.png work/my-char/run01
+python old/gs-modeling-v3/scripts/run.py front_rgba.png work/my-char/run01
 
 # 2. 計測ベースのリギング＆v1/ パッケージ出力（既存下流スキル互換）
-python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01 --plan work/my-char/rig_plan.json --auto-repair
+python old/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01 --plan work/my-char/rig_plan.json --auto-repair
 ```
 
 > 単体動作チェック（実 IDOL を起動しない合成テスト）：
-> `python -B skills/gs-modeling-v3/scripts/test_cli.py` / `python -B skills/gs-rig-v3/scripts/test_cli.py`
+> `python -B old/gs-modeling-v3/scripts/test_cli.py` / `python -B old/gs-rig-v3/scripts/test_cli.py`
 
 ---
 
 ### 4b. ローカル ComfyUI（任意：旧 v1 フロー / 静的プロップ / TripoSplat 用）
 
-旧 v1 フローの `skills/gs-modeling/scripts/step0_generate_ply.py` や TripoSplat を使う場合のみ、ComfyUI（`>= 0.41.0`）をポート `8188` で起動します（別ポートは `GS_COMFYUI_URL` で指定）。
+旧 v1 フローの `old/gs-modeling/scripts/step0_generate_ply.py` や TripoSplat を使う場合のみ、ComfyUI（`>= 0.41.0`）をポート `8188` で起動します（別ポートは `GS_COMFYUI_URL` で指定）。
 
 #### ComfyUI 内で IDOL を使う場合
 
 `step0_generate_ply.py` の既定は **speridlabs Idol** です（`"generator": "idol"`。`"generator": "triposplat"` または `--generator triposplat` で切り替え）。Idol は同梱のカスタムノード `IdolImageToSplat` で同じ ComfyUI の中で動きます：
 
 1. ComfyUI の Python 環境に [idol-sdk](https://github.com/speridlabs/idol-sdk) を入れます（`<venv>/python -m pip install -e <idol-sdk>`）。diffusers・huggingface_hub の版が変わることがあるので、先に `pip freeze` を控えてください。
-2. `skills/gs-modeling/resources/comfyui_nodes/ComfyUI-Idol` を ComfyUI の `custom_nodes` にコピーします（`--base-directory` で起動しているときは `<base-directory>/custom_nodes`）。
+2. `old/gs-modeling/resources/comfyui_nodes/ComfyUI-Idol` を ComfyUI の `custom_nodes` にコピーします（`--base-directory` で起動しているときは `<base-directory>/custom_nodes`）。
 3. Hugging Face で `facebook/dinov3-vith16plus-pretrain-lvd1689m` と `black-forest-labs/FLUX.2-dev` の利用条件に同意し、`hf auth login` します。
 4. （任意）Hugging Face のキャッシュを別の場所に置くときは、コピーしたノードの `idol_env.json` に `{"hf_home": "<パス>"}` を書きます。
 5. ComfyUI を再起動し、`/object_info/IdolImageToSplat` が空でないことを確かめます。
@@ -105,14 +107,14 @@ python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01
 動作確認（旧 v1）：
 
 ```bash
-python skills/gs-modeling/scripts/step0_generate_ply.py --config character_config.json --image front_rgba.png --seed 46
+python old/gs-modeling/scripts/step0_generate_ply.py --config character_config.json --image front_rgba.png --seed 46
 ```
 
 #### TripoSplat を使う場合（任意）
 
 TripoSplat を使う場合は、設定の `"generator": "triposplat"`、または上の動作確認コマンドに `--generator triposplat` を追加します。優先順位は CLI の `--generator` → 環境変数 `GS_GENERATOR` → 設定ファイル → 既定の IDOL です。
 
-ComfyUI 公式の TripoSplat チュートリアル（[https://docs.comfy.org/tutorials/3d/triposplat](https://docs.comfy.org/tutorials/3d/triposplat)）を参考に、**TripoSplat** 用ノードおよび `skills/gs-modeling/resources/triposplat_api_workflow.template.json` が参照するモデル重みを `ComfyUI/models/` 配下の各フォルダへ配置します：
+ComfyUI 公式の TripoSplat チュートリアル（[https://docs.comfy.org/tutorials/3d/triposplat](https://docs.comfy.org/tutorials/3d/triposplat)）を参考に、**TripoSplat** 用ノードおよび `old/gs-modeling/resources/triposplat_api_workflow.template.json` が参照するモデル重みを `ComfyUI/models/` 配下の各フォルダへ配置します：
 
 | ファイル名 | 保存先（`ComfyUI/models/` 配下） | 役割 | ダウンロード先 | ライセンスの根拠 | ライセンス |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -135,4 +137,4 @@ ComfyUI 公式の TripoSplat チュートリアル（[https://docs.comfy.org/tut
 python check_env.py
 ```
 
-出力 JSON 内の `flow_readiness` を確認し、`gs-modeling`・`gs-to-sprite`・`gs-to-mesh` のどれが実行可能になっているか確認してください。
+診断結果は現行スキルが `flow_readiness`、旧版が `legacy_flow_readiness` に表示されます。

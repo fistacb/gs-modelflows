@@ -27,9 +27,10 @@ from PIL import Image, ImageDraw
 from scipy.ndimage import gaussian_filter1d
 
 _HERE = Path(__file__).resolve().parent
-_GS_MOD_SCRIPTS = _HERE.parent.parent / "gs-modeling" / "scripts"
+_SHARED_DIR = next(root / "shared" for root in Path(__file__).resolve().parents[1:5]
+            if (root / "shared" / "splat_ops.py").is_file())
 _GS_SPRITE_SCRIPTS = _HERE.parent.parent / "gs-to-sprite" / "scripts"
-for _p in (_HERE, _GS_MOD_SCRIPTS, _GS_SPRITE_SCRIPTS):
+for _p in (_HERE, _SHARED_DIR, _GS_SPRITE_SCRIPTS):
     if _p.exists() and str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
@@ -41,7 +42,7 @@ from harmonic_dqs import (
     compute_harmonic_skin_weights,
     deform_dqs,
 )
-from render_views import framing
+from camera_framing import framing
 from vork_render import render_batch_vork, resolve_vork_exe
 import pose_from_ref as pfr
 

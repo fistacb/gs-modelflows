@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "gs-modeling" / "scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "old" / "gs-modeling" / "scripts"
 with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
     from step7_build_v1_package import add_cage_bones, apply_skin_bin, map_bin_weights, unpack_spark_skin_bin
     from harmonic_dqs import pack_spark_skin_weights

@@ -5,19 +5,7 @@ import os
 from pathlib import Path
 
 
-def _find_template_path() -> Path:
-    here = Path(__file__).resolve()
-    candidates = [
-        here.parent.parent / "resources" / "character_config.template.json",
-        here.parent.parent / "skills" / "gs-modeling" / "resources" / "character_config.template.json",
-    ]
-    for c in candidates:
-        if c.exists():
-            return c
-    return candidates[0]
-
-
-TEMPLATE_PATH = _find_template_path()
+TEMPLATE_PATH = Path(__file__).with_name("character_config.template.json")
 
 
 def deep_merge(base: dict, override: dict) -> dict:

@@ -15,7 +15,8 @@ from scipy.ndimage import gaussian_filter,map_coordinates
 from scipy.spatial.transform import Rotation
 
 HERE = Path(__file__).resolve().parent
-for candidate in (HERE, HERE.parent.parent / "gs-modeling" / "scripts", HERE.parents[2] / "shared"):
+for candidate in (HERE, next(root / "shared" for root in Path(__file__).resolve().parents[1:5]
+            if (root / "shared" / "splat_ops.py").is_file())):
     if (candidate / "ply_io.py").is_file():
         sys.path.insert(0, str(candidate))
         break

@@ -24,11 +24,12 @@ import numpy as np
 from PIL import Image, ImageDraw
 from scipy.spatial.transform import Rotation
 
-# Allow importing shared modules from sibling gs-modeling
+# Allow importing shared modules from shared/
 _HERE = Path(__file__).resolve().parent
-_GS_MOD_SCRIPTS = _HERE.parent.parent / "gs-modeling" / "scripts"
-if _GS_MOD_SCRIPTS.exists() and str(_GS_MOD_SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(_GS_MOD_SCRIPTS))
+_SHARED_DIR = next(root / "shared" for root in Path(__file__).resolve().parents[1:5]
+            if (root / "shared" / "splat_ops.py").is_file())
+if _SHARED_DIR.exists() and str(_SHARED_DIR) not in sys.path:
+    sys.path.insert(0, str(_SHARED_DIR))
 
 from ply_io import read_ply, write_ply
 from splat_ops import opaque_xyz, xyz_of
@@ -39,7 +40,7 @@ from harmonic_dqs import (
     deform_dqs,
     euler_xyz,
 )
-from render_views import framing
+from camera_framing import framing
 from vork_render import render_batch_vork, resolve_vork_exe
 
 COCO_NAMES = [

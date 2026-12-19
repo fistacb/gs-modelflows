@@ -1,0 +1,83 @@
+{
+  "name": "lantern",
+  "step": 0.007,
+  "materials": {
+    "paper": {
+      "kind": "paper",
+      "color": "#FF5231",
+      "pitch": 0.032
+    },
+    "metal": {
+      "kind": "metal",
+      "color": "#414251"
+    },
+    "gold": {
+      "kind": "metal",
+      "color": "#E3A649"
+    }
+  },
+  "parts": [
+    {
+      "id": "body",
+      "shape": "lathe",
+      "material": "paper",
+      "profile": [
+        [0.04, 0.105],
+        [0.07, 0.15],
+        [0.13, 0.181],
+        [0.21, 0.192],
+        [0.29, 0.192],
+        [0.37, 0.181],
+        [0.43, 0.15],
+        [0.46, 0.105]
+      ]
+    },
+    {
+      "id": "base",
+      "material": "metal",
+      "shape": "cylinder",
+      "radius": 0.119,
+      "height": 0.045,
+      "at": [0, 0, 0.0225]
+    },
+    {
+      "id": "lid",
+      "material": "metal",
+      "shape": "cylinder",
+      "radius": 0.119,
+      "height": 0.045,
+      "at": [0, 0, 0.4775]
+    },
+    {
+      "id": "trim",
+      "material": "gold",
+      "shape": "cylinder",
+      "radius": 0.121,
+      "height": 0.012,
+      "at": [0, 0, 0.035]
+    },
+    {
+      "id": "top",
+      "material": "gold",
+      "shape": "cylinder",
+      "radius": 0.121,
+      "height": 0.012,
+      "at": [0, 0, 0.465]
+    },
+    {
+      "id": "handle",
+      "shape": "tube",
+      "material": "gold",
+      "radius": 0.009,
+      "path": [
+        [-0.09, 0, 0.49],
+        [-0.08, 0, 0.56],
+        [-0.045, 0, 0.6],
+        [0, 0, 0.612],
+        [0.045, 0, 0.6],
+        [0.08, 0, 0.56],
+        [0.09, 0, 0.49]
+      ]
+    }
+  ]
+}

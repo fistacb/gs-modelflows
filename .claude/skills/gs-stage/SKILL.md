@@ -20,7 +20,7 @@ description: >-
 1. **フレーム（`frame.json`）**: 空間の構造・意味・配置のみを記述する（外観品質を持たない）。
    - `ground`: ベース地形の高低・領域（`forest_floor`, `stone_path`, `water` 等）
    - `volumes`: 立体構造物（`platform` テラス、`overpass` 高架橋、`ramp` 階段スロープ、`pillar` 柱）。**2.5D の単一ハイトマップではなく多層 3D スパン（`spans[iy][ix]`）としてコンパイル**するため、同じ `(x, y)` に 1 階（高架下）と 2 階（石橋）が上書きされず共存する。
-   - `props`: `gs-modeling`（`mode: static_prop`）で作った独立 `v1_prop/` の配置先（`layer` 指定で 1 階・2 階それぞれの床へ自動接地）。
+   - `props`: `gs-prop-modeling`（CPU）で作った独立 `v1_prop/` の配置先（`layer` 指定で 1 階・2 階それぞれの床へ自動接地）。
    - `lights`: 環境・点光源アンカー。
 2. **テーマ（`theme.json`）**: スプラット外観・石積みスタイル（`masonry.style`: `irregular_ruin` 乱積み ／ `crisp_brick` パキパキレンガ ／ `ashlar_cut` 切石神殿、`stone_jitter`, `moss_amount`, `floor_wall_contrast`）・苔の馴染ませ・大気（霧・木漏れ日・光の粒）・ライティングのルール集。**同一の `frame.json` に別の `theme.json` を差し替えるだけで構造を保ったまま別景観へ切り替え可能**。
 3. **3D 歩行可能フロア ＆ 経路計画（`volumetric_frame_3d.py`）**:

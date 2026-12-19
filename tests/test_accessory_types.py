@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "gs-modeling" / "scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "old" / "gs-modeling" / "scripts"
 with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
     from accessory_types import ACCESSORY_TYPES, resolve_accessory
     from accessory_cage import CageSolver

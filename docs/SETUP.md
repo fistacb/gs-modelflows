@@ -1,8 +1,10 @@
+See the [README](../README.md) for CPU modeling. Legacy IDOL and ComfyUI generation is optional.
+
 English | [日本語](SETUP.ja.md)
 
 # Environment Setup Guide (`gs-modelflows`)
 
-For new humanoids and mascots, start with the [recommended CPU workflows](../README.md#choose-a-modeling-skill). They do not require IDOL or Spark.
+For new humanoids, mascots and props, start with the [recommended CPU workflows](../README.md#choose-a-modeling-skill). They do not require IDOL or Spark.
 
 This guide helps humans and coding agents (Antigravity, Claude Code, Codex) set up all dependencies from scratch.
 Run `python check_env.py` at any time to verify which flows are ready.
@@ -71,44 +73,44 @@ export GS_IDOL_PYTHON="/path/to/idol-venv/bin/python"
 $env:GS_IDOL_PYTHON = "D:\tools\idol-venv\Scripts\python.exe"
 ```
 
-4. Run `python check_env.py` and confirm `"flow_readiness": { "gs-modeling-v3": true, "gs-rig-v3": true }`.
+4. Run `python check_env.py` and confirm `"legacy_flow_readiness": { "gs-modeling-v3": true, "gs-rig-v3": true }`.
 
 **Minimal v3 commands (front RGBA PNG → static PLY → rigged `v1/`)**:
 
 ```bash
 # 1. Generate static 3DGS PLY + fixed-camera QA sheet
-python skills/gs-modeling-v3/scripts/run.py front_rgba.png work/my-char/run01
+python old/gs-modeling-v3/scripts/run.py front_rgba.png work/my-char/run01
 
 # 2. Build measured layered rig & v1/ package (compatible with all downstream skills)
-python skills/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01 --plan work/my-char/rig_plan.json --auto-repair
+python old/gs-rig-v3/scripts/run_rig.py work/my-char/run01 work/my-char/rig01 --plan work/my-char/rig_plan.json --auto-repair
 ```
 
 > Synthetic self-tests (no GPU / IDOL required):
-> `python -B skills/gs-modeling-v3/scripts/test_cli.py` and `python -B skills/gs-rig-v3/scripts/test_cli.py`
+> `python -B old/gs-modeling-v3/scripts/test_cli.py` and `python -B old/gs-rig-v3/scripts/test_cli.py`
 
 ---
 
 ### 4b. Local ComfyUI (Optional: Legacy v1 / Static Props / TripoSplat)
 
-Only needed if you run the legacy v1 `skills/gs-modeling/scripts/step0_generate_ply.py` or TripoSplat. Install ComfyUI (`>= 0.41.0`) and start it on port `8188` (or set `GS_COMFYUI_URL`).
+Only needed if you run the legacy v1 `old/gs-modeling/scripts/step0_generate_ply.py` or TripoSplat. Install ComfyUI (`>= 0.41.0`) and start it on port `8188` (or set `GS_COMFYUI_URL`).
 
 #### IDOL inside ComfyUI
 
 1. Install [idol-sdk](https://github.com/speridlabs/idol-sdk) into ComfyUI's Python environment (`<venv>/python -m pip install -e <idol-sdk>`).
-2. Copy `skills/gs-modeling/resources/comfyui_nodes/ComfyUI-Idol` into ComfyUI's `custom_nodes`.
+2. Copy `old/gs-modeling/resources/comfyui_nodes/ComfyUI-Idol` into ComfyUI's `custom_nodes`.
 3. Accept the gated terms for `facebook/dinov3-vith16plus-pretrain-lvd1689m` and `black-forest-labs/FLUX.2-dev` on Hugging Face and run `hf auth login`.
 4. (Optional) Write `{"hf_home": "<path>"}` to the copied node's `idol_env.json`.
 5. Restart ComfyUI and confirm `/object_info/IdolImageToSplat` is not empty.
 
 ```bash
-python skills/gs-modeling/scripts/step0_generate_ply.py --config character_config.json --image front_rgba.png --seed 46
+python old/gs-modeling/scripts/step0_generate_ply.py --config character_config.json --image front_rgba.png --seed 46
 ```
 
 #### TripoSplat (optional)
 
 To opt in to TripoSplat, use `"generator": "triposplat"` in the config or add `--generator triposplat` to the smoke-test command above. Precedence is `--generator`, then `GS_GENERATOR`, then the config, then IDOL.
 
-Following the official ComfyUI TripoSplat tutorial ([https://docs.comfy.org/tutorials/3d/triposplat](https://docs.comfy.org/tutorials/3d/triposplat)), install the **TripoSplat** nodes and place the weights referenced by `skills/gs-modeling/resources/triposplat_api_workflow.template.json` under `ComfyUI/models/`:
+Following the official ComfyUI TripoSplat tutorial ([https://docs.comfy.org/tutorials/3d/triposplat](https://docs.comfy.org/tutorials/3d/triposplat)), install the **TripoSplat** nodes and place the weights referenced by `old/gs-modeling/resources/triposplat_api_workflow.template.json` under `ComfyUI/models/`:
 
 | File | Save Path (under `ComfyUI/models/`) | Role | Download | License Reference | License |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -131,4 +133,4 @@ Following the official ComfyUI TripoSplat tutorial ([https://docs.comfy.org/tuto
 python check_env.py
 ```
 
-Check `flow_readiness` in the JSON output to see which of `gs-modeling`, `gs-to-sprite`, and `gs-to-mesh` are ready to run.
+Check `flow_readiness` for current skills and `legacy_flow_readiness` for archived tools.

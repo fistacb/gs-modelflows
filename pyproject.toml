@@ -35,3 +35,6 @@ all = [
 
 [tool.setuptools]
 packages = ["shared"]
+
+[tool.setuptools.package-data]
+shared = ["character_config.template.json"]

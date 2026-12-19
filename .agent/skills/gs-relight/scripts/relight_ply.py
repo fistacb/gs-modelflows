@@ -15,12 +15,12 @@ import numpy as np
 from scipy.ndimage import gaussian_filter
 from scipy.spatial import cKDTree
 
-# Allow importing ply_io / splat_ops from sibling gs-modeling or shared directory
+# Allow importing ply_io / splat_ops from shared/
 _HERE = Path(__file__).resolve().parent
 for _cand in (
     _HERE,
-    _HERE.parent.parent / "gs-modeling" / "scripts",
-    _HERE.parent.parent.parent / "shared",
+    next(root / "shared" for root in Path(__file__).resolve().parents[1:5]
+            if (root / "shared" / "splat_ops.py").is_file()),
 ):
     if _cand.exists() and str(_cand) not in sys.path:
         sys.path.insert(0, str(_cand))

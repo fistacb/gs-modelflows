@@ -7,8 +7,8 @@ from unittest.mock import patch
 import numpy as np
 
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "gs-modeling" / "scripts"
-with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+SCRIPTS = Path(__file__).resolve().parents[1] / "shared"
+with patch.object(sys, "path", [str(SCRIPTS), str(SCRIPTS.parent / "old/gs-modeling/scripts"), *sys.path]):
     import splat_ops
     import check_candidate
     import make_sheet

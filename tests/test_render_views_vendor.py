@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "gs-modeling" / "scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "old" / "gs-modeling" / "scripts"
 with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
     import render_views
 

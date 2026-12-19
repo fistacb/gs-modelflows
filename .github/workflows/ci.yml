@@ -6,7 +6,7 @@ on:
   pull_request:
 
 jobs:
-  packaging-and-v3-tests:
+  packaging-and-modeling-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,14 +20,16 @@ jobs:
           python -m pip install --upgrade pip setuptools wheel
           python -m pip install --no-deps --no-build-isolation -e .
 
-      - name: Install lightweight v3 test dependencies
+      - name: Install modeling test dependencies
         run: |
-          python -m pip install numpy scipy pillow plyfile imageio imageio-ffmpeg
+          python -m pip install numpy scipy pillow opencv-python-headless plyfile imageio imageio-ffmpeg
 
       - name: Run environment diagnostics
         run: python check_env.py
 
-      - name: Run gs-modeling-v3 and gs-rig-v3 unit tests
+      - name: Test CPU modeling and shared runtime
+        run: python -B -m unittest discover -s tests
+      - name: Test archived v3 tools
         run: |
-          python -B skills/gs-modeling-v3/scripts/test_cli.py
-          python -B skills/gs-rig-v3/scripts/test_cli.py
+          python -B old/gs-modeling-v3/scripts/test_cli.py
+          python -B old/gs-rig-v3/scripts/test_cli.py

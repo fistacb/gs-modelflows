@@ -1,0 +1,90 @@
+{
+  "name": "barrel",
+  "step": 0.014,
+  "materials": {
+    "wood": {
+      "kind": "wood",
+      "color": "#BB7444",
+      "pitch": 0.06,
+      "staves": 16
+    },
+    "metal": {
+      "kind": "metal",
+      "color": "#414251"
+    },
+    "gold": {
+      "kind": "metal",
+      "color": "#E3A649"
+    },
+    "lid": {
+      "kind": "wood",
+      "color": "#BB7444",
+      "pitch": 0.06
+    }
+  },
+  "parts": [
+    {
+      "id": "body",
+      "shape": "lathe",
+      "material": "wood",
+      "profile": [
+        [0, 0],
+        [0, 0.28],
+        [0.18, 0.314],
+        [0.4, 0.33],
+        [0.62, 0.314],
+        [0.8, 0.28],
+        [0.8, 0.25],
+        [0.765, 0.25]
+      ]
+    },
+    {
+      "id": "lid",
+      "material": "lid",
+      "shape": "cylinder",
+      "radius": 0.258,
+      "height": 0.025,
+      "at": [0, 0, 0.76]
+    },
+    {
+      "id": "band0",
+      "material": "metal",
+      "shape": "cylinder",
+      "radius": 0.302,
+      "height": 0.058,
+      "at": [0, 0, 0.06]
+    },
+    {
+      "id": "band1",
+      "material": "metal",
+      "shape": "cylinder",
+      "radius": 0.334,
+      "height": 0.058,
+      "at": [0, 0, 0.24]
+    },
+    {
+      "id": "band2",
+      "material": "metal",
+      "shape": "cylinder",
+      "radius": 0.334,
+      "height": 0.058,
+      "at": [0, 0, 0.56]
+    },
+    {
+      "id": "band3",
+      "material": "metal",
+      "shape": "cylinder",
+      "radius": 0.302,
+      "height": 0.058,
+      "at": [0, 0, 0.74]
+    },
+    {
+      "id": "bung",
+      "material": "gold",
+      "shape": "cylinder",
+      "radius": 0.035,
+      "height": 0.023,
+      "at": [0.13, 0, 0.78]
+    }
+  ]
+}

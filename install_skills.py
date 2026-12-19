@@ -22,11 +22,9 @@ SKILL_NAMES = (
     "gs-character-modeling",
     "gs-action-motion",
     "gs-mascot-modeling",
+    "gs-prop-modeling",
     "gs-rig-physics",
     "gs-wind-sprites",
-    "gs-modeling-v3",
-    "gs-rig-v3",
-    "gs-modeling",
     "gs-to-sprite",
     "gs-to-mesh",
     "gs-stage",
@@ -93,12 +91,21 @@ def install_global(target: str, force: bool = False, names=SKILL_NAMES) -> None:
                 print(f"[install] Skipped existing {dst} (pass --force to overwrite)")
                 continue
             copy_skill_tree(src, dst)
-            if name in ("gs-character-modeling", "gs-mascot-modeling"):
+            if name in ("gs-character-modeling", "gs-mascot-modeling", "gs-prop-modeling"):
                 package = dst / "shared"
                 package.mkdir(exist_ok=True)
-                for module in ("__init__.py", "geometry.py", "texture_sampling.py", "ply_io.py"):
+                modules = ["__init__.py", "texture_sampling.py", "ply_io.py"]
+                modules += ["primitives.py", "materials.py"] if name == "gs-prop-modeling" else ["geometry.py"]
+                for module in modules:
                     shutil.copy2(REPO_ROOT / "shared" / module, package / module)
-            if (src / "scripts" / "render_views.py").exists() and (spark_dir / "capture.mjs").exists():
+            if name in ("gs-stage", "gs-to-sprite", "gs-to-mesh", "gs-poster",
+                        "gs-pose-from-ref", "gs-relight"):
+                package = dst / "shared"
+                package.mkdir(exist_ok=True)
+                for module in ("ply_io.py", "splat_ops.py", "vork_render.py",
+                               "camera_framing.py", "harmonic_dqs.py"):
+                    shutil.copy2(REPO_ROOT / "shared" / module, package / module)
+            if name == "gs-to-sprite" and (spark_dir / "capture.mjs").exists():
                 # global skills live outside the repo: ship the renderer next to the scripts
                 shutil.copytree(spark_dir, dst / "renderer" / "spark_demo", dirs_exist_ok=True,
                                 ignore=shutil.ignore_patterns("node_modules", "vendor", "out*"))

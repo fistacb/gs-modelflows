@@ -1,4 +1,0 @@
-interface:
-  display_name: "GS Modeling v3"
-  short_description: "IDOLで静的3DGSを新規生成し、今回の計測に基づき顔・髪・輪郭を補正"
-  default_prompt: "$gs-modeling-v3 で今回の正面画から新たにIDOLを実行し、指定した補正と多方向比較を行ってください。"

@@ -17,10 +17,11 @@ from PIL import Image
 from scipy.spatial.transform import Rotation
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
-MODELING_SCRIPTS = SCRIPTS_DIR.parent.parent / "gs-modeling" / "scripts"
+SHARED_DIR = next(root / "shared" for root in Path(__file__).resolve().parents[1:5]
+            if (root / "shared" / "splat_ops.py").is_file())
 sys.path.insert(0, str(SCRIPTS_DIR))
-if MODELING_SCRIPTS.exists():
-    sys.path.insert(0, str(MODELING_SCRIPTS))
+if SHARED_DIR.exists():
+    sys.path.insert(0, str(SHARED_DIR))
 
 from ply_io import read_ply, write_ply
 from harmonic_dqs import (

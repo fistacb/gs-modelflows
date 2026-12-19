@@ -38,7 +38,7 @@ python -B scripts/character_audit.py work/edit --before work/base --allow jacket
 
 ## Rig
 
-既存の v1 があればその規約を優先。新規は gs-rig-v3 の骨配置とスキニング工程を参照し、頭・胸・骨盤・左右の肘膝と手足を画像に合わせる。衣装の近接だけで別の手足にウェイトを渡さない。袖口や帯の固定域と揺れる域を分ける。道具の柄や金具は剛体として扱う。
+既存の v1 があればその規約を優先。新規は shared/harmonic_dqs.py の階層とウェイト計算に合わせ、頭・胸・骨盤・左右の肘膝と手足を画像に合わせる。衣装の近接だけで別の手足にウェイトを渡さない。袖口や帯の固定域と揺れる域を分ける。道具の柄や金具は剛体として扱う。
 
 この検査は部品表を持つ拡張版 v1 用。master.ply は little-endian 17 float、rig_skeleton.json は親優先の bones、skin_weights.npz は bone_names と weights、expressions.json は sha256、parts、keys、layers.json は層名から部品番号の配列。表情キーは uint32 の点 ID と float32 の XYZ 差分。別形式の v1 は先に実際のスキーマを確認する。
 

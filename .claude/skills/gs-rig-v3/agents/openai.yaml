@@ -1,4 +1,0 @@
-interface:
-  display_name: "GS Rig v3"
-  short_description: "v3静的3DGSから4接合タイプ多層ケージ＋3層サーフェス可動アイでv1/リグを構築"
-  default_prompt: "$gs-rig-v3 で gs-modeling-v3 の出力に多層ケージリグと3層サーフェス可動アイを付与してください。"

@@ -29,7 +29,7 @@ description: >-
    - 親から子へ最短回転（Swing Rotation）で各ボーンのローカル回転を算出し、太もも・上腕の不要な軸ねじれ（破綻原因）を防止。
    - 変形後に足元を自動で `Z = 0.0` に接地補正。
 4. **Harmonic DQS スキニング ＋ `vork` マルチアングル QA シート**:
-   - `gs-modeling` の最新 `harmonic_dqs.py`（マント保護対応）または既存 `skin_weights.npz` を使用して `posed.ply` と `pose_rotations.json` を出力。
+   - `shared/harmonic_dqs.py`（マント保護対応）または既存 `skin_weights.npz` を使用して `posed.ply` と `pose_rotations.json` を出力。
    - `[参考画像（骨格付き） | 正面 0° | 斜め +35° | 横 90° | 後ろ 180°]` の 5 列比較 QA シート（`pose_transfer_qa.png`）を `vork` で自動生成。
 
 ---

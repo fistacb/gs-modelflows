@@ -24,9 +24,10 @@ from scipy.sparse.csgraph import connected_components
 from skimage.measure import marching_cubes
 
 _HERE = Path(__file__).resolve().parent
-_GS_MOD_SCRIPTS = _HERE.parent.parent / "gs-modeling" / "scripts"
-if _GS_MOD_SCRIPTS.exists() and str(_GS_MOD_SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(_GS_MOD_SCRIPTS))
+_SHARED_DIR = next(root / "shared" for root in Path(__file__).resolve().parents[1:5]
+            if (root / "shared" / "splat_ops.py").is_file())
+if _SHARED_DIR.exists() and str(_SHARED_DIR) not in sys.path:
+    sys.path.insert(0, str(_SHARED_DIR))
 
 from ply_io import read_ply
 from splat_ops import opaque_xyz

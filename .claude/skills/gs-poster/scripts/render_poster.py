@@ -17,9 +17,10 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 _HERE = Path(__file__).resolve().parent
 _FONTS_DIR = _HERE.parent / "fonts"
-_GS_MOD_SCRIPTS = _HERE.parent.parent / "gs-modeling" / "scripts"
+_SHARED_DIR = next(root / "shared" for root in Path(__file__).resolve().parents[1:5]
+            if (root / "shared" / "splat_ops.py").is_file())
 _GS_VFX_SCRIPTS = _HERE.parent.parent / "gs-vfx" / "scripts"
-for p in (_GS_MOD_SCRIPTS, _GS_VFX_SCRIPTS):
+for p in (_SHARED_DIR, _GS_VFX_SCRIPTS):
     if p.exists() and str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
