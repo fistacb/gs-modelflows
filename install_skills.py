@@ -19,6 +19,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent
 SKILLS_SRC = REPO_ROOT / "skills"
 SKILL_NAMES = (
+    "gs-character-modeling",
     "gs-action-motion",
     "gs-mascot-modeling",
     "gs-rig-physics",

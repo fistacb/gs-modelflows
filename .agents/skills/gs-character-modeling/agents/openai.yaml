@@ -1,0 +1,3 @@
+interface:
+  display_name: "GS Character Modeling"
+  short_description: "Build layered 3DGS characters from measured turnaround art"
