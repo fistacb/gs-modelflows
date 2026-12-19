@@ -93,6 +93,11 @@ def install_global(target: str, force: bool = False, names=SKILL_NAMES) -> None:
                 print(f"[install] Skipped existing {dst} (pass --force to overwrite)")
                 continue
             copy_skill_tree(src, dst)
+            if name in ("gs-character-modeling", "gs-mascot-modeling"):
+                package = dst / "shared"
+                package.mkdir(exist_ok=True)
+                for module in ("__init__.py", "geometry.py", "texture_sampling.py", "ply_io.py"):
+                    shutil.copy2(REPO_ROOT / "shared" / module, package / module)
             if (src / "scripts" / "render_views.py").exists() and (spark_dir / "capture.mjs").exists():
                 # global skills live outside the repo: ship the renderer next to the scripts
                 shutil.copytree(spark_dir, dst / "renderer" / "spark_demo", dirs_exist_ok=True,

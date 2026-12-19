@@ -1,4 +1,4 @@
-"""Measured human layers. Requires sibling gs-mascot-modeling, numpy, scipy and Pillow."""
+"""Build measured human layers using the shared geometry and PLY helpers."""
 import argparse
 import hashlib
 import json
@@ -8,9 +8,18 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "gs-mascot-modeling/scripts"))
-from geometry import Profile, rgb, sample
-from compile_rig import ply
+# Locate the bundled package, canonical checkout, or repository agent mirror.
+_skill = Path(__file__).resolve().parents[1]
+for _root in (_skill, _skill.parent.parent, _skill.parent.parent.parent):
+    if (_root / "shared" / "geometry.py").is_file():
+        sys.path.insert(0, str(_root))
+        break
+else:
+    raise ImportError("Missing shared geometry. Install this skill with install_skills.py --target codex --only gs-character-modeling.")
+
+from shared.geometry import Profile
+from shared.texture_sampling import rgb, sample
+from shared.ply_io import splat_ply_bytes
 
 
 def sections(rows):
@@ -94,7 +103,7 @@ def build(config, output):
                            hash=hashlib.sha256(data.tobytes()).hexdigest(), rows=rows)
         blocks.append(data)
         start += len(data)
-    payload = ply(np.vstack(blocks))
+    payload = splat_ply_bytes(np.vstack(blocks))
     output.mkdir(parents=True, exist_ok=False)
     (output / "static.ply").write_bytes(payload)
     (output / "parts.json").write_text(json.dumps(dict(frame=cfg["frame"], parts=parts,

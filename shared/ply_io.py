@@ -68,10 +68,17 @@ def read_ply(path: str | Path) -> tuple[np.ndarray, list[str]]:
     return data, header_lines
 
 
-def write_ply(path: str | Path, data: np.ndarray) -> None:
-    """Write a structured NumPy array as a binary_little_endian PLY file."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+def splat_ply_bytes(data: np.ndarray) -> bytes:
+    """Encode an (N, 17) DC-only Gaussian array with the standard PLY header."""
+    names = "x y z nx ny nz f_dc_0 f_dc_1 f_dc_2 opacity scale_0 scale_1 scale_2 rot_0 rot_1 rot_2 rot_3".split()
+    values = np.ascontiguousarray(data, dtype="<f4")
+    if values.ndim != 2 or values.shape[1] != len(names):
+        raise ValueError("Expected an (N, 17) Gaussian array")
+    vertices = values.view([(name, "<f4") for name in names]).reshape(-1)
+    return _ply_header(vertices) + vertices.tobytes()
+
+
+def _ply_header(data: np.ndarray) -> bytes:
     lines = [
         "ply",
         "format binary_little_endian 1.0",
@@ -82,8 +89,14 @@ def write_ply(path: str | Path, data: np.ndarray) -> None:
         ply_t = NP_TO_PLY_TYPE[np.dtype(dt).newbyteorder("<") if dt.itemsize > 1 else dt]
         lines.append(f"property {ply_t} {name}")
     lines.append("end_header")
-    header_bytes = ("\n".join(lines) + "\n").encode("ascii")
+    return ("\n".join(lines) + "\n").encode("ascii")
 
+
+def write_ply(path: str | Path, data: np.ndarray) -> None:
+    """Write a structured NumPy array as a binary_little_endian PLY file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    header_bytes = _ply_header(data)
     # Ensure little-endian contiguous buffer
     le_dtype = np.dtype([
         (name, data.dtype.fields[name][0].newbyteorder("<") if data.dtype.fields[name][0].itemsize > 1 else data.dtype.fields[name][0])

@@ -1,6 +1,6 @@
 # 断面データと実行例
 
-Python 3.10+、NumPy、SciPy、Pillow を使用。生成時は同じ親ディレクトリに gs-mascot-modeling を置く。共通の Profile と PLY ライターを再利用する。以下のパスはスキル直下からの例。
+Python 3.10+、NumPy、SciPy、Pillow を使用。断面生成、色の取得、PLY 出力はリポジトリ直下の shared/ を参照する。単体導入はリポジトリ直下で `python install_skills.py --target codex --only gs-character-modeling` を実行する。必要な共通モジュールも同梱される。以下のパスはスキル直下からの例。
 
 ## レイヤー生成
 

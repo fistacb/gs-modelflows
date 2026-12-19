@@ -2,6 +2,7 @@ from pathlib import Path
 import hashlib,json,re,shutil
 import numpy as np
 from geometry import build_parts
+from shared.ply_io import splat_ply_bytes as ply
 
 here=Path(__file__).parent
 
@@ -10,11 +11,6 @@ def digest(b):
 
 def write_json(path,data):
     path.write_text(json.dumps(data,ensure_ascii=False,indent=2,allow_nan=False),encoding='utf8')
-
-def ply(a):
-    names='x y z nx ny nz f_dc_0 f_dc_1 f_dc_2 opacity scale_0 scale_1 scale_2 rot_0 rot_1 rot_2 rot_3'.split()
-    header='ply\nformat binary_little_endian 1.0\nelement vertex %d\n'%len(a)
-    return (header+''.join('property float '+n+'\n' for n in names)+'end_header\n').encode()+a.astype('<f4').tobytes()
 
 def compile_rig(cfg,image,out):
     out.mkdir()

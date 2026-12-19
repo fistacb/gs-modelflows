@@ -5,6 +5,8 @@ description: マスコット、ゆるキャラ、デフォルメ動物の正面�
 
 # GS マスコット制作
 
+単体導入はリポジトリ直下で `python install_skills.py --target codex --only gs-mascot-modeling` を実行する。断面生成・画像サンプリング・PLY 出力に必要な shared/ も同梱される。
+
 目的は、原画を読む判断に集中し、同じ生成・検証コードを案件ごとに書き直さないこと。AIが今回の資料を見て設計JSONを作る。ユーザーに座標表を作らせない。今回の指示・採用済み版が優先。以下のコマンドはスキル直下基準。出力は利用者の作業フォルダーの新規パス、実行は Python 3.10+。依存は python -m pip install -r requirements.txt で導入する。
 
 ## 初回の流れ
