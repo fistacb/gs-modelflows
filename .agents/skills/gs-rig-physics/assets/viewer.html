@@ -1,0 +1,73 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GS Rig Physics</title>
+<style>
+*{box-sizing:border-box}body{margin:0;height:100dvh;display:grid;grid-template-columns:1fr 325px;background:radial-gradient(#fffdf9,#efe6df);color:#442f37;font:14px system-ui}canvas{width:100%;height:100%;min-width:0;touch-action:none}aside{background:#fffbf7;padding:22px;overflow:auto}h1{font-size:25px;margin:6px 0 16px}small{color:#945964;letter-spacing:.12em}button,select{font:inherit;border:0;border-radius:8px;background:#f2e5de;padding:8px 10px;margin:3px;color:inherit;cursor:pointer}button:hover,.on{background:#853b50;color:white}label{display:flex;align-items:center;justify-content:space-between;margin:12px 0}input{accent-color:#853b50;width:50%}section{border-top:1px solid #ebdad4;padding:13px 0;margin-top:12px}#part{max-width:100%}p{font-size:12px;color:#775961}@media(max-width:700px){body{grid-template-columns:100%;grid-template-rows:51dvh auto}}
+</style>
+<canvas id="c"></canvas><aside><small>3DGS　 /　 SECONDARY MOTION</small><h1>揺れと風</h1>
+<button id="calm">無風</button><button id="wind">そよ風</button><button id="gust">突風</button><button id="pause">停止</button>
+<label>風の強さ<input id="strength" type="range" min="0" max="3" step=".01"><output id="num"></output></label>
+<label>方向<select id="dir"><option value="">設定値</option><option value="1,0,0">右へ</option><option value="-1,0,0">左へ</option><option value="0,1,0">後ろへ</option></select></label>
+<section><b>揺らす部位</b><p id="buttons"></p><select id="part"></select>
+<label>風の影響<input id="gain" type="range" min="0" max="1" step=".001"></label>
+<label>減衰<input id="damp" type="range" min=".1" max="1.5" step=".01"></label></section>
+<button id="again">最初から</button><button id="save">演出保存</button><button id="material">材質保存</button>
+<p>ドラッグで回転、ホイールで拡大。静止姿勢での簡易点表示です。保存した設定は次回の生成やベイクに使用できます。</p><p id="info"></p></aside>
+<script>
+/*SOLVER*/
+const data=/*SOURCE*/,cfg=data.cfg,scene=data.scene
+const $=id=>document.getElementById(id),canvas=$('c'),gl=canvas.getContext('webgl2')
+const unpack=(k,T)=>new T(Uint8Array.from(atob(data[k]),v=>v.charCodeAt(0)).buffer)
+const rest=unpack('rest',Float32Array),color=unpack('color',Uint8Array),owner=unpack('owner',Int32Array),free=unpack('free',Float32Array),solid=unpack('solid',Uint8Array)
+let sim=simulator(cfg,scene,rest,owner,free,solid),t=0,last=0,paused=false,yaw=0,zoom=1
+const prog=gl.createProgram()
+for(let [type,code] of [[gl.VERTEX_SHADER,`layout(location=0)in vec3 xyz;layout(location=1)in vec4 rgba;out vec4 col;uniform vec4 U;uniform float R;
+void main(){col=rgba;float x=xyz.x*U.x+xyz.y*U.y;float d=xyz.y*U.x-xyz.x*U.y;gl_Position=vec4(x*U.z,(xyz.z-.5)*U.w,d*.5,1.);gl_PointSize=R;}`],[gl.FRAGMENT_SHADER,`in vec4 col;out vec4 o;void main(){if(col.a<.1||distance(gl_PointCoord,vec2(.5))>.5) discard;o=vec4(col.rgb,1.);}`]]){
+ const q=gl.createShader(type);gl.shaderSource(q,'#version 300 es\nprecision highp float;\n'+code);gl.compileShader(q);if(!gl.getShaderParameter(q,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(q));gl.attachShader(prog,q)
+}
+gl.linkProgram(prog);gl.useProgram(prog);gl.enable(gl.DEPTH_TEST)
+for(let i of [1,0]){
+ gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,i?4:3,i?gl.UNSIGNED_BYTE:gl.FLOAT,!!i,0,0)
+ if(i)gl.bufferData(gl.ARRAY_BUFFER,color,gl.STATIC_DRAW)
+}
+function render(ms){
+ if(last&&!paused)t+=Math.min(.2,(ms-last)*.001)
+ last=ms
+ const v=sim.advance(t)
+ const w=canvas.clientWidth,h=canvas.clientHeight
+ if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;gl.viewport(0,0,w,h)}
+ gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT)
+ let s=Math.min(h*.91,w*.94)*zoom
+ gl.uniform4f(gl.getUniformLocation(prog,'U'),Math.cos(yaw),Math.sin(yaw),2*s/w,2*s/h)
+ gl.uniform1f(gl.getUniformLocation(prog,'R'),Math.max(2,s*.0037))
+ gl.bufferData(gl.ARRAY_BUFFER,v,gl.DYNAMIC_DRAW);gl.drawArrays(gl.POINTS,0,owner.length)
+ $('info').textContent=t.toFixed(2)+' s　 /　'+owner.length.toLocaleString()+' 点'
+ requestAnimationFrame(render)
+}
+canvas.onpointerdown=e=>canvas.setPointerCapture(e.pointerId)
+canvas.onpointermove=e=>{if(canvas.hasPointerCapture(e.pointerId))yaw+=e.movementX*.012}
+canvas.onwheel=e=>{e.preventDefault();zoom=Math.max(.4,Math.min(3,zoom*Math.exp(-e.deltaY*.001)))}
+function sync(){
+ const w=scene.environment.wind,g=cfg.groups[$('part').value]
+ $('strength').value=w.strength;$('num').value=w.strength.toFixed(2)
+ $('gain').value=g.windGain;$('damp').value=g.damping
+ $('pause').textContent=paused?'再開':'停止'
+}
+function restart(){sim=simulator(cfg,scene,rest,owner,free,solid);last=t=0;paused=false;sync()}
+for(const [k,g] of Object.entries(cfg.groups)){
+ let b=document.createElement('button');b.textContent=g.label;b.classList.toggle('on',scene.simulation[k])
+ b.onclick=()=>{scene.simulation[k]=!scene.simulation[k];b.classList.toggle('on',scene.simulation[k]);$('part').value=k;restart()}
+ $('buttons').append(b);$('part').add(new Option(g.label+' ・ '+g.material,k))
+}
+$('part').onchange=sync
+$('again').onclick=restart
+$('calm').onclick=()=>{scene.environment.wind.strength=0;scene.gusts=[];restart()}
+$('wind').onclick=()=>{scene.environment.wind.strength=.5;scene.gusts=[];restart()}
+$('gust').onclick=()=>{scene.gusts.push({start:t,duration:1.2,strength:1});paused=false;sync()}
+$('pause').onclick=()=>{paused=!paused;sync()}
+$('strength').oninput=e=>{scene.environment.wind.strength=+e.target.value;sync()}
+$('dir').onchange=e=>{if(e.target.value)scene.environment.wind.direction=e.target.value.split(',').map(Number)}
+$('gain').oninput=e=>cfg.groups[$('part').value].windGain=+e.target.value
+$('damp').oninput=e=>cfg.groups[$('part').value].damping=+e.target.value
+function save(n,v){const a=document.createElement('a');a.download=n+'.json';a.href=URL.createObjectURL(new Blob([JSON.stringify(v,null,2)],{type:'application/json'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)}
+$('save').onclick=()=>save('motion',scene);$('material').onclick=()=>save('physics',cfg)
+sync();requestAnimationFrame(render)
+</script></html>

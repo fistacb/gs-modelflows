@@ -1,0 +1,9 @@
+{"name":"MintPear","frame":[128,236,215],"step":1.35,
+"parts":[{"id":"pear","sections":[[74,128,0,0,0],[90,128,29,25,-25],[129,128,42,43,-43],[181,128,65,60,-60],[216,128,53,47,-47],[236,128,0,0,0]],"color":"89e7bf"},
+{"id":"leaf","center":[141,65,0],"radii":[13,26,6],"bone":"leaf","color":"399d60","rotate":[0,0,36]},
+{"id":"tip","center":[160,39,0],"radii":[8,16,5],"bone":"tip","color":"399d60","rotate":[0,0,36]}],
+"bones":[{"name":"body","parent":null,"pivot":[128,190,0],"end":[128,88,0],"axis":[0,1,0],"degrees":[10,10]},
+{"name":"leaf","parent":"body","pivot":[128,82,0],"end":[152,50,0],"axis":[0,1,0],"degrees":[26,26]},
+{"name":"tip","parent":"leaf","pivot":[152,50,0],"end":[169,26,0],"axis":[0,1,0],"degrees":[42,42]}],
+"features":[{"id":"eye","ellipse":[128,151,9,13],"color":"231832","host":"pear","close":{"name":"blink","arc":2,"sigma":1}}],
+"contacts":[["leaf","pear"],["tip","leaf"]],"presets":{"fold":{"leaf":1,"tip":-1,"blink":1},"curl":{"tip":1}},"animation":[["neutral",3],["fold",4],["curl",3]]}

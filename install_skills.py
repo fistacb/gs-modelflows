@@ -20,6 +20,9 @@ REPO_ROOT = Path(__file__).resolve().parent
 SKILLS_SRC = REPO_ROOT / "skills"
 SKILL_NAMES = (
     "gs-action-motion",
+    "gs-mascot-modeling",
+    "gs-rig-physics",
+    "gs-wind-sprites",
     "gs-modeling-v3",
     "gs-rig-v3",
     "gs-modeling",

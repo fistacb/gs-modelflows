@@ -1,0 +1,195 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>風あそび</title>
+<style>
+*{box-sizing:border-box;user-select:none;-webkit-tap-highlight-color:transparent}
+body{margin:0;overflow:hidden;background:#80cde2;color:#253f47;font:bold 16px 'Yu Gothic UI',sans-serif;touch-action:none}
+canvas,#hero{position:absolute;width:100%;height:100%;pointer-events:none}
+canvas{image-rendering:pixelated}
+#hero{left:50%;transform:translateX(-50%);filter:drop-shadow(0 2px 0 #66331b33)}
+header,nav,section,#turn,#power,#dial,#tip{position:absolute;display:flex;align-items:center;justify-content:center}
+header{left:3%;top:4%;font-size:clamp(24px,3vw,42px);font-weight:1000;letter-spacing:.06em;color:#19465a;text-shadow:0 3px #fff9db}
+svg{width:1.35em;height:1.35em;vertical-align:middle;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+#pin{margin-right:10px;filter:drop-shadow(0 2px #31698466)}
+nav{right:3%;top:4%;gap:10px}
+button,.box{background:#fff6d9;border:3px solid #30474a;box-shadow:inset 0 3px #fff9,inset 0 -4px #e8c28a,0 4px #30474a,0 8px #32392333;border-radius:20px;color:inherit}
+button{font:inherit;cursor:pointer;padding:10px 16px;transition:transform .1s}
+button:hover{filter:brightness(1.07);transform:translateY(-2px)}button:active{transform:translateY(3px)}
+#dial,section,#turn{bottom:5%;left:5%}
+#dial{width:166px;height:166px;border-radius:50%;background:radial-gradient(circle,#427b79 0 29%,#30474a 30% 31%,#fff6d9 32%);cursor:grab}
+#dial b{position:absolute;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;pointer-events:none}
+#dial svg{width:24px;height:24px}
+#dial b.on,#power button.on{background:#ff945f;color:#522d2c;box-shadow:inset 0 -3px #bc543a;outline:2px solid #593d37}
+#dial span{color:ivory;text-align:center;font-size:13px;line-height:1.3}
+#turn{left:50%;transform:translateX(-50%);padding:5px 6px 8px;gap:6px;border-radius:36px}
+#turn button,#power button{background:transparent;border:0;box-shadow:none;padding:0;width:40px;height:40px;border-radius:50%}
+#turn button:hover,#power button:hover{background:#ffdb93}
+#turn span{width:76px;text-align:center}
+section{right:5%;left:auto;flex-direction:column;gap:15px}
+#power{position:relative;flex-direction:column;width:236px;padding:10px 8px 12px;gap:7px}
+#levels{display:flex;gap:4px}
+#power button{background:#e8e5c8;border-radius:10px;font-size:19px}
+#power strong{letter-spacing:.08em}
+#gust{width:100%;background:#ff895a;box-shadow:inset 0 3px #ffce85,inset 0 -5px #d55d43,0 4px #30474a,0 8px #32392333;font-size:21px;color:#492f2c;letter-spacing:.1em}
+#tip{left:50%;transform:translateX(-50%);bottom:16%;background:#203f45bd;color:ivory;padding:6px 14px;border-radius:30px;font-size:13px;white-space:nowrap;transition:opacity .4s}
+@media(max-width:850px),(max-height:570px){#dial{left:2%;width:132px;height:132px}#dial b{width:26px;height:26px}#dial svg{width:20px;height:20px}#dial span{font-size:11px}section{right:2%;gap:10px}#power{width:186px;padding:6px 4px 10px;font-size:14px}#power button{width:30px;height:31px;font-size:16px}#gust{font-size:16px;padding:8px}#tip{display:none}nav{gap:5px}nav button{font-size:13px;padding:8px}#turn span{width:60px;font-size:14px}#turn button{width:32px;height:32px}}
+@media(max-width:570px){#turn{bottom:calc(3% + 151px)}section,#dial{bottom:3%}header{font-size:21px}#pin{margin-right:4px}#power{width:172px}#levels{gap:2px}}
+@media(max-height:450px){section,#dial{transform:scale(.8);transform-origin:bottom right}#dial{transform-origin:bottom left}#turn{bottom:4%}}
+</style>
+<canvas id="field"></canvas><canvas id="mill"></canvas><img id="hero"><canvas id="air"></canvas>
+<header><svg id="pin" viewBox="-20 -20 40 40" stroke="none" style="stroke:none"><path fill="#ed6455" d="M0 0L-9 -18H4Z"/><path fill="#ffbd45" d="M0 0L18 -9V4Z"/><path fill="#fff7d5" d="M0 0L9 18H-4Z"/><path fill="#318682" d="M0 0L-18 9V-4Z"/><circle r="3" fill="#704236"/></svg>風あそび</header>
+<nav><button id="save" title="今の向きで風向き8通りを横一列に保存"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg> 風向8種 PNG</button><button id="reset" aria-label="リセット"><svg viewBox="0 0 24 24"><path d="M4 10a8.5 8.5 0 1 1 1 7M4 4v6h6"/></svg></button></nav>
+<div class="box" id="dial" role="slider" tabindex="0" aria-label="風が吹く先" aria-valuemin="0" aria-valuemax="7"><span>吹く先<br><strong id="dir"></strong></span></div>
+<div id="tip">草原をスワイプして風を送ろう</div>
+<div class="box" id="turn"><button aria-label="左へ回す" id="left">◀</button><span id="face"></span><button aria-label="右へ回す" id="right">▶</button></div>
+<section><div class="box" id="power"><strong id="label"></strong><div id="levels"></div></div>
+<button id="gust"><svg viewBox="0 0 24 24"><path d="M3 8h9a3 3 0 1 0-3-3M1 12h18a3 3 0 1 0-3-3M5 16h9a3 3 0 1 1-3 3"/></svg> 突風！</button></section>
+<script>
+const cfg=/*CONFIG*/,sprites=/*SPRITES*/, $=id=>document.getElementById(id),pi=Math.PI,S=Math.sin,C=Math.cos
+let view=0,k=2,level=2,end=0,t=0,force=2,spin=0,parts=[],current='',note=0
+const dirs=['奥','右奥','右','右手前','手前','左手前','左','左奥'],faces=['正面','右斜め','右向き','右背面','後ろ','左背面','左向き','左斜め'],names=['無風','微風','弱風','強風','暴風','突風']
+function key(j,d,l){return ''+j+(l?(d+j)%8:0)+l}
+function ui(){
+ $('face').textContent=faces[view];$('dir').textContent=dirs[k];$('dial').setAttribute('aria-valuenow',k);$('dial').setAttribute('aria-valuetext',dirs[k])
+ let l=end?5:level
+ $('label').textContent='風の強さ　Lv.'+l+' '+names[l]
+ for(let i=0;i<8;i++)$('d'+i).classList.toggle('on',i===k)
+ for(let i=0;i<5;i++)$('l'+i).classList.toggle('on',l===i)
+}
+for(let i=0;i<8;i++){
+ let b=document.createElement('b');b.id='d'+i;b.style.cssText='left:'+ (50+36*S(i*pi/4))+'%;top:'+(50-36*C(i*pi/4))+'%;transform:translate(-50%,-50%) rotate('+45*i+'deg)'
+ b.innerHTML='<svg viewBox="0 0 24 24"><path d="M12 20V4M5 11l7-7 7 7"/></svg>';$('dial').append(b)
+ if(i<5){let a=document.createElement('button');a.id='l'+i;a.textContent=i;a.onclick=()=>power(i);$('levels').append(a)}
+}
+function power(i){level=Math.min(4,Math.max(0,i));end=0;ui()}
+function rotate(n){view=(view+n+8)%8;ui()}
+function gust(){end=t+1.65;ui();for(let i=0;i<55;i++)leaf(true)}
+$('left').onclick=()=>rotate(-1);$('right').onclick=()=>rotate(1);$('gust').onclick=gust
+$('reset').onclick=()=>{view=0;k=2;parts=[];power(2)}
+let drag
+function aim(x,y){if(Math.hypot(x,y)>8){k=(8+Math.round(Math.atan2(x,-y)*4/pi))%8;ui()}}
+onpointerdown=e=>{
+ if(e.target.closest('button,section,nav,#turn'))return
+ let r=$('dial').getBoundingClientRect(),d=e.target.closest('#dial')
+ drag=d?[r.x+r.width/2,r.y+r.height/2,true]:[e.clientX,e.clientY,false]
+ if(d)aim(e.clientX-drag[0],e.clientY-drag[1])
+}
+onpointermove=e=>{if(!drag)return;let x=e.clientX-drag[0],y=e.clientY-drag[1];aim(x,y);if(!drag[2]&&Math.hypot(x,y)>16)power(Math.ceil(Math.hypot(x,y)/Math.min(innerWidth,innerHeight)*10))}
+onpointerup=e=>{if(drag&&!drag[2]&&Math.hypot(e.clientX-drag[0],e.clientY-drag[1])<10)gust();drag=null}
+onpointercancel=()=>drag=null
+onkeydown=e=>{let fn={ArrowLeft:()=>rotate(-1),ArrowRight:()=>rotate(1),ArrowUp:()=>power(level+1),ArrowDown:()=>power(level-1),' ':gust,q:()=>{k=(k+7)%8;ui()},e:()=>{k=(k+1)%8;ui()}}[e.key];if(fn){e.preventDefault();fn()}}
+$('save').onclick=async()=>{
+ let v=view,l=end?5:level,c=document.createElement('canvas');c.width=cfg.w*8;c.height=cfg.h
+ await Promise.all(dirs.map(async(_,i)=>{let a=new Image;a.src=sprites[key(v,i,l)];await a.decode();c.getContext('2d').drawImage(a,i*cfg.w,0)}))
+ let a=document.createElement('a');a.href=c.toDataURL();a.download=cfg.name+'_view'+v+'_lv'+l+'_'+cfg.w+'x'+cfg.h+'.png';a.click()
+ $('tip').textContent='保存順は奥から時計回り・1コマ'+cfg.w+'×'+cfg.h+'px';note=t+4
+}
+ui()
+let W,H,F,mx,my,seed,g,flowers=[],last=0,drift=0
+const rnd=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296),R=n=>Math.floor(n*rnd()),pick=a=>a[R(a.length)]
+function rect(x,y,w,h,c){g.fillStyle=c;g.fillRect(Math.round(x),Math.round(y),Math.round(w),Math.round(h))}
+function oval(x,y,w,h,c){for(let i=-h;i<=h;i++){let a=w*Math.sqrt(1-i*i/(h*h));rect(x-a,y+i,a*2,1,c)}}
+function line(x,y,u,v,c,w=1){let n=Math.ceil(Math.max(Math.abs(u-x),Math.abs(v-y)));for(let i=0;i<=n;i++)rect(x+(u-x)*i/n,y+(v-y)*i/n,w,w,c)}
+function house(x,y,s){
+ rect(x-s,y-s*1.3,2*s,s*1.3,'#f8d69c');rect(x+.3*s,y-s*2,s*.3,s,'#906052')
+ for(let i=0;i<s;i++)rect(x-i-2,y-s*2+i,i*2+4,1,i<s*.8?'#bb5f49':'#84473e')
+ rect(x-2,y-s*.8,4,s*.8,'#63454a')
+}
+function build(){
+ seed=83;flowers=[];parts=[]
+ H=innerWidth<571&&innerHeight>450?540:400;W=Math.round(innerWidth/innerHeight*H);F=Math.round(H*(innerWidth<571&&innerHeight>450?Math.min(.70,1-221/innerHeight):.79))
+ for(let a of [$('field'),$('air'),$('mill')]){a.width=W;a.height=H}
+ let h=Math.min(F-H*.105,W*cfg.h/cfg.w,H*.645)
+ Object.assign($('hero').style,{width:h*cfg.w/cfg.h/H*innerHeight+'px',height:h/H*innerHeight+'px',top:(F-h*cfg.foot)/H*100+'%'})
+ g=$('field').getContext('2d')
+ let sky=g.createLinearGradient(0,0,0,F*.75);sky.addColorStop(0,'#54b7de');sky.addColorStop(.65,'#abe4ec');sky.addColorStop(1,'#fff1bc');rect(0,0,W,H,sky)
+ for(let j=0;j<Math.max(4,W/74);j++){
+ let x=R(W),y=F*(.16+rnd()*.41)
+ let puffs=Array.from({length:14},()=>[x+R(114)-57,R(16)+6])
+ for(let [a,r] of puffs)oval(a,y,r*1.7,r,'#d3eeee')
+ for(let [a,r] of puffs)oval(a,y-5,r*1.7,r,'#fff9df')
+ rect(x-82,y+6,167,4,'#d3eeee')
+ }
+ for(let x=0;x<W;x++){
+ let p=Math.abs((x+29)%157-78),y=F*.42+p*.87+4*S(x*.2)+2*S(x*.51)+R(3)
+ rect(x,y,1,H,p<19+5*S(x*.24)?'#fef5db':'#96bdc4')
+ rect(x,y+Math.max(0,19-p+R(8)),1,H,(x+29)%157<78?'#80b2be':'#6b9eb2')
+ rect(x,F*.579+15*S(x*.04)+R(6),1,H,'#579ba0')
+ rect(x,F*.65+11*S(x*.03+5)+R(5),1,H,'#438685')
+ }
+ for(let j=0;j<W*.7;j++){
+ let x=R(W),y=F*.74+S(x*.018)*9,a=6+R(29)
+ for(let i=0;i<a;i++)rect(x-i*.21,y-a+i,i*.42+1,1,j<W*.34?'#3e8280':'#347270')
+ }
+ for(let x=0;x<W;x++){
+ let y=F*.69+13*S(x*.017)
+ rect(x,y,1,H,'#b5d766');rect(x,y+6+R(6),1,H,'#8cbe59')
+ rect(x,F*.78+9*S(x*.024),1,H,'#649e54')
+ rect(x,F*.84+R(5),1,H,'#9bcc5c')
+ }
+ for(let i=0;i<5;i++)house(.06*W+i*17,F*.78+R(7),7+R(5))
+ mx=Math.round(W*(W<390?.87:.81));my=Math.round(F*.57)
+ for(let i=0;i<55;i++){let w=8+i*.14;rect(mx-w,my-10+i,2*w,1,'#fff0c2');rect(mx+w*.4,my-10+i,w*.6,1,'#cc996a')}
+ for(let i=0;i<16;i++)rect(mx-i,my-24+i,i*2,1,i<12?'#d96946':'#994940')
+ rect(mx-4,my+30,8,15,'#885149');rect(mx-2,my+14,5,7,'#74494a')
+ for(let y=Math.floor(F*.76);y<H;y++){
+ let d=y-F*.76,x=W*.5+W*.22*S(1.57+d*.031),w=4+d*.17
+ rect(x-w-R(7),y,w*2+R(15),1,'#edc979')
+ }
+ oval(W/2,F+3,W*.29,18,'#e9be70');oval(W/2,F,W*.28,15,'#ffdc8e')
+ for(let i=0;i<W*5;i++){
+ let x=R(W),y=F*.71+R(H-F*.71)
+ if(Math.abs(x-W/2)<W*.26&&Math.abs(y-F)<12)continue
+ rect(x,y,1+R(5),1+R(2),pick(['#fff57a88','#386e4244','#daef7344']))
+ }
+ for(let side of [0,1])for(let i=0;i<W*.29;i+=25){
+ let x=side?W-i:i,y=F*.92+S(i*.03)*4,a=side?-1:1
+ for(let h of [6,17]){line(x,y-h,x+a*25,y-h+2,'#885638',5);line(x,y-h,x+a*25,y-h+2,'#ebb975',2)}
+ rect(x-4,y-23,8,29,'#7c523e');rect(x-3,y-23,5,27,'#cf9059');rect(x-4,y-24,8,3,'#ffe2a0');rect(x-2,y-17,2,2,'#634237')
+ }
+ for(let i=0;i<W*1.5;i++){
+ let x=R(W),y=F*.927+R(H-F*.927)
+ if(Math.abs(x-W/2)<W*.23&&y<F+20)continue
+ let a=4+R(14);line(x,y,x+R(11)-5,y-a,pick(['#658c40','#467644','#c4dc58']),2)
+ if(i%4===0)flowers.push([x,y,a,pick(['#fff8df','#ffcd38','#ff8866','#fffcdb'])])
+ }
+ oval(W/2,F-1,h*.19,6,'#85523255');oval(W/2,F,h*.12,3,'#64333255')
+}
+function leaf(burst){
+ let u=S(k*pi/4),v=-C(k*pi/4)
+ parts.push({x:burst?W*(.5+Math.random()*.48-.24)-u*W*.24:Math.random()*W,y:burst?F*(.55+Math.random()*.45)-v*90:Math.random()*F,a:Math.random()*7,life:burst?2:4,c:pick(['#fffade','#ffe44c','#93c441','#ff9274']),s:Math.random()*60+54})
+}
+function frame(ms){
+ let dt=Math.min(.05,(ms-last)/1000);last=ms;t+=dt
+ if(end&&t>end){end=0;ui()}
+ force+=((end?5:level)-force)*(1-Math.exp(-dt*10))
+ let u=S(k*pi/4),v=-C(k*pi/4),f=Math.round(force),l=cfg.reaction&&end&&f===5&&end-t>.27?6:f
+ if(!end&&f>=2&&S(t*4)+.45*S(t*8.3)<-.82)l--
+ let id=key(view,k,l)
+ if(id!==current){$('hero').src=sprites[id];current=id}
+ $('tip').style.opacity=t<5||note>t?1:0
+ spin+=dt*force*.83;drift+=dt*(force+1);$('pin').style.transform='rotate('+spin+'rad)'
+ g=$('mill').getContext('2d');g.clearRect(0,0,W,H)
+ for(let j=0;j<4;j++){
+ g.save();g.translate(mx,my);g.rotate(spin+j*pi/2)
+ rect(10,0,31,9,'#834633');rect(11,1,29,7,'#ffefbb')
+ for(let i=15;i<40;i+=6)rect(i,0,1,8,'#c48655')
+ rect(0,-1,42,2,'#784639');g.restore()
+ }
+ oval(mx,my,4,4,'#74463c');oval(mx,my,2,2,'#ffd16a')
+ g=$('air').getContext('2d');g.clearRect(0,0,W,H)
+ for(let [x,y,a,c] of flowers){
+ let dx=force*(u+S(x*.06+drift*2)*.45)*a*.106,b=y-a+force*v*2
+ line(x,y,x+dx,b,'#447343');rect(x+dx-2,b-1,5,3,c);rect(x+dx-1,b-2,3,5,c);rect(x+dx,b,1,1,'#bc6d36')
+ }
+ if(Math.random()<dt*force*4)leaf(false)
+ for(let p of parts){
+ p.life-=dt;p.x+=dt*(force*u*p.s+S(t*4+p.a)*28);p.y+=dt*(force*v*p.s+C(t*6+p.a)*42+12)
+ let x=p.x,y=p.y,z=S(p.a+t*8)
+ g.globalAlpha=Math.min(1,Math.max(0,p.life*2))
+ if(Math.abs(x-W*.5)<W*.12&&y<F*.61)g.globalAlpha*=.15; if(p.a<1.8&&force>1)line(x,y,x-u*force*8,y-v*force*8,'#ffffff88')
+ rect(x,y,4,2,p.c);rect(x+2,y+z*2,3,2,p.c)
+ }
+ g.globalAlpha=1;parts=parts.filter(p=>p.life>0)
+ requestAnimationFrame(frame)
+}
+onresize=build;build();requestAnimationFrame(frame)
+</script></html>

@@ -1,0 +1,3 @@
+interface:
+  display_name: "GS Wind Sprites"
+  short_description: "風向と風力を切り替えるキャラクターの透過スプライトと試遊画面を作成"

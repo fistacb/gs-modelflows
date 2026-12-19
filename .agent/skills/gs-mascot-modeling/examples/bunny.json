@@ -1,0 +1,476 @@
+{
+  "name": "Bunny",
+  "frame": [
+    128,
+    236,
+    215
+  ],
+  "step": 1.35,
+  "parts": [
+    {
+      "id": "pear",
+      "sections": [
+        [
+          88,
+          128,
+          0,
+          8,
+          8
+        ],
+        [
+          100,
+          128,
+          36,
+          39,
+          -32
+        ],
+        [
+          142,
+          128,
+          58,
+          54,
+          -51
+        ],
+        [
+          185,
+          128,
+          64,
+          59,
+          -52
+        ],
+        [
+          213,
+          128,
+          47,
+          47,
+          -35
+        ],
+        [
+          226,
+          128,
+          0,
+          0,
+          0
+        ]
+      ],
+      "color": "e4c2a1",
+      "paint": [
+        {
+          "ellipse": [
+            128,
+            192,
+            39,
+            31
+          ],
+          "color": "fff0d8"
+        }
+      ]
+    },
+    {
+      "id": "ear_R",
+      "center": [
+        97,
+        70,
+        0
+      ],
+      "radii": [
+        15,
+        49,
+        12
+      ],
+      "bone": "ear_R",
+      "color": "e4c2a1",
+      "rotate": [
+        0,
+        0,
+        -12
+      ],
+      "paint": [
+        {
+          "ellipse": [
+            95,
+            65,
+            7,
+            27
+          ],
+          "color": "ed947f"
+        }
+      ]
+    },
+    {
+      "id": "arm_R",
+      "center": [
+        66,
+        173,
+        2
+      ],
+      "radii": [
+        12,
+        26,
+        16
+      ],
+      "bone": "arm_R",
+      "color": "e4c2a1",
+      "rotate": [
+        0,
+        0,
+        38
+      ]
+    },
+    {
+      "id": "paw_R",
+      "center": [
+        98,
+        222,
+        11
+      ],
+      "radii": [
+        22,
+        14,
+        29
+      ],
+      "bone": "body",
+      "color": "e4c2a1",
+      "rotate": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "ear_L",
+      "center": [
+        159,
+        70,
+        0
+      ],
+      "radii": [
+        15,
+        49,
+        12
+      ],
+      "bone": "ear_L",
+      "color": "e4c2a1",
+      "rotate": [
+        0,
+        0,
+        12
+      ],
+      "paint": [
+        {
+          "ellipse": [
+            161,
+            65,
+            7,
+            27
+          ],
+          "color": "ed947f"
+        }
+      ]
+    },
+    {
+      "id": "arm_L",
+      "center": [
+        190,
+        173,
+        2
+      ],
+      "radii": [
+        12,
+        26,
+        16
+      ],
+      "bone": "arm_L",
+      "color": "e4c2a1",
+      "rotate": [
+        0,
+        0,
+        -38
+      ]
+    },
+    {
+      "id": "paw_L",
+      "center": [
+        158,
+        222,
+        11
+      ],
+      "radii": [
+        22,
+        14,
+        29
+      ],
+      "bone": "body",
+      "color": "e4c2a1",
+      "rotate": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "pom",
+      "center": [
+        128,
+        197,
+        -52
+      ],
+      "radii": [
+        18,
+        18,
+        18
+      ],
+      "bone": "body",
+      "color": "fff0d8",
+      "rotate": [
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "bones": [
+    {
+      "name": "body",
+      "parent": null,
+      "pivot": [
+        128,
+        195,
+        0
+      ],
+      "end": [
+        128,
+        122,
+        0
+      ],
+      "axis": [
+        0,
+        1,
+        0
+      ],
+      "degrees": [
+        12,
+        12
+      ]
+    },
+    {
+      "name": "ear_R",
+      "parent": "body",
+      "pivot": [
+        105,
+        103,
+        0
+      ],
+      "end": [
+        90,
+        29,
+        0
+      ],
+      "axis": [
+        0,
+        1,
+        0
+      ],
+      "degrees": [
+        -18,
+        -18
+      ]
+    },
+    {
+      "name": "arm_R",
+      "parent": "body",
+      "pivot": [
+        78,
+        162,
+        0
+      ],
+      "end": [
+        52,
+        184,
+        0
+      ],
+      "axis": [
+        0,
+        1,
+        0
+      ],
+      "degrees": [
+        74,
+        74
+      ]
+    },
+    {
+      "name": "ear_L",
+      "parent": "body",
+      "pivot": [
+        151,
+        103,
+        0
+      ],
+      "end": [
+        166,
+        29,
+        0
+      ],
+      "axis": [
+        0,
+        1,
+        0
+      ],
+      "degrees": [
+        18,
+        18
+      ]
+    },
+    {
+      "name": "arm_L",
+      "parent": "body",
+      "pivot": [
+        178,
+        162,
+        0
+      ],
+      "end": [
+        204,
+        184,
+        0
+      ],
+      "axis": [
+        0,
+        1,
+        0
+      ],
+      "degrees": [
+        -74,
+        -74
+      ]
+    }
+  ],
+  "features": [
+    {
+      "id": "eye_R",
+      "ellipse": [
+        102,
+        137,
+        5,
+        8
+      ],
+      "color": "33212a",
+      "host": "pear",
+      "close": {
+        "name": "blink_R",
+        "arc": 1,
+        "sigma": 0.8
+      },
+      "curve": [
+        "joy",
+        -2,
+        1
+      ],
+      "gaze": [
+        "look",
+        2
+      ]
+    },
+    {
+      "id": "eye_L",
+      "ellipse": [
+        154,
+        137,
+        5,
+        8
+      ],
+      "color": "33212a",
+      "host": "pear",
+      "close": {
+        "name": "blink_L",
+        "arc": 1,
+        "sigma": 0.8
+      },
+      "curve": [
+        "joy",
+        -2,
+        1
+      ],
+      "gaze": [
+        "look",
+        2
+      ]
+    },
+    {
+      "id": "mouth",
+      "ellipse": [
+        128,
+        150,
+        7,
+        5
+      ],
+      "color": "98445a",
+      "host": "pear",
+      "close": {
+        "name": "shut",
+        "arc": -1,
+        "sigma": 0.75
+      },
+      "curve": [
+        "joy",
+        2,
+        -1
+      ]
+    }
+  ],
+  "contacts": [
+    [
+      "ear_R",
+      "pear"
+    ],
+    [
+      "arm_R",
+      "pear"
+    ],
+    [
+      "ear_L",
+      "pear"
+    ],
+    [
+      "arm_L",
+      "pear"
+    ]
+  ],
+  "presets": {
+    "wave": {
+      "arm_R": 1,
+      "blink_R": 1,
+      "ear_L": 0.65,
+      "joy": 1
+    },
+    "rest": {
+      "shut": 1,
+      "blink_R": 1,
+      "blink_L": 1
+    },
+    "listen": {
+      "ear_R": -0.7,
+      "look": 1,
+      "arm_L": 0.65
+    }
+  },
+  "animation": [
+    [
+      "neutral",
+      3
+    ],
+    [
+      "wave",
+      4
+    ],
+    [
+      "listen",
+      4
+    ],
+    [
+      "rest",
+      3
+    ]
+  ]
+}

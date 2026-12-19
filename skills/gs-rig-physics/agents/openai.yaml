@@ -1,0 +1,4 @@
+interface:
+  display_name: "GS Rig Physics"
+  short_description: "3DGSリグに衣装や髪の揺れ・風・接触による裾の動きを設定する"
+  default_prompt: "$gs-rig-physics でこのリグの揺れを設定し、マントだけに突風を当てて確認して。"
