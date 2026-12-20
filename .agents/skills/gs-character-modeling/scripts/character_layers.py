@@ -18,6 +18,7 @@ else:
     raise ImportError("Missing shared geometry. Install this skill with install_skills.py --target codex --only gs-character-modeling.")
 
 from shared.geometry import Profile
+from shared.surfaces import finish
 from shared.character_shapes import generate
 from shared.character_projection import project
 from shared.texture_sampling import rgb, sample, prepare_texture
@@ -87,13 +88,16 @@ def part_rows(item, load):
     return measure(front, side, heights, item["origin"], item["facing"]), "measured"
 
 
-def build(config, output, before=None, allow=()):
+def build(config, output, before=None, allow=(), theme=None):
     import character_audit as audit
     if allow and not before:
         raise ValueError("--allow requires --before")
     baseline = audit.read(before) if before else None
     review = {"depth": {}, "front_without_back": [], "textures": {}, "deviations": []}
     cfg = json.loads(config.read_text(encoding="utf-8-sig"))
+    if theme:
+        from shared.themes import apply_theme
+        cfg = apply_theme(cfg,theme)
     cx, floor, unit = cfg["frame"]
     if not np.isfinite(cfg["frame"]).all() or unit <= 0:
         raise ValueError("invalid frame")
@@ -103,7 +107,7 @@ def build(config, output, before=None, allow=()):
         with Image.open(config.parent / name) as im:
             return np.array(im.convert(mode))
 
-    hosts, measured, masks = {}, {}, []
+    hosts, measured, masks, finishes = {}, {}, [], {}
     for item in cfg["parts"]:
         if item.get("kind","profile") in ("shell","profile"):
             rows, source = part_rows(item,load)
@@ -143,6 +147,12 @@ def build(config, output, before=None, allow=()):
                 valid = writable & mask & (u >= 0) & (u < img.shape[1]) & (y >= 0) & (y < len(img))
                 alpha = (tex[:, 3] / 255 * valid)[:, None]
                 colors += (tex[:, :3] - colors) * alpha
+        if item.get("kind","profile")=="profile":
+            gain = finish(cfg,item,q,step,hosts[name])
+            if gain is not None:
+                finishes[name] = gain
+        elif "surface" in item and item["surface"]!="plain":
+            raise ValueError("Explicit surface requires profile: "+name)
         data = np.zeros((len(q), 17), "<f4")
         data[:, :3] = np.column_stack([x-cx, -z, floor-y]) / unit
         data[:, 6:9] = (colors/255 - .5) / .28209479
@@ -166,6 +176,12 @@ def build(config, output, before=None, allow=()):
         review["projection"] = project(cloud,cfg,parts,np.concatenate(masks),load)
         for part in parts.values():
             part["hash"] = hashlib.sha256(cloud[part["start"]:part["stop"]].tobytes()).hexdigest()
+    for name,gain in finishes.items():
+        part = parts[name]
+        block = cloud[part["start"]:part["stop"]]
+        rgb01 = block[:,6:9]*.28209479+.5
+        block[:,6:9] = ((rgb01*gain.reshape(len(block),-1)).clip(0,1)-.5)/.28209479
+        part["hash"] = hashlib.sha256(block.tobytes()).hexdigest()
     payload = splat_ply_bytes(cloud)
     output.mkdir(parents=True, exist_ok=False)
     (output / "static.ply").write_bytes(payload)
@@ -195,5 +211,6 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--before", type=Path)
     parser.add_argument("--allow", nargs="+", default=[])
+    parser.add_argument("--theme", type=Path)
     args = parser.parse_args()
-    build(args.config, args.output, args.before, args.allow)
+    build(args.config, args.output, args.before, args.allow, args.theme)

@@ -62,6 +62,21 @@ def compile_rig(cfg,image,out):
     (out/'rig.ply').write_bytes(ply(base))
     (out/'static.ply').write_bytes(ply(base[base[:,9]>-10]))
     np.vstack(weights).astype('<u2').tofile(out/'weights.bin')
+    # Static export drops closed-eye records; remap ranges for gs-render.
+    materials={p['id']:p['material'] for p in cfg['parts'] if 'material' in p}
+    if materials:
+        ranges={}
+        cursor=0
+        for rec,arr in zip(records,arrays):
+            n=int(np.count_nonzero(arr[:,9]>-10))
+            if not n:
+                continue
+            pid=rec['id']
+            ranges[pid]=dict(start=cursor,stop=cursor+n)
+            if pid in materials:
+                ranges[pid]['material']=materials[pid]
+            cursor+=n
+        write_json(out/'parts.json',dict(parts=ranges))
     visibility=[]
     keydata={}
     surfaces=[]

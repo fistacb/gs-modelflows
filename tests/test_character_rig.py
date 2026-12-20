@@ -37,11 +37,12 @@ class CharacterRig(unittest.TestCase):
                     parts.append(part(b+side,50+x*sign,y,h,3))
             parts.extend([part("upper_arm_L",65,30,21,4,"sleeve"),part("hand_L",65,57,12,1,"tool")])
             parts[-1]["material"] = "metal"
+            (root/"theme.json").write_text(json.dumps({"parts":{"cape":{"surface":{"type":"yarn","pitch":14}}}}))
             rig=dict(bindings={"sleeve":{"bones":["upper_arm_L","forearm_L"]}},
                      expressions={"blink":{"eye":{"scale":[1,1,.1]}}})
             config=dict(frame=[50,98,95],parts=parts,step=1.8,rig=rig)
             (root/"design.json").write_text(json.dumps(config))
-            run("rig.py","build","design.json","result")
+            run("rig.py","build","design.json","result","--theme","theme.json")
             out=root/"result"
             def load(name):
                 return json.loads((out/name).read_text())

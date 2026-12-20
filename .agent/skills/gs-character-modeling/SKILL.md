@@ -46,3 +46,36 @@ description: 人型のイラストや三面図・四面図から、正面の見�
 ## Optional render materials
 
 For gs-render --reflect, give a design part a material such as `"material":"metal"` or `"material":{"preset":"glass","roughness":0.28}`. Keep reflective accessories separate if they need independent highlights. The setting travels through parts.json into v1 without baking lighting into the PLY. See [gs-render](../gs-render/SKILL.md) for presets and overrides.
+
+## 生成時の素材指定
+
+設計JSONのトップレベルに `"surface":"yarn"` を書くと編みぐるみ風になる。部品の surface は全体設定を置き換える。ボタンの目、鼻、金具などは `"surface":"plain"` で滑らかに残す。未指定の既存設計は plain。描画時の反射を指定する material とは独立している。
+
+- 宝石は `"surface":{"type":"gem","cuts":82}`。cuts はカットの基準となる頂点数（16〜512）。小さいほど面が大きい。色と稜線を焼き込み、楕円体は三角形の面に沿って点を移動する。断面形状は各段の半径に凹凸を付ける。目や口には plain を指定し、回転時の光沢には gs-render の glass 材質を併用する。屈折は再現しない。
+- 毛糸の例は `"surface":{"type":"yarn","pitch":12,"relief":0.105,"fuzz":0.18}`。pitch は設計座標での一目の幅。省略すると全体の step の12倍。各部品の step は pitch の1/7以下にし、細部には1/12以下を推奨する。relief は凹凸の強さ（0〜0.3）、fuzz は毛羽立ち風の位置と明度のばらつき（0〜1）。糸の曲面を点の移動と色で近似し、点数を維持する。
+- 原画の塗りは `"surface":"anime"` でそのまま使う。単色から作る場合は `"surface":{"type":"anime","shade":0.85}` で段階的な影を焼き込む。shade は0〜1、標準は0。光源は正面左上に固定。陰影のある原画には二重に影を付けない。
+- 正面、斜め、背面を同じ倍率で確認する。目や口が埋まれば凹凸を弱めるか表情部品を少し前に出す。編み目が潰れたら pitch を広げるか step を小さくする。
+
+profile のみ対応。全体指定でも shell、tube、torus、decal などは元の仕上げを維持する。
+
+## テーマの切り替え
+
+設計JSONからのビルド時に `--theme theme.json` を付けて新しい出力先を使う。元の設計は変更しない。次の例では body に独自の材質を使い、指定色を置換する。実際の部品IDに合わせる。
+
+```json
+{
+  "materials": {
+    "ice": {
+      "surface": {"type":"gem","cuts":96},
+      "material": {"preset":"glass","roughness":0.18},
+      "color":"78ceef"
+    }
+  },
+  "parts": {"body":"ice","eye*":{"surface":"plain","material":"eye"}},
+  "palette": {"ffaabb":"ffddcc"}
+}
+```
+
+- 材質を共有するには materials の中身を別ファイルに保存し、テーマに `"library":"library.json"` を書く。場所はテーマ基準。テーマ内の同名定義が優先される。
+- parts は部品IDを大文字小文字区別で照合。* や ? を使える。記載順に後から指定した属性を優先する。`{"use":"ice","color":"ffbb77"}` で一部だけ上書きできる。未登録名や一致しない指定はエラー。形や骨格の上書きは不可。
+- palette は最後に単色の color とマスコットの paint の色を置き換える。投影画像の画素は変換しない。surface は生成時、material は gs-render の --reflect で使用。static.ply は parts.json と一緒に保管する。人物の特殊形状に gem や yarn を直接指定せず、断面部品を選ぶ。

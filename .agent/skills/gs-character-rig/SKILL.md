@@ -69,3 +69,25 @@ python -B scripts/physics.py bake MODEL/v1 OUTPUT --project WORK --motion WORK/g
 - 不一致時は ID と固定軸を先に確認し、次に可動範囲・影響量・減衰を調整する。点順やハッシュが異なる平文 PLY に古いウェイトを流用しない。
 - ばねと簡易接触による演出。布同士の衝突や厳密な貫通防止、汎用物理エンジンの組み込みは含まない。特殊な形状では別軸や個別の補正が必要。外部アプリにはベイク済み PLY を渡す。
 - 動作確認は python -B scripts/test_physics.py。検証に使ったモデル、推定した物性、目視できていない箇所を区別して報告する。
+
+## テーマの切り替え
+
+設計JSONからのビルド時に `--theme theme.json` を付けて新しい出力先を使う。元の設計は変更しない。次の例では body に独自の材質を使い、指定色を置換する。実際の部品IDに合わせる。
+
+```json
+{
+  "materials": {
+    "ice": {
+      "surface": {"type":"gem","cuts":96},
+      "material": {"preset":"glass","roughness":0.18},
+      "color":"78ceef"
+    }
+  },
+  "parts": {"body":"ice","eye*":{"surface":"plain","material":"eye"}},
+  "palette": {"ffaabb":"ffddcc"}
+}
+```
+
+- 材質を共有するには materials の中身を別ファイルに保存し、テーマに `"library":"library.json"` を書く。場所はテーマ基準。テーマ内の同名定義が優先される。
+- parts は部品IDを大文字小文字区別で照合。* や ? を使える。記載順に後から指定した属性を優先する。`{"use":"ice","color":"ffbb77"}` で一部だけ上書きできる。未登録名や一致しない指定はエラー。形や骨格の上書きは不可。
+- palette は最後に単色の color とマスコットの paint の色を置き換える。投影画像の画素は変換しない。surface は生成時、material は gs-render の --reflect で使用。static.ply は parts.json と一緒に保管する。人物の特殊形状に gem や yarn を直接指定せず、断面部品を選ぶ。

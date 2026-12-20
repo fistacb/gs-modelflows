@@ -189,7 +189,7 @@ class Runtime:
                 result[:,:3],result[:,13:],self.names,self.weights,world,np.ones(len(result),bool))
         return result
 
-def build(source, dest, plan=None):
+def build(source, dest, plan=None, theme=None):
     import physics
     if dest.exists():
         raise FileExistsError(dest)
@@ -197,7 +197,9 @@ def build(source, dest, plan=None):
     if from_design:
         source_file = source
         source = dest/"static"
-        character_layers.build(source_file,source)
+        character_layers.build(source_file,source,theme=theme)
+    elif theme:
+        raise ValueError("--theme needs a design JSON")
     character_audit.read(source)
     if (source/"audit.json").exists() and read(source/"audit.json")["status"] != "passed":
         raise ValueError("Source audit failed")
@@ -269,6 +271,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="op",required=True)
     make = subs.add_parser("build")
+    make.add_argument("--theme",type=Path)
     make.add_argument("source",type=Path)
     make.add_argument("output",type=Path)
     make.add_argument("--plan",type=Path,help="Replace the design's rig object")
@@ -278,7 +281,7 @@ if __name__ == "__main__":
     pose.add_argument("output",type=Path)
     args = parser.parse_args()
     if args.op=="build":
-        build(args.source,args.output,args.plan)
+        build(args.source,args.output,args.plan,args.theme)
     else:
         posed = Runtime(args.v1).pose(**read(args.controls))
         image = args.output.with_suffix(".png")

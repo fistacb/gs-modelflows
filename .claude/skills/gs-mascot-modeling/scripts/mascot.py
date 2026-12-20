@@ -86,6 +86,9 @@ def acknowledge(run, reason):
 
 def build(args):
     cfg=load(args.design)
+    if getattr(args,"theme",None):
+        from shared.themes import apply_theme
+        cfg=apply_theme(cfg,args.theme)
     ref=None
     evidence=dict(parts={},deviations=[],front=None)
     for part in cfg['parts']:
@@ -177,6 +180,7 @@ def main():
     b=subs.add_parser('build')
     b.add_argument('design',type=Path)
     b.add_argument('out',type=Path)
+    b.add_argument('--theme',type=Path)
     b.add_argument('--base',type=Path)
     b.add_argument('--change',nargs='+',default=[])
     b.add_argument('--require-measurements',action='store_true')

@@ -17,6 +17,7 @@ else:
     raise ImportError("Missing shared geometry. Install this skill with install_skills.py --target codex --only gs-mascot-modeling.")
 
 from shared.geometry import Profile
+from shared.surfaces import finish
 from shared.texture_sampling import rgb, sample
 
 def oval(p,step):
@@ -71,7 +72,11 @@ def build_parts(cfg,image):
             q,side=hosts[pid].rings(st,rng)
         else:
             q,side=oval(p,st)
-        add(p,q,paint(p,q,side,image,rng),p.get('sigma',.8*st))
+        color=paint(p,q,side,image,rng)
+        gain=finish(cfg,p,q,st,hosts.get(pid))
+        if gain is not None:
+            color=(color*gain.reshape(len(q),-1)).clip(0,255)
+        add(p,q,color,p.get('sigma',.8*st))
     for raw in cfg.get('features',[]):
         host=hosts[raw['host']]
         p=dict(raw)
