@@ -1,0 +1,3 @@
+interface:
+  display_name: "GS Render"
+  short_description: "Render CPU Gaussian stills, turntables and rigged animation"

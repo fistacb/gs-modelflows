@@ -52,6 +52,7 @@ These clips add rigging, motion, and effects after modeling. The static builder 
 | A stylized creature, plush toy, or mascot with a simple silhouette | [`gs-mascot-modeling`](skills/gs-mascot-modeling/SKILL.md) | Static and rigged PLY files, a preview, and a geometry review report |
 | Procedural scenery and small objects (CPU) | [gs-prop-modeling](skills/gs-prop-modeling/SKILL.md) | Static PLY, editable recipe, four views and gs-stage metadata |
 | Rig a layered character design or static build | [gs-character-rig](skills/gs-character-rig/SKILL.md) | v1 skeleton, weights, expression keys, joint tests and secondary motion |
+| CPU Gaussian rendering | [gs-render](skills/gs-render/SKILL.md) | Transparent PNG, turntable and rigged animation with optional physics |
 
 Choose by structure. A small witch with layered clothing fits the character skill. A round bird with movable wings fits the mascot skill. Each skill works independently and uses the same [shared geometry and PLY code](shared/).
 

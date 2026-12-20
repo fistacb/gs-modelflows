@@ -1,0 +1,171 @@
+{
+  "duration": 4,
+  "keys": [
+    {
+      "time": 0,
+      "rotation": {
+        "upper_arm_L": [
+          0,
+          48,
+          -10
+        ],
+        "upper_arm_R": [
+          0,
+          -45,
+          8
+        ],
+        "forearm_R": [
+          0,
+          -11,
+          8
+        ],
+        "head": [
+          0,
+          0,
+          0
+        ]
+      },
+      "expression": {
+        "blink_L": 0,
+        "talk": 0
+      },
+      "camera": {
+        "zoom": 1,
+        "pan": [
+          0,
+          0
+        ],
+        "yaw": 0
+      }
+    },
+    {
+      "time": 0.8,
+      "rotation": {
+        "upper_arm_R": [
+          0,
+          -6,
+          8
+        ],
+        "forearm_R": [
+          0,
+          69,
+          8
+        ]
+      },
+      "camera": {
+        "yaw": 7
+      }
+    },
+    {
+      "time": 1.2,
+      "rotation": {
+        "forearm_R": [
+          0,
+          52,
+          8
+        ],
+        "head": [
+          0,
+          -6,
+          -4
+        ]
+      },
+      "expression": {
+        "talk": 0.84
+      }
+    },
+    {
+      "time": 1.55,
+      "rotation": {
+        "forearm_R": [
+          0,
+          76,
+          8
+        ]
+      },
+      "expression": {
+        "blink_L": 0,
+        "talk": 0.1
+      },
+      "camera": {
+        "zoom": 1.65,
+        "pan": [
+          -0.03,
+          0.23
+        ]
+      }
+    },
+    {
+      "time": 1.75,
+      "expression": {
+        "blink_L": 1,
+        "talk": 0.85
+      }
+    },
+    {
+      "time": 2,
+      "rotation": {
+        "forearm_R": [
+          0,
+          50,
+          8
+        ]
+      },
+      "expression": {
+        "blink_L": 1
+      }
+    },
+    {
+      "time": 2.24,
+      "expression": {
+        "blink_L": 0,
+        "talk": 0
+      },
+      "camera": {
+        "zoom": 1.65,
+        "pan": [
+          -0.03,
+          0.23
+        ]
+      }
+    },
+    {
+      "time": 2.37,
+      "rotation": {
+        "forearm_R": [
+          0,
+          76,
+          8
+        ]
+      }
+    },
+    {
+      "time": 3.35,
+      "rotation": {
+        "upper_arm_R": [
+          0,
+          -45,
+          8
+        ],
+        "forearm_R": [
+          0,
+          -11,
+          8
+        ],
+        "head": [
+          0,
+          0,
+          0
+        ]
+      },
+      "camera": {
+        "zoom": 1,
+        "pan": [
+          0,
+          0
+        ],
+        "yaw": 0
+      }
+    }
+  ]
+}

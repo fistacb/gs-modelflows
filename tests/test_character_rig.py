@@ -79,3 +79,29 @@ class CharacterRig(unittest.TestCase):
             run("rig.py","build","result/static","second")
             (root/"bad.json").write_text(json.dumps({"bones":{"chest":{"parent":"head"}}}))
             run("rig.py","build","result/static","bad","--plan","bad.json",fail=True)
+            target = root/"standalone"
+            with patch.object(install_skills,"global_target_dirs",return_value=[("test",target)]):
+                install_skills.install_global("codex",names=["gs-render"])
+            scripts = target/"gs-render/scripts"
+            run("render.py","still","result/static/static.ply","test.png",
+                "--size","80","120","--background","transparent")
+            from PIL import Image
+            with Image.open(root/"test.png") as image:
+                self.assertEqual(image.size,(80,120))
+                self.assertEqual(image.getchannel("A").getextrema()[0],0)
+                self.assertGreater(image.getchannel("A").getextrema()[1],0)
+            run("render.py","still","result/static/static.ply","test.png",fail=True)
+            keys = [dict(time=t, rotation={"forearm_L":[90*t,0,0]}, expression={"blink":t})
+                    for t in (0,1)]
+            (root/"clip.json").write_text(json.dumps(dict(duration=1,keys=keys)))
+            for mode,options in [
+                ("turntable",["--seconds","1","--pose","pose.json"]),
+                ("motion",["--motion","clip.json","--physics","result/physics",
+                           "--scene","result/physics/gust.json"])]:
+                run("render.py",mode,"result/v1",mode+".mp4","--size","80","120","--fps","4",*options)
+                import imageio_ffmpeg
+                frames = imageio_ffmpeg.read_frames(str(root/(mode+".mp4")))
+                self.assertEqual(next(frames)["size"],(80,120))
+                data = list(frames)
+                self.assertEqual(len(data),4)
+                self.assertNotEqual(data[0],data[1])
