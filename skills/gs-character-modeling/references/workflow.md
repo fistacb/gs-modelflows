@@ -4,6 +4,8 @@ Python 3.10+、NumPy、SciPy、Pillow を使用。断面生成、色の取得、
 
 ## レイヤー生成
 
+開口・輪・横筒・貼り模様・端面・四面投影は [形状別の追加手順](surfaces.md) を参照。以下の rows と masks の説明は profile と shell の断面に適用する。
+
 設計 JSON は原画を読んで作る。下記は単位と構造を試すための胴と上着の最小例。
 
 ```json

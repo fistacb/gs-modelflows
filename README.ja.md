@@ -52,6 +52,7 @@
 | 髪や衣装、小物を別々に調整したい人型キャラクター | [gs-character-modeling](skills/gs-character-modeling/SKILL.md) | 静的モデル `static.ply` と部品表 `parts.json` |
 | ぬいぐるみや動物など、シンプルな形のマスコット | [gs-mascot-modeling](skills/gs-mascot-modeling/SKILL.md) | 静的・リグ付き PLY、プレビュー、検査レポート |
 | 提灯・木箱・樽などの小物（CPU） | [gs-prop-modeling](skills/gs-prop-modeling/SKILL.md) | 静的PLY、編集用JSON、4方向プレビュー、gs-stage用メタデータ |
+| 人型の設計JSON・静的モデルからリグと物理設定を生成 | [gs-character-rig](skills/gs-character-rig/SKILL.md) | v1骨格・ウェイト・表情キー・関節検査・衣装の揺れ |
 
 エージェントに画像を添付し、作りたいものに合わせて次のどちらかを送ってください。
 

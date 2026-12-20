@@ -23,7 +23,7 @@ SKILL_NAMES = (
     "gs-action-motion",
     "gs-mascot-modeling",
     "gs-prop-modeling",
-    "gs-rig-physics",
+    "gs-character-rig",
     "gs-wind-sprites",
     "gs-to-sprite",
     "gs-to-mesh",
@@ -91,11 +91,18 @@ def install_global(target: str, force: bool = False, names=SKILL_NAMES) -> None:
                 print(f"[install] Skipped existing {dst} (pass --force to overwrite)")
                 continue
             copy_skill_tree(src, dst)
-            if name in ("gs-character-modeling", "gs-mascot-modeling", "gs-prop-modeling"):
+            if name in ("gs-character-modeling", "gs-mascot-modeling", "gs-prop-modeling", "gs-character-rig"):
                 package = dst / "shared"
                 package.mkdir(exist_ok=True)
                 modules = ["__init__.py", "texture_sampling.py", "ply_io.py"]
                 modules += ["primitives.py", "materials.py"] if name == "gs-prop-modeling" else ["geometry.py"]
+                if name in ("gs-character-modeling", "gs-character-rig"):
+                    modules.extend(["gaussian_preview.py","character_shapes.py","character_projection.py"])
+                if name == "gs-character-rig":
+                    modules.append("harmonic_dqs.py")
+                    for helper in ("character_layers.py", "character_audit.py", "joint_stress.py"):
+                        shutil.copy2(SKILLS_SRC / "gs-character-modeling" / "scripts" / helper,
+                                     dst / "scripts" / helper)
                 for module in modules:
                     shutil.copy2(REPO_ROOT / "shared" / module, package / module)
             if name in ("gs-stage", "gs-to-sprite", "gs-to-mesh", "gs-poster",

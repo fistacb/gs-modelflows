@@ -1,0 +1,4 @@
+interface:
+  display_name: "GS Character Rig"
+  short_description: "Build v1 skeletons, skin weights, expressions and secondary motion"
+  default_prompt: "$gs-character-rig で人型の設計JSONからリグを生成し、関節と衣装の揺れを確認して。"

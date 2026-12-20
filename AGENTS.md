@@ -4,7 +4,7 @@ This repository provides modular **3D Gaussian Splatting (3DGS)** production ski
 
 ## Available Skills (`skills/`)
 
-1. CPU modeling: use `skills/gs-character-modeling/SKILL.md` for humans, `skills/gs-mascot-modeling/SKILL.md` for mascots and `skills/gs-prop-modeling/SKILL.md` for static props. Use `gs-stage` for placement. Archived workflows under `old/` are opt-in only.
+1. CPU modeling: use `skills/gs-character-modeling/SKILL.md` for humans, `skills/gs-mascot-modeling/SKILL.md` for mascots and `skills/gs-prop-modeling/SKILL.md` for static props. Use `gs-character-rig` for humanoid rigging and secondary motion, and `gs-stage` for placement. Archived workflows under `old/` are opt-in only.
 2. **`gs-to-sprite`** (`skills/gs-to-sprite/SKILL.md`)
    - Converts rigged or static 3DGS models into game-ready 2D / HD-2D sprite sheets (`.png`), transparent animated GIFs, and optional diorama previews using Spark GPU dual-background difference matting, telephoto/orthographic-like cameras, tinted 1px pixel outlines, and unified palettes.
 3. **`gs-to-mesh`** (`skills/gs-to-mesh/SKILL.md`)

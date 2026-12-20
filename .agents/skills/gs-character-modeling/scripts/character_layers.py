@@ -18,8 +18,11 @@ else:
     raise ImportError("Missing shared geometry. Install this skill with install_skills.py --target codex --only gs-character-modeling.")
 
 from shared.geometry import Profile
+from shared.character_shapes import generate
+from shared.character_projection import project
 from shared.texture_sampling import rgb, sample, prepare_texture
 from shared.ply_io import splat_ply_bytes
+from shared.gaussian_preview import preview
 
 
 def sections(rows):
@@ -100,24 +103,36 @@ def build(config, output, before=None, allow=()):
         with Image.open(config.parent / name) as im:
             return np.array(im.convert(mode))
 
+    hosts, measured, masks = {}, {}, []
+    for item in cfg["parts"]:
+        if item.get("kind","profile") in ("shell","profile"):
+            rows, source = part_rows(item,load)
+            measured[item["id"]] = rows,source
+            hosts[item["id"]] = Profile(dict(item,sections=sections(rows)))
     for item in cfg["parts"]:
         name = item["id"]
         if not name or name in parts:
             raise ValueError(f"empty or duplicate part {name}")
-        rows, source = part_rows(item, load)
+        rows, source = measured.get(name, ([],item.get("kind")))
         review["depth"][name] = source
         if source == "estimated":
             review["deviations"].append(f"{name}: estimated depth_ratio={item['depth_ratio']}")
         if "front" in item and "back" not in item:
             review["front_without_back"].append(name)
-        profile = Profile(dict(item, sections=sections(rows)))
         step = item.get("step", cfg["step"])
         if not np.isfinite(step) or step <= 0:
             raise ValueError("invalid sampling step")
         seed = hashlib.sha256(json.dumps([cfg.get("seed", 0), name]).encode()).digest()
-        q, front = profile.rings(step, np.random.default_rng(int.from_bytes(seed[:8], "big")))
+        rng = np.random.default_rng(int.from_bytes(seed[:8], "big"))
+        q, colors, front, writable = generate(item,rows,step,rng,hosts,sections)
+        masks.append(writable)
+        if not len(rows):
+            # Joint fitting needs three rows even for non-profile surfaces.
+            bands = np.array_split(q[np.argsort(q[:,1])],3)
+            if len(q)<3: raise ValueError("Decrease step: "+name)
+            rows = [[float(g[:,1].mean()),float(g[:,0].min()),float(g[:,0].max()),
+                     float(g[:,2].min()),float(g[:,2].max())] for g in bands]
         x, y, z = q.T
-        colors = np.tile(rgb(item["color"]), (len(q), 1))
         for key, mask, u in (("front", front, x), ("back", ~front, 2*cx-x)):
             if key in item:
                 threshold = item.get("white_threshold", cfg.get("white_threshold"))
@@ -125,7 +140,7 @@ def build(config, output, before=None, allow=()):
                 review["textures"][name + "." + key] = dict(white_threshold=threshold,
                     transparent_pixels=int((img[:,:,3]==0).sum()))
                 tex = sample(img, u, y)
-                valid = mask & (u >= 0) & (u < img.shape[1]) & (y >= 0) & (y < len(img))
+                valid = writable & mask & (u >= 0) & (u < img.shape[1]) & (y >= 0) & (y < len(img))
                 alpha = (tex[:, 3] / 255 * valid)[:, None]
                 colors += (tex[:, :3] - colors) * alpha
         data = np.zeros((len(q), 17), "<f4")
@@ -140,13 +155,20 @@ def build(config, output, before=None, allow=()):
         layers.setdefault(item["layer"], []).append(index)
         parts[name] = dict(index=index, start=start, stop=start+len(data), bone=item["bone"],
                            hash=hashlib.sha256(data.tobytes()).hexdigest(), rows=rows)
+        if "kind" in item:
+            parts[name]["kind"] = item["kind"]
         blocks.append(data)
         start += len(data)
-    payload = splat_ply_bytes(np.vstack(blocks))
+    cloud = np.vstack(blocks)
+    if "projection" in cfg:
+        review["projection"] = project(cloud,cfg,parts,np.concatenate(masks),load)
+        for part in parts.values():
+            part["hash"] = hashlib.sha256(cloud[part["start"]:part["stop"]].tobytes()).hexdigest()
+    payload = splat_ply_bytes(cloud)
     output.mkdir(parents=True, exist_ok=False)
     (output / "static.ply").write_bytes(payload)
     (output / "parts.json").write_text(json.dumps(dict(frame=cfg["frame"], parts=parts,
-        layers=layers), ensure_ascii=False, indent=2), encoding="utf8")
+        layers=layers, rig=cfg.get("rig", {})), ensure_ascii=False, indent=2), encoding="utf8")
 
 
     report = output / "audit.json"
@@ -161,6 +183,8 @@ def build(config, output, before=None, allow=()):
         raise
     finally:
         report.write_text(json.dumps(review, indent=2, ensure_ascii=False), encoding="utf8")
+
+    preview(cloud,output/"preview.png")
 
 
 if __name__ == "__main__":

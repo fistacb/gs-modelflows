@@ -1,0 +1,208 @@
+"""Character surface primitives in image x, y and forward depth."""
+import numpy as np
+from .geometry import Profile
+from .texture_sampling import rgb
+
+
+def positive(x):
+    if not np.isfinite(x) or x<=0:
+        raise ValueError("Expected a finite positive dimension")
+    return x
+
+
+def shrink(rows, t):
+    """Lining rows: inset by t; rows too small to inset (a closed top) keep a sliver at their centre."""
+    out = []
+    for y, l, r, b, f in rows:
+        cx, cz = (l + r) / 2, (b + f) / 2
+        hl, hz = min((r-l)/2, max((r-l)/2-t, 0.75)), min((f-b)/2, max((f-b)/2-t, 0.75))
+        out.append([y, cx - hl, cx + hl, cz - hz, cz + hz])
+    return out
+
+
+def inpoly(poly, x, y):
+    points = np.asarray(poly, float)
+    if points.ndim != 2 or points.shape[1] != 2 or len(points)<3 or not np.isfinite(points).all():
+        raise ValueError("Expected a finite polygon of at least three xy pairs")
+    mask = np.zeros(len(x), bool)
+    for (u,v),(a,b) in zip(points,np.roll(points,1,axis=0)):
+        if v != b:
+            mask ^= ((v>y)!=(b>y)) & (x < (a-u)*(y-v)/(b-v)+u)
+    return mask
+
+
+def shell(it, step, rng, sections):
+    """Profile rings with a front opening (angle range cut), lining and rim."""
+    outer = Profile(dict(it, sections=sections(it["rows"])))
+    inner = Profile(dict(it, sections=sections(shrink(it["rows"], it["thickness"]))))
+    pts, cols, front = [], [], []
+    for prof, col, is_outer in ((outer, it["color"], True), (inner, it["inner_color"], False)):
+        q, fr = prof.rings(step, rng)
+        keep = ~(fr & inpoly(it["cut"], q[:, 0], q[:, 1])) if "cut" in it else np.ones(len(q), bool)
+        pts.append(q[keep]); front.append(fr[keep] if is_outer else np.zeros(keep.sum(), bool))
+        cols.append(np.tile(rgb(col), (keep.sum(), 1)))
+
+    # rim along the opening edge: walk the cut polygon, fill between outer and inner surface
+    if "cut" in it:
+        poly = np.asarray(it["cut"], float)
+        rim = []
+        lo, hi = outer.lo, outer.hi
+        for a, b in zip(poly, np.roll(poly,-1,axis=0)):
+            if np.array_equal(a,b): continue
+            n = max(2, int(np.hypot(*(b - a)) / (step * 0.7)))
+            for t in np.linspace(0, 1, n, endpoint=False):
+                x, y = a + (b - a) * t
+                if not lo <= y <= hi:
+                    continue
+                cx, r, f, bk = outer.fn(np.array([y]))[0]
+                if abs(x - cx) >= r * 0.995:
+                    continue
+                zo = outer.front(np.array([x]), np.array([y]), strict=False)[0]
+                ci, ri, fi, bi = inner.fn(np.array([y]))[0]
+                zi = inner.front(np.array([x]), np.array([y]), strict=False)[0] if abs(x - ci) < ri else zo - it["thickness"]
+                for z in np.arange(min(zi, zo), max(zi, zo) + 1e-6, step * 0.7):
+                    rim.append((x, y, z))
+        rim = np.asarray(rim, float).reshape(-1, 3)
+        pts.append(rim); front.append(np.ones(len(rim), bool))
+        cols.append(np.tile(rgb(it["rim_color"]), (len(rim), 1)))
+    return np.vstack(pts), np.vstack(cols), np.concatenate(front), np.r_[
+        np.ones(len(pts[0]),bool), np.zeros(sum(map(len,pts[1:])),bool)]
+
+
+def frame_from(normal):
+    normal = normal / np.linalg.norm(normal)
+    up = np.array([0, 1.0, 0]) if abs(normal[1]) < .9 else np.array([1.0, 0, 0])
+    a = np.cross(normal, up); a /= np.linalg.norm(a)
+    return a, np.cross(normal, a)
+
+
+def tube(center_pts, radius, step, rng):
+    """Rings of `radius` around a closed or open polyline; returns points and outward normals."""
+    c = np.asarray(center_pts, float)
+    if (c.ndim != 2 or c.shape[1]!=3 or len(c)<2 or not np.isfinite(c).all()
+            or np.any(np.linalg.norm(np.diff(c,axis=0),axis=1)<1e-8)):
+        raise ValueError("Need distinct consecutive xyz path points")
+    seg = np.r_[0, np.cumsum(np.linalg.norm(np.diff(c, axis=0), axis=1))]
+    s = np.arange(0, seg[-1], step)
+    if len(s)<2:
+        raise ValueError("Decrease step for a short tube")
+    pc = np.stack([np.interp(s, seg, c[:, k]) for k in range(3)], 1)
+    tg = np.gradient(pc, axis=0)
+    lengths = np.linalg.norm(tg,axis=1,keepdims=True)
+    if (lengths<1e-8).any():
+        raise ValueError("Split a reversing path into separate tubes")
+    tg /= lengths
+    n = max(6, int(np.ceil(2 * np.pi * radius / step)))
+    pts, nrm = [], []
+    for p, t in zip(pc, tg):
+        a, b = frame_from(t)
+        th = (np.arange(n) + rng.random()) * 2 * np.pi / n
+        d = np.outer(np.cos(th), a) + np.outer(np.sin(th), b)
+        pts.append(p + radius * d); nrm.append(d)
+    return np.vstack(pts), np.vstack(nrm)
+
+
+def torus(it, step, rng):
+    (x0, y0, z0), R, r, th = it["center"], it["R"], it["r"], np.radians(it["theta"])
+    d = np.array([-np.cos(th), 0, np.sin(th)])      # in-plane horizontal: image-left & forward
+    up = np.array([0, -1.0, 0])                      # image y grows downward
+    phi = np.linspace(0, 2 * np.pi, 400)
+    cl = np.array([x0, y0, z0]) + R * (np.outer(np.cos(phi), d) + np.outer(np.sin(phi), up))
+    q, nrm = tube(cl, r, step, rng)
+    return q, np.tile(rgb(it["color"]), (len(q), 1)), nrm[:, 2] > 0
+
+
+def tube_x(it, step, rng):
+    x0, x1 = it["x"]; y, z, r = it["y"], it["z"], it["r"]
+    q, nrm = tube([[x0, y, z], [x1, y, z]], r, step, rng)
+    cols = np.tile(rgb(it["color"]), (len(q), 1))
+    caps = []
+    ends = it.get("ends", ["spiral" if "spiral_color" in it else "flat"]*2)
+    if len(ends)!=2 or any(e not in ("open","flat","spiral") for e in ends):
+        raise ValueError("ends: [open/flat/spiral, open/flat/spiral]")
+    for xe,style in zip((x0,x1),ends):
+        if style=="open": continue
+        g = np.arange(-r, r + step, step * .8)
+        yy, zz = np.meshgrid(g, g); m = yy**2 + zz**2 <= r * r
+        yy, zz = yy[m], zz[m]
+        rad = np.hypot(yy, zz); ang = np.arctan2(zz, yy)
+        spiral = np.sin(2 * np.pi * rad / positive(it.get("pitch",8)) - ang) > 0.55   # rolled-blanket spiral
+        c = np.where(spiral[:, None], rgb(it["spiral_color"] if style=="spiral" else it["color"]), rgb(it["color"]))
+        caps.append((np.c_[np.full(len(yy), xe), y + yy, z + zz], c))
+    q = np.vstack([q] + [c[0] for c in caps]); cols = np.vstack([cols] + [c[1] for c in caps])
+    front = np.r_[nrm[:, 2] > 0, np.zeros(len(q) - len(nrm), bool)]
+    return q, cols, front, len(nrm)
+
+
+def decal(it, step, rng, hosts):
+    if it["host"] not in hosts:
+        raise ValueError("A decal needs a profile or shell host")
+    host = hosts[it["host"]]
+    (cx, cy), (rx, ry) = it["center"], it["radii"]
+    g = step * 0.6
+    xs, ys = np.meshgrid(np.arange(cx - rx, cx + rx + g, g), np.arange(cy - ry, cy + ry + g, g))
+    m = ((xs - cx) / rx) ** 2 + ((ys - cy) / ry) ** 2 <= 1
+    x, y = xs[m] + rng.random(m.sum()) * g * .3, ys[m]
+    z = host.front(x, y) + it["lift"]          # re-evaluate the host surface (workflow: 顔)
+    q = np.c_[x, y, z]
+    return q, np.tile(rgb(it["color"]), (len(q), 1)), np.ones(len(q), bool)
+
+
+
+def caps(item, rows, step):
+    ends = item.get("close", [])
+    if not isinstance(ends,list) or set(ends)-{"top","bottom"}:
+        raise ValueError("close must list top and/or bottom")
+    for end, row in (("top",rows[0]),("bottom",rows[-1])):
+        if end not in ends:
+            continue
+        y,l,r,b,f = row
+        a,c = (r-l)/2,(f-b)/2
+        if min(a,c)<=0:
+            continue
+        u,v = np.meshgrid(np.arange(-a,a+step,step*.8),np.arange(-c,c+step,step*.8))
+        power = positive(item.get("exponent",2))
+        mask = (abs(u/a)**power+abs(v/c)**power<=1)
+        x,z = (l+r)/2+u[mask],(b+f)/2+v[mask]
+        keep = np.ones(len(x),bool)
+        if "cut" in item:
+            keep &= ~((v[mask]>0) & inpoly(item["cut"],x,np.full_like(x,y)))
+        yield np.c_[x[keep],np.full(keep.sum(),y),z[keep]]
+
+
+def generate(item, rows, step, rng, hosts, sections):
+    kind = item.get("kind","profile")
+    paint = None
+    if kind in ("profile","shell"):
+        if kind=="shell":
+            positive(item["thickness"])
+            q,c,fr,paint = shell(dict(item,rows=rows),step,rng,sections)
+        else:
+            q,fr = hosts[item["id"]].rings(step,rng)
+            c = np.tile(rgb(item["color"]),(len(q),1))
+            paint = np.ones(len(q),bool)
+        for cap in caps(item,rows,step):
+            q = np.vstack((q,cap))
+            c = np.vstack((c,np.tile(rgb(item.get("cap_color",item["color"])),(len(cap),1))))
+            fr = np.r_[fr,np.zeros(len(cap),bool)]
+            paint = np.r_[paint,np.zeros(len(cap),bool)]
+    elif kind=="decal":
+        for r in item["radii"]: positive(r)
+        if item.get("mask_pad",0)<0: raise ValueError("Negative mask_pad")
+        if item.get("lift",0)<0: raise ValueError("Negative decal lift")
+        q,c,fr = decal(dict({"lift":.8},**item),step,rng,hosts)
+    else:
+        r = positive(item["r"])
+        if kind=="torus":
+            if not item["R"]>r: raise ValueError("Torus needs R > r")
+            q,c,fr = torus(dict({"theta":0},**item),step,rng)
+        elif kind=="tube":
+            q,n = tube(item["path"],r,step,rng)
+            fr = n[:,2]>0
+            c = np.tile(rgb(item["color"]),(len(q),1))
+        elif kind=="tube_x":
+            q,c,fr,count = tube_x(item,step,rng)
+            paint = (np.arange(len(q))<count) | bool(item.get("paint_ends",False))
+        else:
+            raise ValueError("Unknown shape "+kind)
+    return q,c,fr,paint if paint is not None else np.ones(len(q),bool)
