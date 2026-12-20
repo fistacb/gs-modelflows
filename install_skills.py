@@ -25,6 +25,7 @@ SKILL_NAMES = (
     "gs-prop-modeling",
     "gs-character-rig",
     "gs-render",
+    "gs-face-detail",
     "gs-wind-sprites",
     "gs-to-sprite",
     "gs-to-mesh",

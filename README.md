@@ -53,6 +53,7 @@ These clips add rigging, motion, and effects after modeling. The static builder 
 | Procedural scenery and small objects (CPU) | [gs-prop-modeling](skills/gs-prop-modeling/SKILL.md) | Static PLY, editable recipe, four views and gs-stage metadata |
 | Rig a layered character design or static build | [gs-character-rig](skills/gs-character-rig/SKILL.md) | v1 skeleton, weights, expression keys, joint tests and secondary motion |
 | CPU Gaussian rendering | [gs-render](skills/gs-render/SKILL.md) | Transparent PNG, turntable and rigged animation with optional physics |
+| Correct local facial color before rigging | [gs-face-detail](skills/gs-face-detail/SKILL.md) | IDOL / v3 static PLY and multi-view comparisons |
 
 Choose by structure. A small witch with layered clothing fits the character skill. A round bird with movable wings fits the mascot skill. Each skill works independently and uses the same [shared geometry and PLY code](shared/).
 
