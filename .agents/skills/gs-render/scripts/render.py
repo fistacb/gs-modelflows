@@ -116,7 +116,10 @@ class Camera:
         order = visible[np.argsort((y*c-x*s)[visible],kind="stable")]
         acc = np.zeros((h,w,3),np.float32)
         t = np.ones((h,w),np.float32)
-        _composite(acc,t,order,u,v,sigma,self.color,self.opacity)
+        color, opacity = self.color, self.opacity
+        if self.lighting:
+            color, opacity = self.lighting.shade(xyz,color,opacity,np.array([s,-c,0],"f"),self.moving)
+        _composite(acc,t,order,u,v,sigma,color,opacity)
         if self.bg is None:
             alpha = (1-t).reshape(h//2,2,w//2,2).mean((1,3))
             tile = acc.reshape(h//2,2,w//2,2,3).mean((1,3))/np.maximum(alpha[:,:,None],1e-8)
@@ -191,6 +194,9 @@ def main():
     parser.add_argument("--zoom",type=float,default=1)
     parser.add_argument("--pan",type=float,nargs=2,default=[0,0])
     parser.add_argument("--background",default="#1f2332")
+    parser.add_argument("--reflect",action="store_true")
+    parser.add_argument("--materials",type=Path)
+    parser.add_argument("--environment",type=Path)
     args = parser.parse_args()
     still = args.mode=="still"
     ext = ".png" if still else ".mp4"
@@ -239,6 +245,17 @@ def main():
     channels = motion_keys(spec,runtime) if args.motion else {}
     moving = any(group!="camera" for group,_ in channels)
     camera = Camera(still_data,args.size,bg)
+    camera.lighting = None
+    camera.moving = moving or bool(args.physics)
+    if args.reflect or args.materials or args.environment:
+        from lighting import Lighting
+        parts = runtime.rig["parts"] if runtime else {}
+        if not runtime and args.source.name=="static.ply":
+            table = args.source.with_name("parts.json")
+            if table.exists():
+                parts = read(table)["parts"]
+        camera.lighting = Lighting(still_data[:,:3],parts,
+                                   read(args.materials) if args.materials else {},args.environment)
     args.output.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as folder:
         tmp = Path(folder)

@@ -36,6 +36,7 @@ class CharacterRig(unittest.TestCase):
                                 ("upper_arm",15,29,13),("forearm",15,42,13),("hand",15,55,6)]:
                     parts.append(part(b+side,50+x*sign,y,h,3))
             parts.extend([part("upper_arm_L",65,30,21,4,"sleeve"),part("hand_L",65,57,12,1,"tool")])
+            parts[-1]["material"] = "metal"
             rig=dict(bindings={"sleeve":{"bones":["upper_arm_L","forearm_L"]}},
                      expressions={"blink":{"eye":{"scale":[1,1,.1]}}})
             config=dict(frame=[50,98,95],parts=parts,step=1.8,rig=rig)
@@ -53,6 +54,7 @@ class CharacterRig(unittest.TestCase):
                 "--motion","result/physics/gust.json","--time","1.6")
             self.assertTrue(all(r["outside"]==0 for r in load("stress.json")))
             table=load("v1/expressions.json")["parts"]
+            self.assertEqual(table["tool"]["material"],"metal")
             def span(name):
                 return slice(table[name]["start"],table[name]["stop"])
             with np.load(out/"v1/skin_weights.npz") as sw:
@@ -91,6 +93,11 @@ class CharacterRig(unittest.TestCase):
                 self.assertEqual(image.getchannel("A").getextrema()[0],0)
                 self.assertGreater(image.getchannel("A").getextrema()[1],0)
             run("render.py","still","result/static/static.ply","test.png",fail=True)
+            (root/"materials.json").write_text(json.dumps({"parts":{"tool":"glass"}}))
+            Image.new("RGB",(32,16),"skyblue").save(root/"env.png")
+            run("render.py","still","result/static/static.ply","lit.png","--size","80","120",
+                "--materials","materials.json","--environment","env.png","--background","transparent")
+            self.assertNotEqual((root/"lit.png").read_bytes(),(root/"test.png").read_bytes())
             keys = [dict(time=t, rotation={"forearm_L":[90*t,0,0]}, expression={"blink":t})
                     for t in (0,1)]
             (root/"clip.json").write_text(json.dumps(dict(duration=1,keys=keys)))
@@ -98,7 +105,7 @@ class CharacterRig(unittest.TestCase):
                 ("turntable",["--seconds","1","--pose","pose.json"]),
                 ("motion",["--motion","clip.json","--physics","result/physics",
                            "--scene","result/physics/gust.json"])]:
-                run("render.py",mode,"result/v1",mode+".mp4","--size","80","120","--fps","4",*options)
+                run("render.py",mode,"result/v1",mode+".mp4","--reflect","--size","80","120","--fps","4",*options)
                 import imageio_ffmpeg
                 frames = imageio_ffmpeg.read_frames(str(root/(mode+".mp4")))
                 self.assertEqual(next(frames)["size"],(80,120))

@@ -1,0 +1,20 @@
+{
+  "light": [
+    -0.55,
+    -0.8,
+    0.75
+  ],
+  "intensity": 1,
+  "parts": {
+    "watch": "metal",
+    "eye_L": {
+      "preset": "eye",
+      "roughness": 0.3
+    },
+    "eye_R": {
+      "preset": "eye",
+      "roughness": 0.3
+    },
+    "vial": "glass"
+  }
+}

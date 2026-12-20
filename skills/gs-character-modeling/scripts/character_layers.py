@@ -157,6 +157,8 @@ def build(config, output, before=None, allow=()):
                            hash=hashlib.sha256(data.tobytes()).hexdigest(), rows=rows)
         if "kind" in item:
             parts[name]["kind"] = item["kind"]
+        if "material" in item:
+            parts[name]["material"] = item["material"]
         blocks.append(data)
         start += len(data)
     cloud = np.vstack(blocks)

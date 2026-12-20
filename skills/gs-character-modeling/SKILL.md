@@ -42,3 +42,7 @@ description: 人型のイラストや三面図・四面図から、正面の見�
 承認済み版を保持し、変更した ID と依存するキーだけを再構築する。衣装や髪の点数が変わったら後続の範囲、ウェイト、表情の点番号、チェックサムを再生成。scripts/character_audit.py で変更前後を比較し、範囲外の差分が出たらその原因を先に直す。
 
 リグが必要なら gs-character-rig の scripts/rig.py build に設計JSONか監査済み出力を渡す。[互換リグと関節テスト](references/workflow.md#rig) に従う。布の干渉は gs-character-rig、持ち物の軌道は gs-action-motion、透過スプライトは gs-to-sprite で該当工程だけを扱う。見た目、データ整合性、実際に動かした範囲を分けて報告する。
+
+## Optional render materials
+
+For gs-render --reflect, give a design part a material such as `"material":"metal"` or `"material":{"preset":"glass","roughness":0.28}`. Keep reflective accessories separate if they need independent highlights. The setting travels through parts.json into v1 without baking lighting into the PLY. See [gs-render](../gs-render/SKILL.md) for presets and overrides.

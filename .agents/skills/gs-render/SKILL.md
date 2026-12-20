@@ -18,3 +18,11 @@ python scripts/render.py motion build/v1 clip.mp4 --motion examples/greeting.jso
 ```
 
 Use even video dimensions. Check decoded duration and frame count, then inspect the start, extremes and end for clipping, holes and unwanted motion. Check side and rear views for a turntable. Keep framing fixed unless the requested shot calls for camera movement. If cropped, reduce zoom or adjust pan. Preserve the source rig and PLY.
+
+## Optional reflections
+
+Use `--reflect` to infer materials from English part names in v1 or static.ply with sibling parts.json. The default render stays unchanged. For a standalone PLY the single part is called model. Add `--materials examples/materials.json` after adapting IDs, or `--environment studio.jpg` for a 2:1 equirectangular RGB reflection map. Either flag enables reflection automatically.
+
+The light vector points toward the source in world coordinates (X right, -Y front, Z up). Intensity ranges from 0 to 10. Each parts entry overrides the design material, then the global default, then name inference. Choose matte, cloth, leather, metal, eye, water or glass. A material can also be an object with preset and optional specular, roughness, fresnel and opacity multiplier, each 0 to 1. For instance use `{"default":"metal"}` for a standalone metal prop.
+
+Check glints at multiple angles. Local PCA planes follow deformation using rest neighbors. These are stylized highlights, grazing reflections and optional environment lookup, without scene ray tracing or refraction. Painted details in the same part share a material. Preserve painted shading by reducing specular or using matte.
