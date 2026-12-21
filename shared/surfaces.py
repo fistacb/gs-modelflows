@@ -51,6 +51,26 @@ def gemstone(points, part, spec, profile):
     return tint[idx]+edge[:,None]*[.68,.22,.17]
 
 
+def pleat(points, profile, spec):
+    """Periodic cloth folds, anchored at the top, in normalized profile coordinates."""
+    count = spec.get("count")
+    depth = spec.get("depth",.045)
+    wave = spec.get("wave",0.)
+    if (set(spec)-{"count","depth","wave"} or type(count)!=int or not 3<=count<=96
+            or not 0<=depth<=.15 or not 0<=wave<=.2):
+        raise ValueError("pleats: count 3..96, depth 0..0.15, wave 0..0.2")
+    x,y,z = points.T
+    cx,r,f,b = profile.fn(y).T
+    u = (y-profile.lo)/(profile.hi-profile.lo)
+    theta = np.arctan2((x-cx)/np.maximum(r,1e-6),(z-(f+b)/2)/np.maximum((f-b)/2,1e-6))
+    phase = theta*count
+    fold = np.cos(phase)
+    x += (x-cx)*depth*u*fold
+    z += (z-(f+b)/2)*depth*u*fold
+    y += wave*(profile.hi-profile.lo)*u**2*fold
+    return 1+u*(.12*np.sin(phase)+.08*fold-.06)
+
+
 def finish(cfg, part, points, step, profile=None):
     spec = part.get("surface", cfg.get("surface","plain"))
     if isinstance(spec,str):

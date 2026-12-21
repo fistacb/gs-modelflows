@@ -1,0 +1,375 @@
+{
+  "wardrobe": {
+    "default": "dress",
+    "outfits": {
+      "dress": "dress.json",
+      "jacket": "jacket.json"
+    },
+    "anchors": {
+      "chest": "torso",
+      "head": "face",
+      "neck": "neck"
+    }
+  },
+  "frame": [100, 172, 168],
+  "step": 1.05,
+  "parts": [
+    {
+      "id": "torso",
+      "bone": "chest",
+      "layer": "body",
+      "color": "465472",
+      "rows": [
+        [54, 94, 106, -5, 5],
+        [60, 82, 118, -10, 10],
+        [72, 84, 116, -12, 12],
+        [85, 88, 112, -9, 9],
+        [96, 85, 115, -11, 11],
+        [104, 84, 116, -11, 11],
+        [111, 86, 114, -10, 10]
+      ],
+      "close": [
+        "bottom"
+      ]
+    },
+    {
+      "id": "neck",
+      "bone": "neck",
+      "layer": "body",
+      "color": "ffdbbe",
+      "rows": [
+        [42, 95, 105, -5, 5],
+        [54, 94, 106, -6, 6],
+        [62, 93, 107, -6, 6]
+      ]
+    },
+    {
+      "id": "face",
+      "bone": "head",
+      "layer": "body",
+      "color": "ffdbbe",
+      "rows": [
+        [7, 98, 102, -2, 2],
+        [15, 81, 119, -17, 18],
+        [28, 77, 123, -21, 21],
+        [42, 80, 120, -18, 19],
+        [49, 88, 112, -11, 14],
+        [53, 98, 102, -3, 5]
+      ]
+    },
+    {
+      "id": "hair",
+      "bone": "head",
+      "layer": "hair",
+      "color": "483344",
+      "rows": [
+        [4, 99, 101, -1, 1],
+        [10, 82, 118, -16, 18],
+        [19, 76, 124, -22, 23],
+        [26, 75, 125, -23, 23],
+        [35, 76, 124, -23, 18],
+        [48, 77, 123, -19, 12],
+        [53, 80, 120, -16, 6]
+      ],
+      "kind": "shell",
+      "thickness": 2,
+      "inner_color": "412d39",
+      "rim_color": "513745",
+      "cut": [
+        [80, 24],
+        [95, 20],
+        [104, 27],
+        [109, 21],
+        [120, 25],
+        [119, 55],
+        [81, 55]
+      ]
+    },
+    {
+      "id": "eye_R",
+      "bone": "head",
+      "kind": "decal",
+      "layer": "face",
+      "color": "402938",
+      "host": "face",
+      "center": [91, 34],
+      "radii": [2.6, 3.6],
+      "step": 0.55,
+      "lift": 1.2
+    },
+    {
+      "id": "spark_R",
+      "bone": "head",
+      "kind": "decal",
+      "layer": "face",
+      "color": "fffdfa",
+      "host": "face",
+      "center": [90.4, 32.8],
+      "radii": [0.85, 0.9],
+      "step": 0.55,
+      "lift": 2.2
+    },
+    {
+      "id": "blush_R",
+      "bone": "head",
+      "kind": "decal",
+      "layer": "face",
+      "color": "f9ac97",
+      "host": "face",
+      "center": [86, 40],
+      "radii": [3.1, 1.35],
+      "step": 0.55,
+      "lift": 1.2
+    },
+    {
+      "id": "upper_arm_R",
+      "bone": "upper_arm_R",
+      "layer": "body",
+      "color": "465472",
+      "rows": [
+        [58, 81, 87, -3, 3],
+        [64, 73, 87, -7, 7],
+        [73, 68, 80, -6, 6],
+        [84, 63, 73, -5, 5]
+      ],
+      "close": [
+        "top",
+        "bottom"
+      ]
+    },
+    {
+      "id": "forearm_R",
+      "bone": "forearm_R",
+      "layer": "body",
+      "color": "465472",
+      "rows": [
+        [81, 64, 74, -5, 5],
+        [92, 58, 68, -5, 5],
+        [104, 53, 61, -4, 4]
+      ],
+      "close": [
+        "top",
+        "bottom"
+      ]
+    },
+    {
+      "id": "hand_R",
+      "bone": "hand_R",
+      "layer": "body",
+      "color": "ffdbbe",
+      "rows": [
+        [103, 53, 61, -4, 4],
+        [110, 49, 59, -4, 4],
+        [116, 51, 55, -2, 2]
+      ],
+      "close": [
+        "top",
+        "bottom"
+      ]
+    },
+    {
+      "id": "thigh_R",
+      "bone": "thigh_R",
+      "layer": "body",
+      "color": "465472",
+      "rows": [
+        [97, 85, 99, -8, 8],
+        [108, 83, 99, -10, 10],
+        [122, 83, 97, -8, 8],
+        [134, 83, 95, -6, 6]
+      ],
+      "close": [
+        "top",
+        "bottom"
+      ]
+    },
+    {
+      "id": "shin_R",
+      "bone": "shin_R",
+      "layer": "body",
+      "color": "465472",
+      "rows": [
+        [131, 83, 95, -6, 6],
+        [145, 82, 94, -7, 7],
+        [163, 84, 92, -5, 5]
+      ],
+      "close": [
+        "top",
+        "bottom"
+      ]
+    },
+    {
+      "id": "foot_R",
+      "bone": "foot_R",
+      "layer": "body",
+      "color": "30344c",
+      "rows": [
+        [160, 83, 93, -6, 6],
+        [167, 81, 95, -7, 13],
+        [172, 81, 95, -7, 14]
+      ],
+      "close": [
+        "top",
+        "bottom"
+      ]
+    },
+    {
+      "id": "eye_L",
+      "bone": "head",
+      "kind": "decal",
+      "layer": "face",
+      "color": "402938",
+      "host": "face",
+      "center": [109, 34],
+      "radii": [2.6, 3.6],
+      "step": 0.55,
+      "lift": 1.2
+    },
+    {
+      "id": "spark_L",
+      "bone": "head",
+      "kind": "decal",
+      "layer": "face",
+      "color": "fffdfa",
+      "host": "face",
+      "center": [109.6, 32.8],
+      "radii": [0.85, 0.9],
+      "step": 0.55,
+      "lift": 2.2
+    },
+    {
+      "id": "blush_L",
+      "bone": "head",
+      "kind": "decal",
+      "layer": "face",
+      "color": "f9ac97",
+      "host": "face",
+      "center": [114, 40],
+      "radii": [3.1, 1.35],
+      "step": 0.55,
+      "lift": 1.2
+    },
+    {
+      "id": "upper_arm_L",
+      "bone": "upper_arm_L",
+      "layer": "body",
+      "color": "465472",
+      "rows": [
+        [58, 113, 119, -3, 3],
+        [64, 113, 127, -7, 7],
+        [73, 120, 132, -6, 6],
+        [84, 127, 137, -5, 5]
+      ],
+      "close": [
+        "top",
+        "bottom"
+      ]
+    },
+    {
+      "id": "forearm_L",
+      "bone": "forearm_L",
+      "layer": "body",
+      "color": "465472",
+      "rows": [
+        [81, 126, 136, -5, 5],
+        [92, 132, 142, -5, 5],
+        [104, 139, 147, -4, 4]
+      ],
+      "close": [
+        "top",
+        "bottom"
+      ]
+    },
+    {
+      "id": "hand_L",
+      "bone": "hand_L",
+      "layer": "body",
+      "color": "ffdbbe",
+      "rows": [
+        [103, 139, 147, -4, 4],
+        [110, 141, 151, -4, 4],
+        [116, 145, 149, -2, 2]
+      ],
+      "close": [
+        "top",
+        "bottom"
+      ]
+    },
+    {
+      "id": "thigh_L",
+      "bone": "thigh_L",
+      "layer": "body",
+      "color": "465472",
+      "rows": [
+        [97, 101, 115, -8, 8],
+        [108, 101, 117, -10, 10],
+        [122, 103, 117, -8, 8],
+        [134, 105, 117, -6, 6]
+      ],
+      "close": [
+        "top",
+        "bottom"
+      ]
+    },
+    {
+      "id": "shin_L",
+      "bone": "shin_L",
+      "layer": "body",
+      "color": "465472",
+      "rows": [
+        [131, 105, 117, -6, 6],
+        [145, 106, 118, -7, 7],
+        [163, 108, 116, -5, 5]
+      ],
+      "close": [
+        "top",
+        "bottom"
+      ]
+    },
+    {
+      "id": "foot_L",
+      "bone": "foot_L",
+      "layer": "body",
+      "color": "30344c",
+      "rows": [
+        [160, 107, 117, -6, 6],
+        [167, 105, 119, -7, 13],
+        [172, 105, 119, -7, 14]
+      ],
+      "close": [
+        "top",
+        "bottom"
+      ]
+    },
+    {
+      "id": "mouth",
+      "host": "face",
+      "layer": "face",
+      "bone": "head",
+      "kind": "decal",
+      "color": "97435b",
+      "center": [100, 42],
+      "radii": [2, 1],
+      "lift": 1.2,
+      "step": 0.45
+    }
+  ],
+  "rig": {
+    "expressions": {
+      "blink": {
+        "eye_L": {
+          "scale": [1, 1, 0.12]
+        },
+        "eye_R": {
+          "scale": [1, 1, 0.12]
+        },
+        "spark_L": {
+          "scale": [1, 1, 0.12]
+        },
+        "spark_R": {
+          "scale": [1, 1, 0.12]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,105 @@
+{
+  "name": "open_coat",
+  "inventory": [
+    "coat",
+    "piping",
+    "band"
+  ],
+  "spacing": 0.016,
+  "materials": {
+    "wool": {
+      "kind": "knit",
+      "color": "a3384e",
+      "pitch": 0.082
+    },
+    "edge": {
+      "kind": "cotton",
+      "color": "ffdfb6"
+    }
+  },
+  "parts": [
+    {
+      "id": "coat",
+      "host": "chest",
+      "fit": "follow",
+      "arc": [
+        14,
+        346
+      ],
+      "profile": [
+        [
+          0.08,
+          1,
+          1
+        ],
+        [
+          0.45,
+          1.06,
+          1.1
+        ],
+        [
+          1,
+          1.03,
+          1.06
+        ],
+        [
+          1.48,
+          1.2,
+          1.2
+        ]
+      ],
+      "ease": 0.05,
+      "holes": [
+        [
+          0.225,
+          0.2,
+          0.058,
+          0.16
+        ],
+        [
+          0.775,
+          0.2,
+          0.058,
+          0.16
+        ]
+      ],
+      "material": "wool"
+    },
+    {
+      "id": "piping",
+      "host": "coat",
+      "path": [
+        [
+          0,
+          0,
+          0.01
+        ],
+        [
+          0,
+          1,
+          0.01
+        ]
+      ],
+      "radius": 0.025,
+      "material": "edge"
+    },
+    {
+      "id": "band",
+      "host": "coat",
+      "path": [
+        [
+          1,
+          0,
+          0.01
+        ],
+        [
+          1,
+          1,
+          0.01
+        ]
+      ],
+      "radius": 0.025,
+      "material": "edge"
+    }
+  ]
+}

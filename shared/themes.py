@@ -41,7 +41,9 @@ def apply_theme(design, path):
             p.update(deepcopy(style))
     palette = {k.lstrip("#").lower():v for k,v in theme.get("palette",{}).items()}
     for p in parts+cfg.get("features",[]):
-        for layer in [p,*p.get("paint",[])]:
+        # Character paint is projection metadata. Mascot paint is a list of layers.
+        paint = p.get("paint",[])
+        for layer in [p]+(paint if isinstance(paint,list) else []):
             color = layer.get("color")
             if isinstance(color,str):
                 layer["color"] = palette.get(color.lstrip("#").lower(),color)

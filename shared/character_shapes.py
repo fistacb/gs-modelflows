@@ -172,6 +172,9 @@ def caps(item, rows, step):
 
 def generate(item, rows, step, rng, hosts, sections):
     kind = item.get("kind","profile")
+    if kind=="collar":
+        from .collars import collar
+        return collar(item,step,hosts)
     paint = None
     if kind in ("profile","shell"):
         if kind=="shell":

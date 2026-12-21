@@ -91,3 +91,42 @@ python -B scripts/physics.py bake MODEL/v1 OUTPUT --project WORK --motion WORK/g
 - 材質を共有するには materials の中身を別ファイルに保存し、テーマに `"library":"library.json"` を書く。場所はテーマ基準。テーマ内の同名定義が優先される。
 - parts は部品IDを大文字小文字区別で照合。* や ? を使える。記載順に後から指定した属性を優先する。`{"use":"ice","color":"ffbb77"}` で一部だけ上書きできる。未登録名や一致しない指定はエラー。形や骨格の上書きは不可。
 - palette は最後に単色の color とマスコットの paint の色を置き換える。投影画像の画素は変換しない。surface は生成時、material は gs-render の --reflect で使用。static.ply は parts.json と一緒に保管する。人物の特殊形状に gem や yarn を直接指定せず、断面部品を選ぶ。
+
+## 衣装を交換する
+
+### 顔の補正を引き継ぐ
+
+gs-character-modeling の face_fit 指定を使う。lifts は表情変形先でも顔の曲面に沿って奥行きを補う。archive は保存済みの部品別の表情変位を優先する。対象部品と表情名を rig.expressions に残す。静的ビルドを移動するときは parts.json と static.ply に加えて face_keys.npz があれば一緒に保管する。欠落や不一致では再生成し、無補正の版に戻さない。正面・斜め・横でまばたきと開口を確認する。
+
+### 着せ替え用の素体
+
+衣装を合わせる前に --base-only の report.json で proportions.landmarks と review を確認する。頭・胴の部品端から推定した値は原画の頭頂、顎、股下と照合する。静止画だけで決めず、同じ角度で股関節と膝を曲げてから衣装を戻す。体型に合わせて骨を移動したら素体と各衣装を再ビルドし、以前のウェイトをそのまま使わない。
+
+設計に wardrobe がある場合は `python scripts/rig.py build design.json RUN --base-only` で素体を確認し、同じ設計から別の出力先に初期衣装（指定なし）または `--outfit jacket`（登録名または外部JSON）を生成する。衣装ごとに元の素体からウェイトと揺れを構築する。骨格の基準点は wardrobe.anchors で固定する。追加の骨は素体側の rig.bones に置き、衣装部品を骨の source や表情の対象にしない。袖や靴に対応する腕・足を残す。旧形式の remove はこの構成では使用不可。
+
+衣装だけの変更では report.json の wardrobe.base_sha256 と v1/rig_skeleton.json、skin_weights.npz の先頭 base_points 行を比較し、首振り・腕上げ・膝曲げで接合部を確認する。
+
+
+人物の設計JSONに `--outfit dress.json` を指定する。元の設計を保存したまま新しい出力先にビルドする。衣装の組み込み後に --theme を適用する。既に生成したPLYからは交換できない。
+
+```json
+{
+  "remove": [],
+  "parts": [{
+    "id": "vest", "color": "955080", "material": "cloth",
+    "fit": {"host":"torso","hide":true,"bands":[[0.1,1.12,1.14],[0.55,1.08,1.1],[0.95,1.15,1.16]]}
+  }]
+}
+```
+
+1. 旧形式の設計のみ remove に旧衣装の部品IDだけを列挙。同名を再利用する場合も旧部品を指定する。古いバインド・揺れグループの該当部品・衝突対象は解除される。表情の対象は削除不可。身体が衣装と一体なら先に独立した下地を用意する。
+2. fit.host は残す身体の profile ID。bands は上から順に [相対高さ,幅倍率,奥行倍率] を3段以上。0 が上端、1 が下端。範囲外では端の断面を延長する。身幅を基準にゆとりを指定し、別体格では同じ役割の host を指定する。profile と shell に対応。cut 座標・厚み・画像は元の設計単位なので必要なら調整する。固定の小物は通常部品の記法で追加できる。front/back/masks は衣装JSON基準。新しい服は既定で元絵の四面投影を受けない。
+3. hide は既定 false。true なら服の内側にある host の点を低不透明度にし、点順と衝突用の位置を保持する。襟・裾の端と前開き部分は残す。静止時の判定なので、風でめくれる裾や脱衣には使わない。audit.json の outfit.hidden と側面、背面を確認する。
+4. 未指定の bone は host から継承。同じ骨ならバインドも継承し、リグ生成時にウェイトを再計算する。関節をまたぐ場合は部品の binding に bones と必要なら blend を指定。physics は skirt、cape、fixed などのプロファイル名。既存の明示グループに新しい服を加えるときは明記する。rig.physics が false のとき物理は無効。--plan はリグ全体を置換するため衣装分も含める。関節テストと風のポーズで貫通や肌の露出を確認する。
+
+`python scripts/rig.py build design.json NEW --outfit dress.json --theme theme.json`
+
+## 脚と裾の接触
+衣装の閉じた profile に bone=root と physics=skirt を指定すると、Runtime.pose は thigh / shin 回転時に脚が裾の楕円断面を越える方向に布を広げる。脚の部品には thigh_L/R、shin_L/R を割り当てる。左右の腿を各32度前に上げ、斜めと横で cloth=False と既定値を比較する。関節ストレス検査は cloth=False でウェイトだけを検査する。補正は直立時の近似で、極端な姿勢、開いた布、布同士の接触、外部プレーヤーの再生は対象外。
+
+採寸済みの衣装は gs-character-modeling/scripts/tailor.py の合格出力を build に指定する。袖の clearance は Runtime.pose で脚の補正後に処理する。cloth=False の関節試験と、布ありの腕下げ・膝上げを別々に確認する。

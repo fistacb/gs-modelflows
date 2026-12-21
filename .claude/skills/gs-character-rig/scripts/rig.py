@@ -48,9 +48,14 @@ def skeleton(info, settings):
                 parent = link+side
     overrides = settings.get("bones", {})
     parts = info["parts"]
+    wardrobe = info.get("wardrobe",{})
     sources = {}
-    for key, p in parts.items():
-        sources.setdefault(p["bone"], key)
+    for key in wardrobe.get("base",parts):
+        sources.setdefault(parts[key]["bone"],key)
+    sources.update(wardrobe.get("anchors",{}))
+    for name,spec in overrides.items():
+        if wardrobe and spec.get("source") is not None and spec["source"] not in wardrobe["base"]:
+            raise ValueError("A joint cannot depend on clothing: "+name)
     # Infer missing trunk anchors from the torso rather than props or hair.
     ref = parts[sources.get("chest", next(iter(parts)))]["rows"]
     top, bottom = ref[0][0], ref[-1][0]
@@ -139,7 +144,7 @@ def skin(data, parts, bones, settings):
     return weights
 
 
-def expressions(data, parts, settings, out):
+def expressions(data, parts, settings, out, face=None, cache=None):
     keys = {}
     for i,(name, targets) in enumerate(settings.get("expressions",{}).items()):
         chunks = []
@@ -150,6 +155,9 @@ def expressions(data, parts, settings, out):
             center = (xyz.min(0)+xyz.max(0))/2
             scale = vector(spec.get("scale",[1,1,1]))
             delta = (xyz-center)*(scale-1)+vector(spec.get("move",[0,0,0]))
+            if face:
+                from shared.face_fit import adjust
+                delta = adjust(face,cache,name,part,xyz,delta)
             rows = np.empty(len(ids),dtype=[("id","<u4"),("delta","<f4",3)])
             rows["id"],rows["delta"] = ids,delta
             chunks.append(rows)
@@ -158,6 +166,59 @@ def expressions(data, parts, settings, out):
         rows.tofile(out/filename)
         keys[name] = dict(file=filename,records=len(rows))
     return keys
+
+
+def clear_skirts(posed, parts):
+    """Expand a closed skirt only where a posed leg exceeds its resting envelope."""
+    from scipy.ndimage import maximum_filter1d, gaussian_filter1d
+    def span(p):
+        return slice(p["start"],p["stop"])
+    legs = [span(p) for p in parts.values() if p.get("bone","").startswith(("thigh_", "shin_"))]
+    skirts = [span(p) for p in parts.values() if p.get("outfit_physics")=="skirt"
+              and p.get("kind","profile")=="profile" and p.get("bone")=="root"]
+    if not legs or not skirts:
+        return
+    limb = np.concatenate([posed[s,:3] for s in legs])
+    for s in skirts:
+        cloth = posed[s,:3]
+        lo,hi = cloth[:,2].min(),cloth[:,2].max()
+        if hi-lo < 1e-5:
+            continue
+        count = 24
+        def bins(a):
+            return np.clip(((a[:,2]-lo)*count/(hi-lo)).astype(int),0,count-1)
+        leg = limb[(limb[:,2]>=lo-.006)&(limb[:,2]<=hi)]
+        if not len(leg):
+            continue
+        idx = bins(cloth)
+        low = np.full((count,2),np.inf)
+        high = -low.copy()
+        np.minimum.at(low,idx,cloth[:,:2])
+        np.maximum.at(high,idx,cloth[:,:2])
+        ok = np.flatnonzero(high[:,0]>low[:,0])
+        if len(ok)<2:
+            continue
+        for bound in (low,high):
+            for col in range(2):
+                bound[:,col] = np.interp(np.arange(count),ok,bound[ok,col])
+        center = (low+high)/2
+        radius = np.maximum((high-low)/2,.001)
+        j = bins(leg)
+        uv = (leg[:,:2]-center[j])/radius[j]
+        rel = (cloth[:,:2]-center[idx])/radius[idx]
+        for axis in range(2):
+            for sign in (-1,1):
+                # Directional support on the ellipse, tapered at the waist.
+                hit = (np.linalg.norm(uv,axis=1)>1)&(uv[:,axis]*sign>.5)
+                if not hit.any():
+                    continue
+                excess = np.zeros(count)
+                factor = np.sqrt(np.maximum(.32,1-uv[hit,1-axis]**2))
+                np.maximum.at(excess,j[hit],uv[hit,axis]*sign/factor-1)
+                lift = gaussian_filter1d(maximum_filter1d(excess,5),1)
+                amount = np.interp((cloth[:,2]-lo)*count/(hi-lo)-.5,np.arange(count),lift)
+                amount *= np.clip((hi-cloth[:,2])/(hi-lo)*4,0,1)
+                cloth[:,axis] += sign*np.maximum(0,sign*rel[:,axis])*radius[idx,axis]*np.minimum(amount*1.09,1.5)
 
 
 class Runtime:
@@ -172,7 +233,7 @@ class Runtime:
         with np.load(folder/"skin_weights.npz",allow_pickle=False) as f:
             self.weights = f["weights"]
 
-    def pose(self, rotation=None, expression=None):
+    def pose(self, rotation=None, expression=None, cloth=True):
         result = self.base.copy()
         for key, amount in (expression or {}).items():
             if not 0 <= amount <= 1:
@@ -187,9 +248,22 @@ class Runtime:
             world = dq.compute_fk_transforms(self.bones,self.names,rotations)
             result[:,:3],result[:,13:] = dq.deform_dqs(
                 result[:,:3],result[:,13:],self.names,self.weights,world,np.ones(len(result),bool))
+            if cloth and any(k.startswith(("thigh_", "shin_")) and any(v) for k,v in rotation.items()):
+                clear_skirts(result,self.rig.get("parts",{}))
+            if cloth and any(any(v) for v in rotation.values()):
+                from shared.outfits import sleeve_clearance
+                parts = self.rig.get("parts",{})
+                for part in parts.values():
+                    spec = part.get("clearance")
+                    if not spec:
+                        continue
+                    sleeve = result[part["start"]:part["stop"],:3]
+                    skirt = np.vstack([result[parts[k]["start"]:parts[k]["stop"],:3]
+                                       for k in spec["parts"]])
+                    sleeve_clearance(skirt,sleeve,spec["margin"],correct=True)
         return result
 
-def build(source, dest, plan=None, theme=None):
+def build(source, dest, plan=None, theme=None, outfit=None, base_only=False):
     import physics
     if dest.exists():
         raise FileExistsError(dest)
@@ -197,9 +271,9 @@ def build(source, dest, plan=None, theme=None):
     if from_design:
         source_file = source
         source = dest/"static"
-        character_layers.build(source_file,source,theme=theme)
-    elif theme:
-        raise ValueError("--theme needs a design JSON")
+        character_layers.build(source_file,source,theme=theme,outfit=outfit,base_only=base_only)
+    elif theme or outfit or base_only:
+        raise ValueError("--theme, --outfit and --base-only need a design JSON")
     character_audit.read(source)
     if (source/"audit.json").exists() and read(source/"audit.json")["status"] != "passed":
         raise ValueError("Source audit failed")
@@ -220,7 +294,18 @@ def build(source, dest, plan=None, theme=None):
     write(out/"rig_skeleton.json",dict(bones=bones))
     write(out/"layers.json",info["layers"])
     np.savez_compressed(out/"skin_weights.npz",bone_names=list(bones),weights=w)
-    keys = expressions(data,parts,cfg,out)
+    face = info.get("face_fit")
+    cache = {}
+    if face and face["keys"]:
+        archive = source/"face_keys.npz"
+        if hashlib.sha256(archive.read_bytes()).hexdigest()!=face["keys_sha256"]:
+            raise ValueError("Stale face keys")
+        with np.load(archive,allow_pickle=False) as f:
+            cache = dict(f)
+        for name,targets in face["keys"].items():
+            if set(targets)-set(cfg.get("expressions",{}).get(name,{})):
+                raise ValueError("Missing approved expression targets: "+name)
+    keys = expressions(data,parts,cfg,out,face,cache)
     write(out/"expressions.json",dict(sha256=sha,frame=info["frame"],parts=parts,keys=keys))
     write(out/"meta.json",dict(master_sha256=sha,points=len(data)))
     write(dest/"rig_plan.json",cfg)
@@ -245,6 +330,16 @@ def build(source, dest, plan=None, theme=None):
     if any(r["outside"] for r in results):
         raise ValueError("Unrelated points moved: inspect stress.json")
     motion = cfg.get("physics",{})
+    if motion is not False and not plan and any("outfit_physics" in p for p in parts.values()):
+        groups = motion.get("groups",{}).copy()
+        infer = not groups
+        for key,p in parts.items():
+            kind = p.get("outfit_physics",physics.category(key) if infer else "fixed")
+            if kind!="fixed":
+                if key in groups:
+                    raise ValueError("Outfit physics group collision: "+key)
+                groups[key] = dict(profile=kind,parts=[key])
+        motion = dict(motion,groups=groups) if groups else False
     prepared = False
     if motion is not False and (motion.get("groups") or any(physics.category(p)!="fixed" for p in parts)):
         if "colliders" not in motion:
@@ -263,6 +358,10 @@ def build(source, dest, plan=None, theme=None):
         shutil.copyfile(source/"preview.png",dest/"preview.png")
     else:
         preview(data,dest/"preview.png")
+    if "wardrobe" in info:
+        from shared.proportions import measure as body_measure
+        report["wardrobe"] = info["wardrobe"]
+        report["proportions"] = body_measure(info,bones,info["wardrobe"].get("proportions"))
     write(dest/"report.json",report)
     print(json.dumps(report,ensure_ascii=False))
 
@@ -272,6 +371,9 @@ if __name__ == "__main__":
     subs = parser.add_subparsers(dest="op",required=True)
     make = subs.add_parser("build")
     make.add_argument("--theme",type=Path)
+    mode = make.add_mutually_exclusive_group()
+    mode.add_argument("--outfit",type=Path)
+    mode.add_argument("--base-only",action="store_true")
     make.add_argument("source",type=Path)
     make.add_argument("output",type=Path)
     make.add_argument("--plan",type=Path,help="Replace the design's rig object")
@@ -281,7 +383,7 @@ if __name__ == "__main__":
     pose.add_argument("output",type=Path)
     args = parser.parse_args()
     if args.op=="build":
-        build(args.source,args.output,args.plan,args.theme)
+        build(args.source,args.output,args.plan,args.theme,args.outfit,args.base_only)
     else:
         posed = Runtime(args.v1).pose(**read(args.controls))
         image = args.output.with_suffix(".png")

@@ -40,13 +40,19 @@ class CharacterRig(unittest.TestCase):
             (root/"theme.json").write_text(json.dumps({"parts":{"cape":{"surface":{"type":"yarn","pitch":14}}}}))
             rig=dict(bindings={"sleeve":{"bones":["upper_arm_L","forearm_L"]}},
                      expressions={"blink":{"eye":{"scale":[1,1,.1]}}})
-            config=dict(frame=[50,98,95],parts=parts,step=1.8,rig=rig)
+            config=dict(frame=[50,98,95],parts=parts,step=1.8,rig=rig,
+                        face_fit=dict(host="head",lifts=dict(eye=.6)))
             (root/"design.json").write_text(json.dumps(config))
-            run("rig.py","build","design.json","result","--theme","theme.json")
+            outfit = {"remove":["cape"],"parts":[dict(id="cape",color="a85030",physics="cape",
+                      fit=dict(host="chest",hide=True,bands=[[0,1.2,1.2],[.6,1.3,1.3],[1.5,1.4,1.4]]))]}
+            (root/"outfit.json").write_text(json.dumps(outfit))
+            run("rig.py","build","design.json","result","--theme","theme.json","--outfit","outfit.json")
             out=root/"result"
             def load(name):
                 return json.loads((out/name).read_text())
             self.assertEqual((out/"static/static.ply").read_bytes(),(out/"v1/master.ply").read_bytes())
+            self.assertGreater(load("static/audit.json")["outfit"]["hidden"]["chest"],0)
+            self.assertAlmostEqual(load("static/audit.json")["face_fit"]["eye"]["after"],.6,places=4)
             self.assertTrue(load("report.json")["physics"])
             self.assertFalse(load("report.json")["inactive"])
             self.assertIn("cape",load("physics/physics.json")["groups"])

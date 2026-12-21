@@ -88,16 +88,13 @@ def part_rows(item, load):
     return measure(front, side, heights, item["origin"], item["facing"]), "measured"
 
 
-def build(config, output, before=None, allow=(), theme=None):
+def build(config, output, before=None, allow=(), theme=None, outfit=None, base_only=False):
     import character_audit as audit
     if allow and not before:
         raise ValueError("--allow requires --before")
     baseline = audit.read(before) if before else None
     review = {"depth": {}, "front_without_back": [], "textures": {}, "deviations": []}
     cfg = json.loads(config.read_text(encoding="utf-8-sig"))
-    if theme:
-        from shared.themes import apply_theme
-        cfg = apply_theme(cfg,theme)
     cx, floor, unit = cfg["frame"]
     if not np.isfinite(cfg["frame"]).all() or unit <= 0:
         raise ValueError("invalid frame")
@@ -107,6 +104,19 @@ def build(config, output, before=None, allow=(), theme=None):
         with Image.open(config.parent / name) as im:
             return np.array(im.convert(mode))
 
+    from shared.wardrobe import select, check_rig
+    outfit, wardrobe = select(cfg,config,outfit,base_only)
+    cover, profiles = {}, {}
+    if outfit:
+        from shared.outfits import dress, covered
+        cover, profiles = dress(cfg,outfit,lambda item: part_rows(item,load)[0],wardrobe)
+        review["outfit"] = {"hidden":{}, "profiles":profiles}
+    if wardrobe:
+        check_rig(cfg,wardrobe)
+        review["wardrobe"] = wardrobe
+    if theme:
+        from shared.themes import apply_theme
+        cfg = apply_theme(cfg,theme)
     hosts, measured, masks, finishes = {}, {}, [], {}
     for item in cfg["parts"]:
         if item.get("kind","profile") in ("shell","profile"):
@@ -149,14 +159,31 @@ def build(config, output, before=None, allow=(), theme=None):
                 colors += (tex[:, :3] - colors) * alpha
         if item.get("kind","profile")=="profile":
             gain = finish(cfg,item,q,step,hosts[name])
+            if "pleats" in item:
+                from shared.surfaces import pleat
+                folds = pleat(q,hosts[name],item["pleats"])
+                gain = folds if gain is None else gain*folds.reshape((len(q),)+(1,)*(gain.ndim-1))
             if gain is not None:
                 finishes[name] = gain
+        elif item.get("kind")=="shell" and "surface" in item:
+            # Keep lining and cut edges intact; displace only the exterior.
+            outer = q[writable]
+            gain = finish(cfg,item,outer,step,hosts[name])
+            if gain is not None:
+                q[writable] = outer
+                full = np.ones((len(q),)+gain.shape[1:])
+                full[writable] = gain
+                finishes[name] = full
         elif "surface" in item and item["surface"]!="plain":
             raise ValueError("Explicit surface requires profile: "+name)
         data = np.zeros((len(q), 17), "<f4")
         data[:, :3] = np.column_stack([x-cx, -z, floor-y]) / unit
         data[:, 6:9] = (colors/255 - .5) / .28209479
         data[:, 9] = np.log(49)
+        if name in cover:
+            hidden = covered(q,cover[name],hosts,step)
+            data[hidden,9] = -20
+            review["outfit"]["hidden"][name] = int(hidden.sum())
         data[:, 10:13] = np.log(.77 * step / unit)
         data[:, 13] = 1
         if not len(data) or not np.isfinite(data).all():
@@ -167,26 +194,86 @@ def build(config, output, before=None, allow=(), theme=None):
                            hash=hashlib.sha256(data.tobytes()).hexdigest(), rows=rows)
         if "kind" in item:
             parts[name]["kind"] = item["kind"]
+        if name in profiles:
+            parts[name]["outfit_physics"] = profiles[name]
         if "material" in item:
             parts[name]["material"] = item["material"]
         blocks.append(data)
         start += len(data)
     cloud = np.vstack(blocks)
     if "projection" in cfg:
-        review["projection"] = project(cloud,cfg,parts,np.concatenate(masks),load)
+        # Outfit silhouettes must not alter base texture ownership.
+        nbase = len(wardrobe["base"]) if wardrobe else len(parts)
+        stop = sum(map(len,blocks[:nbase]))
+        source = dict(cfg,parts=cfg["parts"][:nbase])
+        body = {item["id"]:parts[item["id"]] for item in source["parts"]}
+        review["projection"] = project(cloud[:stop],source,body,np.concatenate(masks[:nbase]),load)
         for part in parts.values():
             part["hash"] = hashlib.sha256(cloud[part["start"]:part["stop"]].tobytes()).hexdigest()
+    for item,mask in zip(cfg["parts"],masks):
+        if "tint_from" not in item:
+            continue
+        part = parts[item["id"]]
+        block = cloud[part["start"]:part["stop"]]
+        ref = rgb(item["tint_from"])
+        target = rgb(item["color"])
+        luma = np.array([.2126,.7152,.0722])
+        if ref.shape!=(3,) or ref@luma<1:
+            raise ValueError("tint_from requires a nonblack reference color")
+        old = (block[mask,6:9]*.28209479+.5)*255
+        ratio = np.clip((old@luma)/(ref@luma),.24,1.65)
+        ratio[np.max(abs(old-target),axis=1)<.01] = 1
+        block[mask,6:9] = (np.clip(ratio[:,None]*target/255,0,1)-.5)/.28209479
+        part["hash"] = hashlib.sha256(block.tobytes()).hexdigest()
     for name,gain in finishes.items():
         part = parts[name]
         block = cloud[part["start"]:part["stop"]]
         rgb01 = block[:,6:9]*.28209479+.5
         block[:,6:9] = ((rgb01*gain.reshape(len(block),-1)).clip(0,1)-.5)/.28209479
         part["hash"] = hashlib.sha256(block.tobytes()).hexdigest()
+    face_meta,face_keys = {},{}
+    if "face_fit" in cfg:
+        from shared.face_fit import prepare
+        host = next((p for p in cfg["parts"] if p["id"]==cfg["face_fit"]["host"]),None)
+        if host is None:
+            raise ValueError("Unknown face host")
+        face_meta,face_keys,review["face_fit"] = prepare(cfg,config.parent,parts,cloud,host,sections)
+    elif wardrobe:
+        # Warn only. A protruding part may be intentional.
+        head = wardrobe["anchors"]["head"]
+        if head in hosts:
+            checks = {}
+            for targets in cfg.get("rig",{}).get("expressions",{}).values():
+                for name in targets:
+                    if name==head or parts[name]["bone"]!=parts[head]["bone"]:
+                        continue
+                    a = cloud[parts[name]["start"]:parts[name]["stop"]]
+                    gap = -unit*a[:,1]-hosts[head].front(cx+unit*a[:,0],floor-unit*a[:,2],False)
+                    if gap.max()>.05*max(r[2]-r[1] for r in parts[head]["rows"]):
+                        checks[name] = float(gap.max())
+            if checks:
+                review["face_review"] = checks
+    if wardrobe:
+        n = parts[wardrobe["base"][-1]]["stop"]
+        neutral = cloud[:n].copy()
+        neutral[:,9] = np.log(49)
+        wardrobe["base_points"] = n
+        wardrobe["base_sha256"] = hashlib.sha256(neutral.tobytes()).hexdigest()
+        wardrobe["garments"] = list(parts)[len(wardrobe["base"]):]
+        from shared.proportions import measure as body_measure
+        if "proportions" in cfg:
+            wardrobe["proportions"] = cfg["proportions"]
+        review["proportions"] = body_measure(dict(parts=parts,frame=cfg["frame"],
+            wardrobe=wardrobe,rig=cfg.get("rig",{})),spec=cfg.get("proportions"))
     payload = splat_ply_bytes(cloud)
     output.mkdir(parents=True, exist_ok=False)
     (output / "static.ply").write_bytes(payload)
+    if face_keys:
+        path = output/"face_keys.npz"
+        np.savez_compressed(path,**face_keys)
+        face_meta["keys_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
     (output / "parts.json").write_text(json.dumps(dict(frame=cfg["frame"], parts=parts,
-        layers=layers, rig=cfg.get("rig", {})), ensure_ascii=False, indent=2), encoding="utf8")
+        layers=layers, rig=cfg.get("rig", {}), **({"face_fit":face_meta} if face_meta else {}), **({"wardrobe":wardrobe} if wardrobe else {})), ensure_ascii=False, indent=2), encoding="utf8")
 
 
     report = output / "audit.json"
@@ -212,5 +299,8 @@ if __name__ == "__main__":
     parser.add_argument("--before", type=Path)
     parser.add_argument("--allow", nargs="+", default=[])
     parser.add_argument("--theme", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--outfit", type=Path)
+    mode.add_argument("--base-only", action="store_true")
     args = parser.parse_args()
-    build(args.config, args.output, args.before, args.allow, args.theme)
+    build(args.config, args.output, args.before, args.allow, args.theme, args.outfit, args.base_only)
