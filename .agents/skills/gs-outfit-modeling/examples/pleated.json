@@ -1,0 +1,261 @@
+{
+  "name": "pleated",
+  "inventory": [
+    "top",
+    "sleeve",
+    "cuff",
+    "skirt",
+    "border",
+    "belt",
+    "neckline",
+    "placket",
+    "laceHem"
+  ],
+  "spacing": 0.017,
+  "materials": {
+    "cotton": {
+      "kind": "cotton",
+      "color": "ffefd7"
+    },
+    "gold": {
+      "kind": "metal",
+      "color": "f8c778"
+    },
+    "denim": {
+      "kind": "denim",
+      "color": "385689",
+      "pitch": 0.067
+    },
+    "leather": {
+      "kind": "leather",
+      "color": "693c39"
+    },
+    "lace": {
+      "color": "fffbeb",
+      "kind": "lace",
+      "pitch": 0.08
+    }
+  },
+  "parts": [
+    {
+      "id": "top",
+      "host": "chest",
+      "profile": [
+        [
+          0,
+          1,
+          1
+        ],
+        [
+          0.42,
+          1.02,
+          1.03
+        ],
+        [
+          1.06,
+          1,
+          1
+        ]
+      ],
+      "ease": 0.025,
+      "material": "cotton"
+    },
+    {
+      "id": "sleeve",
+      "pair": true,
+      "host": "upper_arm",
+      "profile": [
+        [
+          0.18,
+          1,
+          1
+        ],
+        [
+          0.55,
+          1.38,
+          1.4
+        ],
+        [
+          0.89,
+          1,
+          1
+        ]
+      ],
+      "folds": [
+        10,
+        0.04,
+        0.01
+      ],
+      "ease": 0.04,
+      "material": "cotton"
+    },
+    {
+      "id": "cuff",
+      "host": "sleeve",
+      "pair": true,
+      "path": [
+        [
+          0,
+          0.94,
+          0.012
+        ],
+        [
+          1,
+          0.94,
+          0.012
+        ]
+      ],
+      "radius": 0.019,
+      "material": "gold",
+      "density_step": 0.65
+    },
+    {
+      "id": "skirt",
+      "host": "chest",
+      "bone": "root",
+      "fit": "flare",
+      "profile": [
+        [
+          0.9,
+          1.12,
+          0.95
+        ],
+        [
+          1.48,
+          1.85,
+          1.52
+        ],
+        [
+          2.16,
+          2.62,
+          2.12
+        ]
+      ],
+      "folds": [
+        18,
+        0.043,
+        0.022
+      ],
+      "physics": "skirt",
+      "material": "denim",
+      "clear": [
+        "chest",
+        "thigh_L",
+        "thigh_R"
+      ]
+    },
+    {
+      "id": "border",
+      "host": "skirt",
+      "path": [
+        [
+          0,
+          0.94,
+          0.01
+        ],
+        [
+          1,
+          0.94,
+          0.01
+        ]
+      ],
+      "radius": 0.012,
+      "material": "gold",
+      "density_step": 0.6
+    },
+    {
+      "id": "belt",
+      "host": "skirt",
+      "path": [
+        [
+          0,
+          0.085,
+          0.025
+        ],
+        [
+          1,
+          0.085,
+          0.025
+        ]
+      ],
+      "radius": 0.065,
+      "height": 0.024,
+      "material": "leather"
+    },
+    {
+      "id": "neckline",
+      "host": "top",
+      "path": [
+        [
+          0,
+          0.06,
+          0.01
+        ],
+        [
+          1,
+          0.06,
+          0.01
+        ]
+      ],
+      "radius": 0.023,
+      "material": "gold",
+      "density_step": 0.65
+    },
+    {
+      "id": "placket",
+      "host": "top",
+      "path": [
+        [
+          0.5,
+          0.07,
+          0.012
+        ],
+        [
+          0.5,
+          0.93,
+          0.012
+        ]
+      ],
+      "radius": 0.022,
+      "height": 0.013,
+      "material": "leather",
+      "density_step": 0.65
+    },
+    {
+      "id": "laceHem",
+      "host": "chest",
+      "bone": "root",
+      "fit": "flare",
+      "profile": [
+        [
+          2.07,
+          2.42,
+          1.88
+        ],
+        [
+          2.28,
+          2.72,
+          2.18
+        ]
+      ],
+      "clear": [
+        "thigh_L",
+        "thigh_R"
+      ],
+      "folds": [
+        28,
+        0.045,
+        0.032
+      ],
+      "material": "lace",
+      "physics": "skirt"
+    }
+  ],
+  "keep_bones": [
+    "head",
+    "foot_L",
+    "foot_R",
+    "shin_R",
+    "shin_L"
+  ]
+}

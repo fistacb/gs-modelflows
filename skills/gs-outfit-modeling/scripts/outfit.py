@@ -91,7 +91,25 @@ def sample_profile(item, body, length, step, waist):
             radius = np.ptp(body[:,[0,2]],axis=0)*.5
         elif mode=="flare":
             radius = np.array([waist,waist])*.5
-        measured.append(np.r_[mid,radius*shape(t)+pad])
+        radii = radius*shape(t)+pad
+        if "body_depth" in item:
+            spec = item["body_depth"]
+            front = float(spec.get("front",item.get("ease",.02)))
+            back = float(spec.get("back",item.get("ease",.02)))
+            thickness = float(spec.get("thickness",.01))
+            if not all(np.isfinite(v) and v>=0 for v in (front,back,thickness)):
+                raise ValueError("Depth allowances must be nonnegative")
+            # All Z measurements are in the local bone frame, including toes.
+            lower = pts[:,1].min()-(back+thickness)*waist
+            upper = pts[:,1].max()+(front+thickness)*waist
+            if spec.get("volume"):
+                # Union the two intervals: preserve a designed toe box or puff
+                # even when the measured slice is off the section's axis.
+                lower = min(lower,mid[1]-radii[1])
+                upper = max(upper,mid[1]+radii[1])
+            mid[1] = (lower+upper)*.5
+            radii[1] = (upper-lower)*.5
+        measured.append(np.r_[mid,radii])
     return PchipInterpolator(guide, measured), h
 
 
@@ -134,6 +152,18 @@ def clear_profile(profile, heights, obstacles, item, waist, step):
 def surface(item, frame, step, waist, obstacles, report):
     origin, basis, length, body = frame
     profile, heights = sample_profile(item,body,length,step,waist)
+    if "body_depth" in item:
+        samples = np.linspace(heights[0],heights[-1],17)
+        _,z,_,rz = profile(samples).T
+        report["depth_before_clearance"] = np.column_stack((samples,z-rz,z+rz)).tolist()
+    pleats = item.get("pleats")
+    if pleats is not None:
+        count = pleats.get("count")
+        depth,wave = pleats.get("depth",.045),pleats.get("wave",0.)
+        if (set(pleats)-{"count","depth","wave"} or type(count)!=int or not 3<=count<=96
+                or not 0<=depth<=.15 or not 0<=wave<=.2 or any(k in item for k in ("folds","gather","twist"))):
+            raise ValueError("Use anchored pleats or folds, not both")
+        item = dict(item,folds=[count,depth,wave])
     if obstacles is not None:
         local = (obstacles-origin)@basis.T
         local[:,1] /= length
@@ -157,13 +187,47 @@ def surface(item, frame, step, waist, obstacles, report):
         a0,a1 = edges(v) if edges else (start,end)
         angle = a0+u*(a1-a0)
         t = lo+(hi-lo)*v
+        if "hem_lift" in item:
+            chord,lift = np.asarray(item["hem_lift"],float).T
+            t = t-v**3*np.interp(abs(np.sin(angle)),chord,lift)
         mx,mz,rx,rz = profile(t).T
         phase = angle*count+item.get("twist",0)*v
         fold = np.cos(phase)
-        gain = 1+amp*fold
-        a = t*length+wave*waist*fold
+        if "gather" in item:
+            positions, weights = np.asarray(item["gather"],float).T
+            if (positions[0]!=0 or positions[-1]!=1 or np.any(np.diff(positions)<=0)
+                    or not np.all((weights>=0)&(weights<=1))):
+                raise ValueError("Expected ordered gather weights from 0 to 1")
+            fold = fold*np.interp(v,positions,weights)
+        if pleats is not None:
+            gain = 1+amp*v*fold
+            a = t*length+wave*(hi-lo)*length*v**2*fold
+        else:
+            gain = 1+amp*fold
+            a = t*length+wave*waist*fold
         return np.stack([mx+rx*np.sin(angle)*gain,a,mz+rz*np.cos(angle)*gain],axis=-1)@basis+origin
     point.edges = edges
+    return point
+
+
+def mounted(spec, host, waist):
+    """Rounded accessory in wearer coordinates, attached at a parent UV."""
+    u,v = spec["at"]
+    size = np.asarray(spec["size"],float)
+    power = spec.get("roundness",.75)
+    if not (0<=u<=1 and 0<=v<=1 and size.shape==(3,) and np.all(size>0)
+            and .2<=power<=1):
+        raise ValueError("Invalid accessory dimensions or anchor")
+    origin = host(np.array([u]),np.array([v]))[0]+waist*np.array(spec.get("offset",[0,0,0]))
+    turn = Rotation.from_euler("xyz",spec.get("rotate",[0,0,0]),degrees=True).as_matrix()
+    def point(u,v):
+        a = (u-.5)*2*np.pi
+        h = (v-.5)*np.pi
+        q = np.stack([np.sin(a)*np.cos(h),np.sin(h),np.cos(a)*np.cos(h)],axis=1)
+        # Radial superellipsoid mapping avoids pole spikes at sharp exponents.
+        q /= np.linalg.norm(q,ord=2/power,axis=1)[:,None]
+        q[:,1] *= 1+spec.get("taper",0)*q[:,0]
+        return origin+(q*size*waist*.5)@turn.T
     return point
 
 
@@ -245,7 +309,10 @@ def sample(point, item, step, waist, mat, folder):
     p = point(u,v)
     du = point(u+1e-5,v)-point(u-1e-5,v)
     dv = point(u,v+1e-5)-point(u,v-1e-5)
-    normal = unit(np.cross(du,dv))
+    cross = np.cross(du,dv)
+    normal = unit(cross)
+    if item.get("_stack_frame"):
+        normal = cross/np.maximum(norm(cross)[...,None],1e-18)
     tangent = unit(du)
     if np.any(norm(normal)<.99):
         raise ValueError("Degenerate tangent frame")
@@ -269,6 +336,12 @@ def sample(point, item, step, waist, mat, folder):
     rng = np.random.default_rng(0)
     tone += rng.normal(0,dict(cotton=.025,leather=.035,rubber=.008).get(kind,0),len(p))
     folds = item.get("folds")
+    if "pleats" in item:
+        left,right = np.deg2rad(item.get("arc",[-180,180]))
+        if getattr(point,"edges",None):
+            left,right = point.edges(v)
+        phase = (left+u*(right-left))*item["pleats"]["count"]
+        tone *= 1+v*(.12*np.sin(phase)+.08*np.cos(phase)-.06)
     if folds:
         left,right = np.deg2rad(item.get("arc",[-180,180]))
         if getattr(point,"edges",None):
@@ -278,6 +351,9 @@ def sample(point, item, step, waist, mat, folder):
     if kind in ("metal","leather"):
         tone += (.5 if kind=="metal" else .11)*np.clip(normal@unit(np.array([.35,-.25,1.])),0,1)**18
     color = pigment(p/waist,dict(color=mat["color"],kind="metal" if kind=="metal" else "solid"),rng)
+    if "drawing_color" in item:
+        from measure_drawing import paint
+        paint(color,u,v,item["drawing_color"])
     for patch in item.get("strips",[]):
         panel_strip(color,u,v,patch,folder)
     if "print" in item:
@@ -352,7 +428,15 @@ def build(src, design, out):
     base = wardrobe["base"]
     parts = meta["parts"]
     restored = {}
-    for k in base:
+    replace = cfg.get("replace_only")
+    if replace is not None:
+        if not isinstance(replace,list) or not replace or len(set(replace))!=len(replace):
+            raise ValueError("List explicit garment names to replace")
+        if any(cfg.get(k) for k in ("keep","keep_bones","refit_keep")):
+            raise ValueError("Partial replacement protects all other parts")
+        if not set(replace)<=set(parts)-set(base):
+            raise ValueError("Only existing garments may be replaced")
+    for k in (base if replace is None else []):
         hidden = blocks[k][:,9] == -20
         if hidden.any():
             blocks[k] = blocks[k].copy()
@@ -373,6 +457,8 @@ def build(src, design, out):
     keep.update(k for k,p in parts.items() if p["bone"] in cfg.get("keep_bones",[]))
     if not keep<=set(parts):
         raise ValueError("Unknown retained part")
+    if replace is not None:
+        keep = set(parts)-set(replace)
     adjusted = {}
     if cfg.get("refit_keep"):
         from refit import warp_parts
@@ -391,6 +477,9 @@ def build(src, design, out):
             motion["groups"] = {k:g for k,g in motion["groups"].items() if set(g["parts"])<=keep}
         if "colliders" in motion:
             motion["colliders"] = [k for k in motion["colliders"] if k in keep]
+    if replace is not None:
+        meta_order = list(parts)
+        original_layers = {k:list(v) for k,v in meta["layers"].items()}
     meta["parts"] = parts = {k:v for k,v in parts.items() if k in keep}
     layers = meta["layers"]
     for key,ids in layers.items():
@@ -409,7 +498,11 @@ def build(src, design, out):
             if name in parts:
                 raise ValueError("Part collision: "+name)
             record = {}
-            if "path" in item:
+            if "mount" in item:
+                host = item["host"]+suffix
+                point = mounted(item["mount"],surfaces[host],waist)
+                bone = parts[host]["bone"]
+            elif "path" in item:
                 if min(item["radius"],item.get("height",1))<=0:
                     raise ValueError("Invalid trim radius")
                 host = item["host"]+suffix
@@ -429,7 +522,7 @@ def build(src, design, out):
             pitch = step*item.get("density_step",1)
             if not step*.1<=pitch<=step*4:
                 raise ValueError("Invalid sampling multiplier")
-            q,data = sample(point,item,pitch,waist,material,design.parent)
+            q,data = sample(point,dict(item,_stack_frame=True) if cfg.get("stacks") else item,pitch,waist,material,design.parent)
             data[:,:3] = (q[:,[0,2,1]]-[cx,0,floor])*[1,-1,-1]/scale
             data[:,10:13] = np.log(np.array([.74,.74,.32 if cfg.get("anisotropic") else .74])*pitch/scale)
             if not np.isfinite(data).all():
@@ -444,9 +537,27 @@ def build(src, design, out):
             blocks[name] = data
             groups[group].append(name)
             records[name] = dict(**record,points=len(q),bounds=[q.min(0).tolist(),q.max(0).tolist()])
+    if replace is not None:
+        if set(records)!=set(replace):
+            raise ValueError("Replacement must regenerate exactly the requested parts")
+        # Preserve the original index order and layer membership.
+        parts = meta["parts"] = {k:parts[k] for k in meta_order}
+        layers = meta["layers"] = original_layers
     missing = sorted(set(expected)-groups.keys())
     if missing:
         raise ValueError("Missing inventory: "+", ".join(missing))
+    if cfg.get("stacks"):
+        from stack_fit import fit
+        for n in records:
+            records[n]["surface_material"] = parts[n]["material"]
+        changed,stack_report = fit(cfg,blocks,groups,records,meta["frame"],waist,anchors,
+            lambda host: frame_for(host,measurements,anchors,blocks,meta["frame"]))
+        for n in changed:
+            q = xyz(blocks[n],meta["frame"])
+            records[n]["bounds"] = [q.min(0).tolist(),q.max(0).tolist()]
+            x,y,z = q.T
+            parts[n]["rows"] = [[float(y[i].mean()),float(x[i].min()),float(x[i].max()),
+                float(z[i].min()),float(z[i].max())] for i in np.array_split(y.argsort(),15)]
     start = 0
     for i,(name,p) in enumerate(parts.items()):
         block = blocks[name]
@@ -456,6 +567,8 @@ def build(src, design, out):
     out.mkdir(parents=True,exist_ok=False)
     if (src/"face_keys.npz").exists():
         shutil.copyfile(src/"face_keys.npz",out/"face_keys.npz")
+    if cfg.get("stacks"):
+        write(out/"stack.json",stack_report)
     write(out/"parts.json",meta)
     (out/"static.ply").write_bytes(splat_ply_bytes(np.vstack([blocks[k] for k in parts])))
     _,check = load(out)

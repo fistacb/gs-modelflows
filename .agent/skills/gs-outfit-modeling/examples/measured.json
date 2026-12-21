@@ -1,0 +1,131 @@
+{
+  "name": "measured",
+  "inventory": [
+    "mantle",
+    "cord"
+  ],
+  "materials": {
+    "cloth": {
+      "color": "923546",
+      "kind": "cotton"
+    },
+    "edge": {
+      "color": "edb659",
+      "kind": "metal"
+    }
+  },
+  "parts": [
+    {
+      "id": "mantle",
+      "material": "cloth",
+      "bone": "root",
+      "views": {
+        "front": {
+          "size": [
+            300,
+            200
+          ],
+          "anchors": {
+            "top": 0,
+            "waist": 100
+          },
+          "span": 80,
+          "polygon": [
+            [
+              75,
+              10
+            ],
+            [
+              225,
+              10
+            ],
+            [
+              200,
+              100
+            ],
+            [
+              264,
+              185
+            ],
+            [
+              36,
+              185
+            ],
+            [
+              100,
+              100
+            ]
+          ]
+        },
+        "side": {
+          "size": [
+            200,
+            200
+          ],
+          "anchors": {
+            "top": 0,
+            "waist": 100
+          },
+          "span": 64,
+          "polygon": [
+            [
+              49,
+              10
+            ],
+            [
+              151,
+              10
+            ],
+            [
+              142,
+              100
+            ],
+            [
+              184,
+              185
+            ],
+            [
+              16,
+              185
+            ],
+            [
+              58,
+              100
+            ]
+          ]
+        }
+      },
+      "folds": [
+        12,
+        0.025,
+        0.007
+      ],
+      "gather": [
+        [
+          0,
+          0
+        ],
+        [
+          0.55,
+          0.1
+        ],
+        [
+          1,
+          1
+        ]
+      ],
+      "arc": [
+        18,
+        342
+      ],
+      "trims": [
+        {
+          "id": "cord",
+          "at": 0.98,
+          "radius": 0.014,
+          "material": "edge"
+        }
+      ]
+    }
+  ]
+}

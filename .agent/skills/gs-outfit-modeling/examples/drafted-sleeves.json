@@ -1,0 +1,95 @@
+{
+  "name": "bell",
+  "spacing": 0.017,
+  "guides": {
+    "arm": {
+      "seam": "start",
+      "anchors": {
+        "start": 0,
+        "end": 100
+      },
+      "span": 40
+    }
+  },
+  "materials": {
+    "cloth": {
+      "kind": "cotton",
+      "color": "33665d"
+    },
+    "edge": {
+      "kind": "cotton",
+      "color": "ffdaa5"
+    }
+  },
+  "inventory": [
+    "bell",
+    "innerCuff"
+  ],
+  "parts": [
+    {
+      "id": "bell",
+      "material": "cloth",
+      "host": "forearm",
+      "pair": true,
+      "draft": {
+        "guide": "arm",
+        "bands": [
+          [
+            0,
+            0,
+            54
+          ],
+          [
+            38,
+            0,
+            61
+          ],
+          [
+            82,
+            0,
+            95
+          ]
+        ],
+        "freedom": 0.65,
+        "repeat": {
+          "visible": 6,
+          "relief": 6,
+          "swing": 4
+        }
+      }
+    },
+    {
+      "id": "innerCuff",
+      "material": "edge",
+      "host": "forearm",
+      "pair": true,
+      "draft": {
+        "guide": "arm",
+        "bands": [
+          [
+            62,
+            0,
+            88
+          ],
+          [
+            80,
+            0,
+            99
+          ],
+          [
+            97,
+            0,
+            112
+          ]
+        ],
+        "freedom": 0.65,
+        "repeat": {
+          "visible": 6,
+          "relief": 6,
+          "swing": 4
+        }
+      },
+      "sewn_under": "bell"
+    }
+  ]
+}

@@ -106,8 +106,9 @@ def install_global(target: str, force: bool = False, names=SKILL_NAMES) -> None:
                         shutil.copy2(SKILLS_SRC / "gs-character-rig" / "scripts" / helper,
                                      dst / "scripts" / helper)
                 if name == "gs-outfit-modeling":
-                    modules.append("materials.py")
-                    for helper in ("character_layers.py", "character_audit.py", "tailor.py", "refit.py"):
+                    shutil.copy2(REPO_ROOT / "quality_cycles.py", dst / "scripts" / "quality_cycles.py")
+                    modules.extend(["materials.py","gaussian_preview.py"])
+                    for helper in ("character_layers.py", "character_audit.py", "tailor.py", "refit.py", "preserve_base.py"):
                         shutil.copy2(SKILLS_SRC / "gs-character-modeling" / "scripts" / helper,
                                      dst / "scripts" / helper)
                 if name in ("gs-character-rig", "gs-render"):

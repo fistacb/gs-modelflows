@@ -36,3 +36,7 @@ Run `python check_env.py` first to inspect environment readiness. See `docs/SETU
 - Never hardcode user-specific absolute paths or character-specific constants into scripts.
 - Keep all generated `.ply`, `.stl`, `.blend`, `.png`, `.gif`, `.mp4`, and temporary frames inside a gitignored `work/<character>/` directory.
 - When editing any file under `skills/`, run `python install_skills.py --sync-repo` to keep `.agents/skills/`, `.claude/skills/`, and `.agent/skills/` synchronized.
+
+## Experimental modeling quality workflow
+
+When testing autonomous modeling or skill corrections in this development worktree, share one budget across the whole answer. Initial implementation/generation, inspection, and ordinary tests are free. Before each correction batch, run python quality_cycles.py RESPONSE_ID BATCH_ID from the repository root. Keep the same response ID and database across all stages, configuration changes and retries. Use a fresh batch ID for each round of changes plus verification. Group related fixes together. Start a fresh response ID only after a new user request. If reservation fails, do not begin that batch. Stop after three rounds or earlier when no improvement is expected. Keep the best verified result separately and report outstanding issues. Never replace stable outputs.

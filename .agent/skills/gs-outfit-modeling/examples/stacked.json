@@ -1,0 +1,81 @@
+{
+  "name": "stacked",
+  "inventory": [
+    "shirt",
+    "coat"
+  ],
+  "materials": {
+    "inner": {
+      "kind": "cotton",
+      "color": "f7dba3",
+      "compressibility": 0.65
+    },
+    "outer": {
+      "kind": "leather",
+      "color": "963227",
+      "thickness": 0.018,
+      "stiffness": 0.8,
+      "drape": 0.2,
+      "occlusion": "auto"
+    }
+  },
+  "parts": [
+    {
+      "id": "shirt",
+      "material": "inner",
+      "host": "chest",
+      "profile": [
+        [
+          0,
+          1.16,
+          1.16
+        ],
+        [
+          1,
+          1.16,
+          1.16
+        ]
+      ]
+    },
+    {
+      "id": "coat",
+      "material": "outer",
+      "host": "chest",
+      "arc": [
+        22,
+        338
+      ],
+      "profile": [
+        [
+          0.04,
+          1,
+          1
+        ],
+        [
+          1,
+          1,
+          1
+        ],
+        [
+          1.6,
+          1.8,
+          1.5
+        ]
+      ]
+    }
+  ],
+  "stacks": [
+    {
+      "host": "chest",
+      "body": [
+        "chest",
+        "thigh_L",
+        "thigh_R"
+      ],
+      "layers": [
+        "shirt",
+        "coat"
+      ]
+    }
+  ]
+}

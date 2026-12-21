@@ -470,3 +470,7 @@ blender -b --python skills/gs-to-mesh/scripts/assemble_watertight_stl.py -- \
 MIT License — see [LICENSE](LICENSE).
 
 > **Third-party models & tools**: External models and tools referenced by optional workflows (such as Idol, FLUX.2-dev, DINOv3, TripoSplat, BiRefNet, ComfyUI, Blender, three.js, and `@sparkjsdev/spark`) are **not** bundled in this repository and remain subject to their respective licenses.
+
+### 衣装の採寸と再仕立て（開発版）
+
+[手順](skills/gs-outfit-modeling/SKILL.md) と [設計例](skills/gs-outfit-modeling/examples/measured.json)。正面輪郭から断面を作り、側面・背面の照合、重ね着の干渉確認、回答全体で最大3回の補正に対応。従来の生成コマンドは変更なし。
