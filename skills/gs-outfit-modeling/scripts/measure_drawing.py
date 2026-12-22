@@ -145,7 +145,11 @@ def measure(image, rules, root, out, body=None):
         if "body" in rule:
             bounds,shift = body_sections(body,rule,rows,w/rows[:,2].max(),rule["body"])
             result["host_z"] = bounds.tolist()
-        pts,color = cloud(f,rows,back)
+        if "construction" in rule:
+            from craft import relief
+            pts,color = relief(f,rule)
+        else:
+            pts,color = cloud(f,rows,back)
         if "body" in rule:
             pts[:,2] += shift[pts[:,1].astype(int)]
         result.update(verify(f,pts,color,out/(key+".png")))
@@ -179,6 +183,7 @@ def measure(image, rules, root, out, body=None):
         block[:,9] = np.log(49)
         block[:,10:13] = np.log(.62*max(sx,sy))
         block[:,13] = 1
+        (out/(key+".ply")).write_bytes(outfit.splat_ply_bytes(block))
         data.append(block)
         rgb = f["rgb"][f["mask"]]
         np.savez_compressed(out/(key+".npz"),rgb=f["rgb"].astype("uint8"),mask=f["mask"],rows=rows)

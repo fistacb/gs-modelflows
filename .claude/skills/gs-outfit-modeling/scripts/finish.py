@@ -101,7 +101,16 @@ def run(body, checklist, design, out):
     if cfg.get("anisotropic"):
         raise ValueError("Use isotropic splats for the inspection renderer")
     result = quality_fit.run(body,design,out)
-    inspect(out,plan,source,out/result["selected"],tuple(plan.get("size",[560,860])))
+    selected = out/result["selected"]
+    rigid = [p["id"] for p in cfg["parts"] if "asset" in p]
+    if rigid:
+        verified = outfit.read(selected/"accessories.json")
+        groups = outfit.read(selected/"review.json")["features"]
+        if any(not groups[k] for k in rigid) or set(verified)!={n for k in rigid for n in groups[k]}:
+            raise ValueError("Accessory inventory differs from verification report")
+        result["verified_components"] = sorted(verified)
+        outfit.write(out/"result.json",result)
+    inspect(out,plan,source,selected,tuple(plan.get("size",[560,860])))
     return result
 
 

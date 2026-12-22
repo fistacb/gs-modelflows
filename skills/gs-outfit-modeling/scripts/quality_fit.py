@@ -84,6 +84,19 @@ def expand(body, brief, out):
     for p in cfg.pop("parts"):
         name = p["id"]
         p.setdefault("host","chest")
+        if "asset" in p:
+            if any(k in p for k in ("draft","views","trims","trace","mount","path","profile")):
+                raise ValueError("Do not mix asset reuse with procedural generation")
+            asset = p["asset"]
+            if "region" in asset:
+                key = asset.pop("region")
+                if key not in report or "source" in asset:
+                    raise ValueError("Use a measured region or a source asset")
+                asset["source"] = str((out/"drawing"/(key+".ply")).resolve())
+            else:
+                asset["source"] = str((brief.parent/asset["source"]).resolve())
+            parts.append(p)
+            continue
         if "draft" in p:
             from drawing import draft
             draft(p,guides,m)
@@ -210,9 +223,9 @@ def run(body, brief, out, response="", rounds=0, db=Path("work/quality/cycles.sq
             report = measure(source.convert("RGB"),drawing["regions"],brief.parent,out/"drawing",
                              (meta,blocks,outfit.inspect_body(meta,blocks)))
         del meta,blocks
-        if not any("trace" in p for p in spec["parts"]):
+        if not any("trace" in p or "region" in p.get("asset",{}) for p in spec["parts"]):
             raise ValueError("Bind measured regions to the design before fitting")
-        outfit.write(out/"unmeasured.json",[p["id"] for p in spec["parts"] if "trace" not in p])
+        outfit.write(out/"unmeasured.json",[p["id"] for p in spec["parts"] if "trace" not in p and "asset" not in p])
     if "approved_source" in spec:
         from preserve_base import assemble
         from refit import refit

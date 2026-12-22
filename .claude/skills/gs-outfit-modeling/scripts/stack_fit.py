@@ -24,6 +24,11 @@ def fit(cfg, blocks, groups, records, frame, waist, anchors, get_frame):
     changed = set()
     reports = []
     for stack in cfg["stacks"]:
+        members = list(stack.get("under",[]))
+        for level in stack["layers"]:
+            members.extend([level] if isinstance(level,str) else level)
+        if any("asset" in items[k] for k in members):
+            raise ValueError("Rigid accessories attach after stacking; remove them from layers/under")
         host = stack.get("host","chest")
         origin,basis,_,_ = get_frame(host)
         base = [anchors[k] for k in stack.get("body",[host])]

@@ -205,9 +205,48 @@ def surface(item, frame, step, waist, obstacles, report):
         else:
             gain = 1+amp*fold
             a = t*length+wave*waist*fold
-        return np.stack([mx+rx*np.sin(angle)*gain,a,mz+rz*np.cos(angle)*gain],axis=-1)@basis+origin
+        dx,dz = np.sin(angle),np.cos(angle)
+        if "section_power" in item:
+            power = float(item["section_power"])
+            if not .25<=power<=1:
+                raise ValueError("Expected section_power in [.25,1]")
+            gain = gain/(abs(dx)**(2/power)+abs(dz)**(2/power))**(power/2)
+        if "depth_shift" in item:
+            pos,delta = np.asarray(item["depth_shift"],float).T
+            if pos[0]!=0 or pos[-1]!=1 or np.any(np.diff(pos)<=0):
+                raise ValueError("Ordered shift samples from 0 to 1 required")
+            mz += np.interp(v,pos,delta)*waist
+        if "rocker" in item:
+            toe,heel,arch = item["rocker"]
+            a -= waist*(toe*np.maximum(dz,0)**6+heel*np.maximum(-dz,0)**6+
+                         arch*np.exp(-((dz+.22)/.23)**2))
+        return np.stack([mx+rx*dx*gain,a,mz+rz*dz*gain],axis=-1)@basis+origin
     point.edges = edges
     return point
+
+
+def fit_sections(cfg):
+    """Share the measured transverse fit and longitudinal curvature across layers."""
+    if not cfg.get("section_groups"):
+        return cfg
+    import copy
+    result = copy.deepcopy(cfg)
+    items = {x["id"]:x for x in result["parts"]}
+    seen = set()
+    for rule in result["section_groups"]:
+        ratio = float(rule["width_ratio"])
+        rocker = np.asarray(rule["rocker"],float)
+        if not 0<ratio<np.inf or rocker.shape!=(3,) or not np.isfinite(rocker).all():
+            raise ValueError("Invalid width or rocker")
+        for key in rule["parts"]:
+            part = items[key]
+            if key in seen or "profile" not in part:
+                raise ValueError("Expected distinct profiled layers")
+            seen.add(key)
+            for row in part["profile"]:
+                row[1] *= ratio
+            part.update(section_power=rule["section_power"],rocker=rocker.tolist())
+    return result
 
 
 def mounted(spec, host, waist):
@@ -369,6 +408,9 @@ def sample(point, item, step, waist, mat, folder):
         pixels = tile[((v[chosen]-y0)/(y1-y0)*len(tile)).astype(int),
                       ((u[chosen]-x0)/(x1-x0)*tile.shape[1]).astype(int)]
         color[chosen] += (pixels[:,:3]-color[chosen])*pixels[:,3:]
+    if "fabric_finish" in mat:
+        from craft import fabric
+        fabric(color,tone,p,normal,waist,mat["fabric_finish"])
     data = np.zeros((len(p),17),"<f4")
     data[:,6:9] = (np.clip(color*tone[:,None],0,1)-.5)/.28209479
     opacity = mat.get("opacity",.98)
@@ -485,6 +527,8 @@ def build(src, design, out):
     for key,ids in layers.items():
         layers[key] = [i for i,p in enumerate(parts.values()) if p["index"] in ids]
     surfaces,records,groups = {},{},{}
+    cfg = fit_sections(cfg)
+    pending = []
     expected = cfg["inventory"]
     if not expected or len(set(expected))!=len(expected):
         raise ValueError("List each required feature once")
@@ -498,6 +542,15 @@ def build(src, design, out):
             if name in parts:
                 raise ValueError("Part collision: "+name)
             record = {}
+            if "asset" in item:
+                from accessories import anchor
+                if any(k in item for k in ("mount","path","profile","trace")):
+                    raise ValueError("Asset cannot be regenerated")
+                host = item["host"]+suffix
+                if host not in parts:
+                    raise ValueError("Missing parent "+host)
+                pending.append((item,name,host,anchor(item,host,surfaces,blocks,meta["frame"])))
+                continue
             if "mount" in item:
                 host = item["host"]+suffix
                 point = mounted(item["mount"],surfaces[host],waist)
@@ -537,12 +590,6 @@ def build(src, design, out):
             blocks[name] = data
             groups[group].append(name)
             records[name] = dict(**record,points=len(q),bounds=[q.min(0).tolist(),q.max(0).tolist()])
-    if replace is not None:
-        if set(records)!=set(replace):
-            raise ValueError("Replacement must regenerate exactly the requested parts")
-        # Preserve the original index order and layer membership.
-        parts = meta["parts"] = {k:parts[k] for k in meta_order}
-        layers = meta["layers"] = original_layers
     missing = sorted(set(expected)-groups.keys())
     if missing:
         raise ValueError("Missing inventory: "+", ".join(missing))
@@ -558,6 +605,36 @@ def build(src, design, out):
             x,y,z = q.T
             parts[n]["rows"] = [[float(y[i].mean()),float(x[i].min()),float(x[i].max()),
                 float(z[i].min()),float(z[i].max())] for i in np.array_split(y.argsort(),15)]
+    if pending:
+        from accessories import attach, verify, choose
+        pending, visibility = choose(pending,design.parent,meta["frame"],waist,blocks,parts,surfaces)
+        checks = attach(pending,design.parent,meta["frame"],waist,blocks,parts,groups,layers,records)
+    for item in cfg["parts"]:
+        if "link" not in item:
+            continue
+        from craft import link
+        rule = item["link"]
+        if "path" not in item or rule["to"] not in records:
+            raise ValueError("Link needs a generated trim and target component")
+        for name in groups[item["id"]]:
+            children = [child["id"]+name[len(item["id"]):] for child in cfg["parts"]
+                        if "path" in child and child.get("host")==item["id"]]
+            records[name]["connection"] = link(blocks[name],blocks[rule["to"]],rule,
+                meta["frame"],[blocks[k] for k in children])
+            records[name]["connection"]["followers"] = children
+        for name in groups[item["id"]]+[k for parent in groups[item["id"]]
+                                      for k in records[parent]["connection"]["followers"]]:
+            q = xyz(blocks[name],meta["frame"])
+            records[name]["bounds"] = [q.min(0).tolist(),q.max(0).tolist()]
+            x,y,z = q.T
+            parts[name]["rows"] = [[float(y[i].mean()),float(x[i].min()),float(x[i].max()),
+                float(z[i].min()),float(z[i].max())] for i in np.array_split(y.argsort(),15)]
+    if replace is not None:
+        if set(records)!=set(replace):
+            raise ValueError("Replacement must regenerate exactly the requested parts")
+        # Preserve the original index order and layer membership.
+        parts = meta["parts"] = {k:parts[k] for k in meta_order}
+        layers = meta["layers"] = original_layers
     start = 0
     for i,(name,p) in enumerate(parts.items()):
         block = blocks[name]
@@ -572,6 +649,11 @@ def build(src, design, out):
     write(out/"parts.json",meta)
     (out/"static.ply").write_bytes(splat_ply_bytes(np.vstack([blocks[k] for k in parts])))
     _,check = load(out)
+    if pending:
+        report = verify(checks,check)
+        for key,trial in visibility.items():
+            report[key]["visibility"] = trial
+        write(out/"accessories.json",report)
     if any(not np.array_equal(check[k],blocks[k]) for k in keep):
         raise ValueError("Protected part changed")
     scores = []
