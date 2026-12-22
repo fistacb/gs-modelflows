@@ -1,5 +1,6 @@
 """Orthographic CPU renderer for isotropic DC character splats."""
 import math
+from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 from PIL import Image
 
@@ -31,22 +32,41 @@ def _fast(acc, trans, order, u, v, sigma, color, opacity):
 def _numpy(acc, trans, order, u, v, sigma, color, opacity):
     h, w = trans.shape
     pixels = np.arange(max(h,w), dtype=float)+.5
-    for i in order:
-        x, y, r = u[i], v[i], sigma[i]
-        b = 3.2*r
-        xs = slice(max(0,int(x-b)), min(w,int(x+b)+1))
-        ys = slice(max(0,int(y-b)), min(h,int(y+b)+1))
-        t = trans[ys,xs]
-        if t.max() < .001:
-            continue
-        d2 = (pixels[xs]-x)**2 + (pixels[ys,None]-y)**2
-        a = opacity[i]*np.exp(-.5*d2/(r*r))
-        a[(a < .003) | (t < .001)] = 0
-        acc[ys,xs] += (a*t)[:,:,None]*color[i]
-        t *= 1-a
+    order = np.asarray(order)
+    b = 3.2*sigma
+    left,right = np.maximum(0,(u-b).astype(int)),np.minimum(w,(u+b).astype(int)+1)
+    top,bottom = np.maximum(0,(v-b).astype(int)),np.minimum(h,(v+b).astype(int)+1)
+    order = order[(right[order]>left[order])&(bottom[order]>top[order])]
+    while len(order):
+        # Count the pixels that still let light through and drop every splat that covers none of them.
+        open_ = np.zeros((h+1,w+1),np.int32)
+        open_[1:,1:] = (trans>=.001).cumsum(0,dtype=np.int32).cumsum(1,dtype=np.int32)
+        l,r,t,d = left[order],right[order],top[order],bottom[order]
+        order = order[open_[d,r]-open_[t,r]-open_[d,l]+open_[t,l]>0]
+        for i in order[:12000]:
+            xs,ys,r = slice(left[i],right[i]),slice(top[i],bottom[i]),sigma[i]
+            t = trans[ys,xs]
+            if t.max() < .001:
+                continue
+            d2 = (pixels[xs]-u[i])**2 + (pixels[ys,None]-v[i])**2
+            a = opacity[i]*np.exp(-.5*d2/(r*r))
+            a[(a < .003) | (t < .001)] = 0
+            acc[ys,xs] += (a*t)[:,:,None]*color[i]
+            t *= 1-a
+        order = order[12000:]
 
 
 _composite = njit(_fast) if njit else _numpy
+
+
+def _tile(job):
+    """One finished view. A top-level function, so that views can run in separate processes."""
+    w,h,order,u,v,sigma,color,alpha = job
+    acc = np.zeros((h,w,3),np.float32)
+    trans = np.ones((h,w),np.float32)
+    _composite(acc,trans,order,u,v,sigma,color,alpha)
+    acc += trans[:,:,None]*np.array([31,35,50],np.float32)
+    return acc.reshape(h//2,2,w//2,2,3).mean((1,3)).clip(0,255).astype("uint8")
 
 
 def preview(data, path, angles=(0,45,90,180), size=(540,790)):
@@ -68,15 +88,18 @@ def preview(data, path, angles=(0,45,90,180), size=(540,790)):
     scale = .47*min(w/half,h/tall)
     sigma = np.sqrt((radius*scale)**2+.2)
     sheet = Image.new("RGB",(size[0]*len(views),size[1]))
-    for n,(c,s) in enumerate(views):
+    jobs = []
+    for c,s in views:
         u = w/2+(x*c+y*s)*scale
         v = h/2-z*scale
         order = np.argsort(y*c-x*s,kind="stable")
-        acc = np.zeros((h,w,3),np.float32)
-        trans = np.ones((h,w),np.float32)
-        _composite(acc,trans,order,u,v,sigma,color,alpha)
-        acc += trans[:,:,None]*np.array([31,35,50],np.float32)
-        tile = acc.reshape(h//2,2,w//2,2,3).mean((1,3))
-        sheet.paste(Image.fromarray(tile.clip(0,255).astype("uint8")),(n*size[0],0))
+        jobs.append((w,h,order,u,v,sigma,color,alpha))
+    if njit or len(data)<60000:
+        tiles = map(_tile,jobs)
+    else:
+        with ProcessPoolExecutor(min(4,len(jobs))) as pool:
+            tiles = list(pool.map(_tile,jobs))
+    for n,tile in enumerate(tiles):
+        sheet.paste(Image.fromarray(tile),(n*size[0],0))
     with path.open("xb") as f:
         sheet.save(f,format="PNG")

@@ -13,10 +13,12 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 import rig
-from shared.character_projection import normals
+from shared import character_shapes
+from shared.character_projection import normals, ownership
+from shared.ply_io import read_ply
 
 ITEM_KEYS = {"id","slots","order","parts","covers","hides","provides","ignore","look","looks","rig"}
-BASE_KEYS = {"frame","step","seed","look","looks","parts","rig","provides","white_threshold"}
+BASE_KEYS = {"frame","step","seed","look","looks","parts","rig","provides","white_threshold","reference","contact"}
 # Joint angles for the pose check. Bones the body lacks are skipped.
 POSES = {
     "arms_down": {"upper_arm_R":[0,-52,0],"upper_arm_L":[0,52,0]},
@@ -45,6 +47,8 @@ def relocate(part, src, dst):
     for key in ("front","back","baked"):
         if isinstance(part.get(key),str):
             part[key] = move(part[key])
+    if isinstance(part.get("gradient"),dict):
+        part["gradient"]["image"] = move(part["gradient"]["image"])
     if "masks" in part:
         part["masks"] = [move(v) for v in part["masks"]]
     surface = part.get("surface")
@@ -82,6 +86,8 @@ def compose(outfit_path, out):
     names(provides.values(),body,"body provides")
     for p in parts:
         relocate(p,base_path.parent,out)
+    # Size against the drawing is a check of the whole design, not of a changed outfit.
+    base.pop("reference",None)
     looks = dict(base.get("looks",{}))
     settings = copy.deepcopy(base.get("rig",{}))
     items = []
@@ -178,7 +184,7 @@ def outward(points, axis):
 
 
 def bone_axis(runtime, part):
-    if part.get("kind","profile") in ("profile","shell"):
+    if part.get("kind","profile") in character_shapes.SECTIONS:
         return np.array([0,0,1.])
     bone = runtime.bones[part["bone"]]
     axis = np.subtract(bone["tail"],bone["head"])
@@ -198,7 +204,7 @@ def coverage(rest, normal, runtime, pairs, step):
         axis = bone_axis(runtime,p)
         # Limbs leave through cuffs, collars and hems, so end faces are not walls.
         wall = abs(normal[ids]@axis)<.7
-        if shape=="shell":
+        if shape in ("shell","cloth"):
             # Neither are the edges of an open front.
             radial = rest[ids]-rest[ids].mean(0)
             radial -= np.outer(radial@axis,axis)
@@ -220,7 +226,7 @@ def coverage(rest, normal, runtime, pairs, step):
     return work
 
 
-def poke(xyz, normal, work, step, hems=()):
+def poke(xyz, normal, work, step, hems=(), keep=None):
     """Share of the covered points that lie outside the garment above them."""
     rows,trees = [],{}
     for garment,name,wall,under,whole in work:
@@ -240,11 +246,33 @@ def poke(xyz, normal, work, step, hems=()):
             inward = np.einsum("ijk,ijk->ij",surface[:,None]-xyz[whole][near],normal[whole][near])
             close = np.sqrt(np.maximum(dist**2-inward**2,0)).min(1)<1.6*step
             sunk = int((close&(inward.max(1)<-step)).sum())
-        rows.append(dict(garment=garment,under=name,tested=int(beside.sum()),
+        marks = under[outside] if keep is None else keep[under[outside]]
+        rows.append(dict(garment=garment,under=name,points=marks,tested=int(beside.sum()),
                          sunk=sunk,
                          outside=float(outside.sum()/max(beside.sum(),1)),
                          depth=float(height.min(1)[outside].max()/step) if outside.any() else 0.))
     return rows
+
+
+def seen(xyz, marked, step):
+    """How many marked points an onlooker can really see, from 24 directions, level and from above."""
+    marked = np.flatnonzero(marked)
+    found = np.zeros(len(marked),bool)
+    if not len(marked):
+        return 0
+    cell = 1.5*step
+    label = np.arange(len(xyz))
+    for lift in (0.,.5):
+        for turn in np.radians(np.arange(0,360,30)):
+            c,s = np.cos(turn),np.sin(turn)
+            across,away = xyz[:,0]*c+xyz[:,1]*s,xyz[:,1]*c-xyz[:,0]*s
+            down = -xyz[:,2]*np.cos(lift)-away*np.sin(lift)
+            depth = -away*np.cos(lift)+xyz[:,2]*np.sin(lift)
+            u,v = (across-across.min())/cell+1,(down-down.min())/cell+1
+            w,h = int(u.max())+3,int(v.max())+3
+            x,y,_,_,front = ownership(u,v,depth,label,w,h)
+            found |= depth[marked]>front[y[marked],x[marked]]-1.5*step
+    return int(found.sum())
 
 
 def forgotten(xyz, normal, runtime, pairs, body, step):
@@ -272,7 +300,9 @@ def inspect(v1, pairs, step, body=(), limits=(.002,.06)):
     # Only the points under test have to move.
     used = np.unique(np.concatenate([np.r_[w[2],w[4]] for w in work])) if work else np.arange(0)
     work = [(g,n,np.searchsorted(used,a),np.searchsorted(used,b),np.searchsorted(used,c)) for g,n,a,b,c in work]
-    rest,runtime.weights = rest[used],runtime.weights[used]
+    whole = rest,runtime.weights
+    part_weights = runtime.weights[used]
+    rest,runtime.weights = rest[used],part_weights
     lifted = rest.copy()
     lifted[:,:3] += normal[used]*1e-3
     runtime.base = rest
@@ -288,9 +318,23 @@ def inspect(v1, pairs, step, body=(), limits=(.002,.06)):
         out = runtime.pose(rotation)[:,:3]-xyz
         runtime.base = rest
         out /= np.maximum(np.linalg.norm(out,axis=1,keepdims=True),1e-12)
-        report[pose] = poke(xyz,out,work,step,hems)
-        problems += [f"{pose}: {r['under']} shows through {r['garment']} ({r['outside']:.1%})"
-                     for r in report[pose] if r["outside"]>limits[pose!="rest"]]
+        report[pose] = poke(xyz,out,work,step,hems,used)
+        # Cloth that crosses out of sight does no harm, so only what can be seen counts as a failure.
+        doubt = [r for r in report[pose] if r["outside"]>limits[pose!="rest"]]
+        if doubt:
+            runtime.base,runtime.weights = whole
+            full = runtime.pose(rotation)[:,:3].astype(float)
+            runtime.base,runtime.weights = rest,part_weights
+        for r in report[pose]:
+            r["visible"] = 0.
+            if any(r is d for d in doubt):
+                marked = np.zeros(len(whole[0]),bool)
+                marked[r["points"]] = True
+                r["visible"] = seen(full,marked,step)/max(r["tested"],1)
+        for r in report[pose]:
+            del r["points"]
+        problems += [f"{pose}: {r['under']} shows through {r['garment']} ({r['visible']:.1%})"
+                     for r in report[pose] if r["visible"]>limits[pose!="rest"]]
         problems += [f"{pose}: {r['garment']} sinks into {r['under']} ({r['sunk']} points)"
                      for r in report[pose] if r["sunk"]>5]
     tested = {(r["garment"],r["under"]):r["tested"] for r in report["rest"]}
@@ -313,6 +357,11 @@ def dress(outfit, out, compare=None):
     # The same body must come out whatever is worn over it.
     bones = rig.read(v1/"rig_skeleton.json")
     body = {k:info["parts"][k]["hash"] for k in plan["body"]}
+    if "contact" in design:
+        # Clothes cast shadows on the body, so compare its shape without color.
+        table,_ = read_ply(v1/"master.ply")
+        cloud = np.stack([table[n] for n in table.dtype.names if not n.startswith("f_dc_")],1)
+        body = {k:hashlib.sha256(cloud[info["parts"][k]["start"]:info["parts"][k]["stop"]].tobytes()).hexdigest() for k in body}
     result = dict(plan,body=body,skeleton=hashlib.sha256(json.dumps(bones,sort_keys=True).encode()).hexdigest())
     result["check"],problems = inspect(v1,plan["pairs"],design["step"],plan["body"])
     if compare:
@@ -401,7 +450,7 @@ def split(source, plan_path, out):
                     **{k:spec[k] for k in ("hides","provides","ignore","look","looks","rig") if k in spec},
                     parts=take(lambda i:owner.get(i)==name,out/"items"))
         rig.write(out/"items"/f"{name}.json",item)
-    base = {k:v for k,v in design.items() if k in BASE_KEYS and k!="parts"}
+    base = {k:v for k,v in design.items() if k in BASE_KEYS-{"parts","reference"}}
     base["rig"] = dict(settings,bindings={k:v for k,v in settings.get("bindings",{}).items() if k not in owner})
     base["parts"] = take(lambda i:i not in owner,out)
     rig.write(out/"base.json",base)

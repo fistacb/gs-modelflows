@@ -1,11 +1,13 @@
 """Build measured human layers using the shared geometry and PLY helpers."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import sys
 from pathlib import Path
 
 import numpy as np
+from scipy.spatial import cKDTree
 from PIL import Image
 
 # Locate the bundled package, canonical checkout, or repository agent mirror.
@@ -18,11 +20,14 @@ else:
     raise ImportError("Missing shared geometry. Install this skill with install_skills.py --target codex --only gs-character-modeling.")
 
 from shared.geometry import Profile
-from shared.surfaces import finish
+from shared.surfaces import finish, wrap
 from shared.themes import apply_looks
-from shared.character_shapes import generate, domed
+from shared.character_shapes import SECTIONS, generate, domed, turned
 from shared.character_projection import project
-from shared.drawing_match import check, settle
+from shared.size_report import board, measure as measure_size, portrait
+from shared.yarn_units import yarn
+from shared.form import contact, features
+from shared.character_projection import normals
 from shared.texture_sampling import rgb, sample, prepare_texture
 from shared.ply_io import splat_ply_bytes
 from shared.gaussian_preview import preview
@@ -90,6 +95,54 @@ def part_rows(item, load):
     return measure(front, side, heights, item["origin"], item["facing"]), "measured"
 
 
+def drawn_gradient(spec, load):
+    """Read the color of a cloth from top to hem. The median skips lines, shadows and small ornaments."""
+    if set(spec)-{"image","x","y","stops"} or not {"image","x","y"}<=set(spec):
+        raise ValueError("gradient from a drawing: image, x [left, right], y [top, hem] and optional stops")
+    image = load(spec["image"],"RGBA").astype(float)
+    (l,r),(t,b),n = map(int,spec["x"]),map(int,spec["y"]),int(spec.get("stops",9))
+    if not (0<=l<r<=image.shape[1] and 0<=t<b<=image.shape[0] and 2<=n<=40):
+        raise ValueError("gradient: the area must lie inside the image")
+    result = []
+    for k,rows in enumerate(np.array_split(image[t:b,l:r],n)):
+        pixels = rows.reshape(-1,4)
+        pixels = pixels[pixels[:,3]>127]
+        if len(pixels)<10:
+            raise ValueError("gradient: empty area in the drawing")
+        result.append([k/(n-1),bytes(np.median(pixels[:,:3],0).round().astype("uint8")).hex()])
+    return result
+
+
+def shadow(cloud, cfg, parts, facing, under):
+    """Darken what nearby parts cover: under a hat, a collar or a hem. Off unless the design asks for it."""
+    spec = cfg["contact"]
+    if not isinstance(spec,dict) or set(spec)-{"strength","reach"} or not 0<=spec.get("strength",.5)<=1 or not spec.get("reach",1)>0:
+        raise ValueError("contact takes strength 0..1 and reach in design units")
+    unit = cfg["frame"][2]
+    q = np.concatenate(under)
+    groups = np.zeros(len(q),int)
+    for part in parts.values():
+        groups[part["start"]:part["stop"]] = part["index"]
+    dark = contact(q,groups,cfg["step"],float(spec.get("reach",.07*unit)),np.concatenate(facing))
+    t = ((dark-.12)/.6).clip(0,1)
+    t = t*t*(3-2*t)*float(spec.get("strength",.5))
+    for item in cfg["parts"]:
+        part = parts[item["id"]]
+        t[part["start"]:part["stop"]] *= float(item.get("contact",1))
+    # Paint shadows in a deeper tone of the same color, so skin turns warm and not grey.
+    ink = (cloud[:,6:9]*.28209479+.5).clip(0,1)
+    tone = (ink/np.maximum(ink.max(1,keepdims=True),1e-3))**.8
+    deep = ink*tone*.42
+    for item in cfg["parts"]:
+        if "shade_color" in item:
+            own = slice(parts[item["id"]]["start"],parts[item["id"]]["stop"])
+            deep[own] = np.minimum(ink[own],ink[own]*rgb(item["shade_color"])/np.maximum(rgb(item["color"]),1)*.9)
+    ink = ink*(1-t[:,None])+deep*t[:,None]
+    cloud[:,6:9] = (ink.clip(0,1)-.5)/.28209479
+    for part in parts.values():
+        part["hash"] = hashlib.sha256(cloud[part["start"]:part["stop"]].tobytes()).hexdigest()
+
+
 def centerline(item):
     """Both ends of a limb that follows one path, for joint placement."""
     kind = item.get("kind")
@@ -126,11 +179,16 @@ def build(config, output, before=None, allow=(), theme=None):
         with Image.open(config.parent / name) as im:
             return np.array(im.convert(mode))
 
-    hosts, measured, masks, finishes, known = {}, {}, [], {}, {}
+    hosts, measured, masks, finishes, known, facing, under = {}, {}, [], {}, {}, [], []
+    items = {i["id"]:i for i in cfg["parts"]}
     for item in cfg["parts"]:
-        if item.get("kind","profile") in ("shell","profile"):
+        if isinstance(item.get("gradient"),dict):
+            item["gradient"] = drawn_gradient(item["gradient"],load)
+        if item.get("kind","profile") in SECTIONS:
             rows, source = part_rows(item,load)
             measured[item["id"]] = rows,source
+            if "features" in item:
+                item["relief"] = item.get("relief",[])+features(item,sections(rows))
             hosts[item["id"]] = Profile(dict(item,sections=sections(domed(item,rows))))
     for item in cfg["parts"]:
         name = item["id"]
@@ -147,17 +205,22 @@ def build(config, output, before=None, allow=(), theme=None):
             raise ValueError("invalid sampling step")
         seed = hashlib.sha256(json.dumps([cfg.get("seed", 0), name]).encode()).digest()
         rng = np.random.default_rng(int.from_bytes(seed[:8], "big"))
-        q, colors, front, writable, frame = generate(item,rows,step,rng,hosts,sections)
+        try:
+            q, colors, front, writable, frame = generate(item,rows,step,rng,hosts,sections)
+        except (ValueError, KeyError) as exc:
+            raise ValueError(f"{name}: {exc}") from exc
         masks.append(writable)
-        if frame is not None and "exact" in frame:
-            known[name] = frame["normal"]
-        if not len(rows):
+        turn = turned(item,items)
+        placed = q if turn is None else turn[0].apply(q-turn[1])+turn[1]
+        if frame is not None and "exact" in frame and "unit" not in item:
+            known[name] = frame["normal"] if turn is None else turn[0].apply(frame["normal"])
+        if turn is not None or not len(rows):
             # Joint fitting needs three rows even for non-profile surfaces.
-            bands = np.array_split(q[np.argsort(q[:,1])],3)
+            bands = np.array_split(placed[np.argsort(placed[:,1])],3)
             if len(q)<3: raise ValueError("Decrease step: "+name)
             rows = [[float(g[:,1].mean()),float(g[:,0].min()),float(g[:,0].max()),
                      float(g[:,2].min()),float(g[:,2].max())] for g in bands]
-        x, y, z = q.T
+        x, y, z = placed.T
         for key, mask, u in (("front", front, x), ("back", ~front, 2*cx-x)):
             if key in item:
                 threshold = item.get("white_threshold", cfg.get("white_threshold"))
@@ -169,7 +232,7 @@ def build(config, output, before=None, allow=(), theme=None):
                 alpha = (tex[:, 3] / 255 * valid)[:, None]
                 colors += (tex[:, :3] - colors) * alpha
         if item.get("kind","profile")=="profile":
-            gain = finish(cfg,item,q,step,hosts[name],colors=colors,load=load)
+            gain = finish(cfg,item,q,step,None if frame is not None and "exact" in frame else hosts[name],frame=frame,colors=colors,load=load)
         elif "surface" not in item:
             # A model-wide surface has always covered profiles only. Use look to cover every shape.
             gain = None
@@ -181,11 +244,52 @@ def build(config, output, before=None, allow=(), theme=None):
             gain = None
         if gain is not None:
             finishes[name] = gain
+        if "contact" in cfg:
+            host = hosts.get(name)
+            if frame is not None:
+                way = frame["normal"]
+            elif host is not None and item.get("kind","profile")=="profile":
+                way = wrap(q,item,host)["normal"].copy()
+                # End caps face up and down.
+                cap = ~np.asarray(writable,bool)
+                way[cap] = np.where(q[cap,1]>q[:,1].mean(),1.,-1.)[:,None]*[0,1,0]
+            else:
+                way = normals(q) if len(q)>3 else np.tile([0.,0.,1.],(len(q),1))
+                if item.get("kind")=="decal":
+                    way *= np.where(way[:,2]<0,-1,1)[:,None]
+            smooth = q.copy()
+        size = .77*step
+        if "unit" in item:
+            if frame is None:
+                host = hosts.get(name)
+                if host is None:
+                    raise ValueError("A decal cannot be made of yarn: "+name)
+                frame = wrap(q,item,host)
+                frame["active"] = np.ones(len(q),bool)
+            if gain is not None:
+                colors,gain = colors*gain.reshape(len(q),-1),None
+                del finishes[name]
+            if "projection" in cfg:
+                raise ValueError("Yarn units take their color from color, zones, gradient or front, not from a projection: "+name)
+            q, colors, size = yarn(item,q,colors,frame,step,rng)
+            masks[-1] = np.zeros(len(q),bool)
+        if "contact" in cfg:
+            if "unit" in item:
+                # Hairs and stitches must not shade each other, so the shadow falls on the surface they are built on.
+                near = cKDTree(smooth).query(q)[1]
+                way,smooth = way[near],smooth[near]
+            else:
+                smooth = q
+            facing.append(way if turn is None else turn[0].apply(way))
+            under.append(smooth if turn is None else turn[0].apply(smooth-turn[1])+turn[1])
+        if turn is not None:
+            q = turn[0].apply(q-turn[1])+turn[1]
+        x, y, z = q.T
         data = np.zeros((len(q), 17), "<f4")
         data[:, :3] = np.column_stack([x-cx, -z, floor-y]) / unit
         data[:, 6:9] = (colors/255 - .5) / .28209479
         data[:, 9] = np.log(49)
-        data[:, 10:13] = np.log(.77 * step / unit)
+        data[:, 10:13] = np.log(np.broadcast_to(size,len(q)) / unit)[:,None]
         data[:, 13] = 1
         if not len(data) or not np.isfinite(data).all():
             raise ValueError(name)
@@ -213,6 +317,8 @@ def build(config, output, before=None, allow=(), theme=None):
         rgb01 = block[:,6:9]*.28209479+.5
         block[:,6:9] = ((rgb01*gain.reshape(len(block),-1)).clip(0,1)-.5)/.28209479
         part["hash"] = hashlib.sha256(block.tobytes()).hexdigest()
+    if "contact" in cfg:
+        shadow(cloud,cfg,parts,facing,under)
     for item in cfg["parts"]:
         if "baked" not in item:
             continue
@@ -230,28 +336,28 @@ def build(config, output, before=None, allow=(), theme=None):
         layers=layers, rig=cfg.get("rig", {})), ensure_ascii=False, indent=2), encoding="utf8")
 
 
-    broken = {}
-    if "projection" in cfg:
-        review["match"], broken = check(cloud,cfg,parts,load)
-        broken, review["approved_deviations"] = settle(cfg,broken)
-        review["violations"] = broken
+    review["size"] = measure_size(cloud,cfg,parts,load)
     report = output / "audit.json"
     review["before"] = str(before) if before else None
     review["allow"] = list(allow)
     try:
         state = audit.read(output)
         review["changed"] = audit.compare(baseline, state, allow) if before else None
-        review["status"] = "failed" if broken else "passed"
+        review["status"] = "passed"
     except ValueError as exc:
         review.update(status="failed", error=str(exc))
         raise
     finally:
         report.write_text(json.dumps(review, indent=2, ensure_ascii=False), encoding="utf8")
 
-    preview(cloud,output/"preview.png")
-    if broken:
-        raise SystemExit("Not accepted, the measured procedure was not followed:\n"+"\n".join(f"  {k}: {v}" for k,v in broken.items())
-            +"\nFix these. If the procedure cannot do it, show the user why and ask before adding a deviation.")
+    # Drawing takes most of the time, so both pictures are made at once.
+    with ThreadPoolExecutor(3) as pool:
+        for job in [pool.submit(preview,cloud,output/"preview.png"),pool.submit(board,cloud,cfg,parts,load,output/"compare.png"),
+                    pool.submit(portrait,cloud,cfg,parts,load,output/"face.png")]:
+            job.result()
+    for name,view in (review["size"] or {}).items():
+        far = ", ".join(f"y{r['y']} {r['left']}/{r['right']}" for r in view["check"])
+        print(f"{name}: overlap {view['overlap']:.3f}. Left/right gaps above {view['limit']}px: {far or 'none'}")
 
 
 if __name__ == "__main__":

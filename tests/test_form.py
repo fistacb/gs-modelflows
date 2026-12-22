@@ -1,0 +1,169 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+from scipy.spatial import cKDTree
+from shared import size_report
+from shared.character_shapes import generate, turned
+from shared.form import contact, features
+from shared.geometry import Profile
+from shared.yarn_units import yarn
+from shared.surfaces import finish, wrap
+from tests.test_strands import build, sections
+
+ROWS = [[0,-20,20,-20,20],[40,-30,30,-30,30],[80,-40,40,-40,40]]
+
+
+def host(**k):
+    return {"x":Profile(dict(id="x",sections=sections(ROWS),**k))}
+
+
+def full(item, step=1.5):
+    item = dict(dict(id="x",color="808080",rows=ROWS),**item)
+    return generate(item,item["rows"],step,np.random.default_rng(1),host(),sections)
+
+
+class Form(unittest.TestCase):
+    def test_cloth_opening_lining_and_outline(self):
+        item = dict(kind="cloth",opening=60,thickness=4,inner_color="ff0000",flutes=dict(count=8,depth=6),hem=[[60,0],[180,15]],
+                    trim=[dict(color="00ff00",width=5,edges=["hem"])])
+        q,c,front,paint,frame = full(item)
+        self.assertFalse(((q[:,2]>25)&(abs(q[:,0])<8)&(q[:,1]<78)).any())       # open in front
+        self.assertAlmostEqual(q[:,1].max(),95,delta=2)                         # the back hem hangs lower
+        self.assertLessEqual(np.hypot(q[:,0],q[:,2]).max(),40.5)                # folds stay inside the measured outline
+        self.assertGreater((c[:,0]>150).mean(),.3)
+        self.assertGreater(((c[:,1]>150)&(c[:,0]<60)).sum(),50)
+        for bad in (dict(opening=200),dict(flutes=dict(count=1,depth=2)),dict(trim=[dict(color="00ff00")]),dict(roll=dict(radius=0))):
+            with self.assertRaises(ValueError):
+                full(dict(item,**bad))
+
+    def test_gradient_follows_the_cloth(self):
+        # A base color with empty channels must work too.
+        for color in ("000000","ff0000","808080"):
+            _,c,_,paint,frame = full(dict(kind="cloth",color=color,gradient=[[0,"000000"],[1,"ff0000"]]))
+            self.assertGreater(np.corrcoef(frame["level"][paint],c[paint][:,0])[0,1],.99,color)
+        with self.assertRaises(ValueError):
+            full(dict(kind="cloth",gradient=[[0,"000000"]]))
+
+    def test_scalp_leaves_the_face_free(self):
+        q,_ = build(dict(kind="strand",width=9,thickness=4,scalp=dict(host="x",count=16,angles=[70,290],tip=100)),host())
+        self.assertFalse(((q[:,2]>25)&(abs(q[:,0])<12)&(q[:,1]>20)).any())
+        self.assertGreater(q[:,1].max(),88)
+        # The locks lie on the head and do not sink into it.
+        low = q[(q[:,1]>70)&(q[:,1]<80)]
+        self.assertGreater(np.hypot(low[:,0],low[:,2]).max(),40)
+        with self.assertRaises(ValueError):
+            build(dict(kind="strand",width=9,scalp=dict(host="none",count=9,angles=[0,90],tip=100)),host())
+
+    def test_units_are_separate_solids_inside_the_outline(self):
+        q,c,_,paint,_ = full(dict(rows=ROWS))
+        for spec in (dict(type="knit",width=8),dict(type="cord",width=6),dict(type="fur",width=4,length=14)):
+            frame = wrap(q,dict(id="x"),host()["x"])
+            frame["active"] = np.ones(len(q),bool)
+            p,tone,size = yarn(dict(id="x",unit=spec),q,np.asarray(c,float),frame,1.5,np.random.default_rng(2))
+            self.assertEqual(len(p),len(size))
+            grow = np.hypot(p[:,0],p[:,2])-np.interp(p[:,1],[0,40,80],[20,30,40])
+            self.assertLess(np.percentile(grow,99.5),1.5,spec)
+            # Real relief, not a painted pattern.
+            self.assertGreater(np.ptp(np.percentile(grow[:-len(q)],[3,97])),.15*spec["width"],spec)
+        for bad in (dict(type="knit"),dict(type="knit",width=2),dict(type="fur",width=4),dict(type="felt",width=5)):
+            with self.assertRaises(ValueError):
+                yarn(dict(id="x",unit=bad),q,np.asarray(c,float),frame,1.5,np.random.default_rng(2))
+
+    def test_attached_parts_turn_with_their_host(self):
+        items = dict(hat=dict(id="hat",rotate=dict(pivot=[0,0,0],degrees=[90,0,0])),band=dict(id="band",around=dict(host="hat")),shoe=dict(id="shoe"))
+        np.testing.assert_allclose(turned(items["band"],items)[0].apply([0,1,0]),[0,0,1],atol=1e-9)
+        self.assertIsNone(turned(items["shoe"],items))
+
+    def test_features_break_the_outline(self):
+        rows = [[0,-20,20,-30,30],[30,-40,40,-40,45],[60,-40,40,-40,45],[90,-12,12,0,38]]
+        spec = dict(id="h",features=dict(eyes=[-18,18,45],mouth=75,chin=90))
+        plain = Profile(dict(id="h",sections=sections(rows)))
+        drawn = Profile(dict(id="h",sections=sections(rows),relief=features(spec,sections(rows))))
+        x,y = np.array([24.,24.]),np.array([45.,67.])
+        dent = drawn.front(x,y)-plain.front(x,y)
+        self.assertLess(dent[0],-1)          # eye socket
+        self.assertGreater(dent[1],1)        # cheek
+        with self.assertRaises(ValueError):
+            features(dict(id="h",features=dict(eyes=[-18,18,45],mouth=40,chin=90)),sections(rows))
+
+    def test_planes_and_creases(self):
+        a = full(dict())[0]
+        q,_,_,_,frame = full(dict(planes=dict(corners=[0,90,180,270],strength=1)))
+        r = lambda p: np.hypot(p[:,0],p[:,2])/np.interp(p[:,1],[0,40,80],[20,30,40])
+        self.assertLess(r(q).min(),.8)       # faces sink
+        self.assertGreater(r(q).max(),.99)   # corners stay
+        np.testing.assert_allclose(np.linalg.norm(frame["normal"],axis=1),1,atol=1e-6)
+        fold = dict(path=[[-15,40],[15,40]],depth=4,width=6)
+        q,c,*_ = full(dict(creases=[fold]))
+        moved = np.linalg.norm(q-a,axis=1)
+        self.assertGreater(moved.max(),3)
+        self.assertLess(moved[a[:,2]<0].max(),1e-9)                             # only the front
+        self.assertLess(moved[abs(a[:,1]-40)>25].max(),.1)
+        for bad in (dict(planes=dict(corners=[0,90])),dict(creases=[dict(path=[[0,1]],depth=1,width=1)]),
+                    dict(creases=[dict(fold,path=[[900,900],[910,900]])])):
+            with self.assertRaises(ValueError):
+                full(bad)
+
+    def test_shadow_uses_the_drawn_color(self):
+        q,c,*_ = full(dict(rows=ROWS))
+        part = dict(id="x",color="fde3cd",shade_color="f2b9a0",surface=dict(type="anime",shade=1))
+        gain = finish(dict(frame=[0,0,100],step=1.5),part,np.asarray(q,float),1.5,host()["x"])
+        dark = gain[gain[:,2].argmin()]*[0xfd,0xe3,0xcd]
+        np.testing.assert_allclose(dark,[0xf2,0xb9,0xa0],atol=1)
+
+    def test_portrait_keeps_the_scale_of_the_drawing(self):
+        sheet = np.full((120,100,3),255,np.uint8)
+        yy,xx = np.mgrid[:120,:100]
+        sheet[(xx-50)**2+(yy-40)**2<20**2] = 0
+        rng = np.random.default_rng(1)
+        v = rng.standard_normal((40000,3)); v *= 20/np.linalg.norm(v,axis=1)[:,None]
+        cloud = np.zeros((40000,17),np.float32)
+        cloud[:,:3] = v/100+[0,0,.7]
+        cloud[:,6:9],cloud[:,9],cloud[:,10:13] = 1.5,4,np.log(.002)
+        cfg = dict(frame=[50,110,100],reference=dict(sheet="s.png",background="ffffff",face=[20,10,80,70],front=dict(origin=50,crop=[0,0,100,120])))
+        load = lambda name,mode: np.asarray(Image.fromarray(sheet).convert(mode))
+        with tempfile.TemporaryDirectory() as folder:
+            size_report.portrait(cloud,cfg,{},load,Path(folder)/"f.png",size=200)
+            im = np.asarray(Image.open(Path(folder)/"f.png").convert("L")).astype(int)
+        drawn = (im[100,:200]<128).sum()
+        for k in (1,2,3):
+            seen = np.flatnonzero(im[100,200*k:200*(k+1)]>120)
+            self.assertAlmostEqual(np.ptp(seen),drawn,delta=7)
+            self.assertAlmostEqual(seen.mean(),100,delta=5)
+
+    def test_contact_shadow_under_a_lid(self):
+        g = np.stack(np.meshgrid(np.arange(-40,40.),np.arange(-40,40.)),-1).reshape(-1,2)
+        floor = np.c_[g[:,0],np.zeros(len(g)),g[:,1]]
+        lid = floor[(abs(g)<15).all(1)]-[0,8,0]
+        q = np.vstack([floor,lid])
+        n = np.tile([0.,-1,0],(len(q),1))                                      # y points down
+        dark = contact(q,np.r_[np.zeros(len(floor),int),np.ones(len(lid),int)],1,30,n)[:len(floor)]
+        self.assertGreater(dark[(abs(g)<6).all(1)].min(),.4)
+        ring = abs(g).max(1)
+        fade = [dark[(ring>=a)&(ring<a+8)].mean() for a in range(0,40,8)]
+        self.assertTrue((np.diff(fade)<0).all())                               # fades with distance
+        self.assertLess(fade[-1],.25*fade[0])
+
+    def test_size_report(self):
+        sheet = np.full((120,100,3),255,np.uint8)
+        sheet[10:110,30:70] = 0
+        cfg = dict(frame=[50,110,100],reference=dict(sheet="s.png",background="ffffff",front=dict(origin=50,crop=[0,0,100,120])))
+        y,x = np.mgrid[10:110,30:80]                                           # ten pixels too wide on the right
+        cloud = np.zeros((x.size,17),np.float32)
+        cloud[:,0],cloud[:,2] = (x.ravel()+.5-50)/100,(110-y.ravel()-.5)/100
+        cloud[:,10:13] = np.log(.005)
+        load = lambda name,mode: np.asarray(Image.fromarray(sheet).convert(mode))
+        front = size_report.measure(cloud,cfg,{},load)["front"]
+        self.assertGreater(front["overlap"],.7)
+        self.assertLess(front["overlap"],.9)
+        cfg["reference"]["skip"] = ["none"]
+        with self.assertRaises(ValueError):
+            size_report.measure(cloud,cfg,{},load)
+
+
+if __name__ == "__main__":
+    unittest.main()

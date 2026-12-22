@@ -1,6 +1,7 @@
 """Procedural surface finishes in source-image units, before rig binding."""
 import hashlib
 import numpy as np
+from .texture_sampling import rgb
 from scipy.spatial.transform import Rotation
 
 
@@ -236,6 +237,11 @@ def apply(kind, cfg, part, spec, points, step, profile, frame, colors, load):
         return .85+.35*light*(1-polish)+(np.interp(light,*METAL.T)-.85)*polish
     light = normal@np.array([-.42,-.68,.6])
     if kind=="anime":
+        if "shade_color" in part:
+            # Painted shadows have their own hue. Skin turns pink there, not grey.
+            depth = np.select([light<-.12,light<.32],[1,.5],0.)*min(1,1.4*float(spec["shade"]))
+            ratio = np.asarray(rgb(part["shade_color"]),float)/np.maximum(rgb(part["color"]),1)
+            return 1+depth[:,None]*(ratio-1)+.03*(light>.86)[:,None]
         return 1+float(spec["shade"])*np.select([light<-.12,light<.32,light>.86],[-.32,-.16,.055],0.)
     pitch = float(spec.get("pitch",12*cfg["step"]))
     relief = float(spec.get("relief",.105))

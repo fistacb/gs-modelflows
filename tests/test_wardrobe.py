@@ -60,6 +60,13 @@ class Wardrobe(unittest.TestCase):
         self.assertEqual(bare["body"],worn["body"])
         self.assertEqual(bare["skeleton"],worn["skeleton"])
 
+    def test_contact_shadow_changes_color_only(self):
+        self.put("base",dict(frame=[50,100,100],step=1.5,parts=BODY,provides={"torso":"torso"},contact=dict(strength=.6,reach=20)))
+        bare = self.dress("bare")
+        worn = self.dress("worn",SHIRT,compare=self.root/"bare")
+        self.assertEqual(worn["status"],"passed",worn["problems"])
+        self.assertEqual(bare["body"],worn["body"])
+
     def test_tight_garment_fails(self):
         tight = dict(SHIRT,parts=[tube("shirt","chest","outer",(27,66),6)])
         self.assertTrue(any("torso shows through shirt" in p for p in self.dress("tight",tight)["problems"]))

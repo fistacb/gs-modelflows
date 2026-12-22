@@ -1,9 +1,17 @@
 """Character surface primitives in image x, y and forward depth."""
 import numpy as np
+from scipy.spatial.transform import Rotation
 from .geometry import Profile
+from .cloth import cloth
+from .form import creases, planes
+from .hair import scalp
 from .surfaces import wrap
 from .strands import hand, stitches, strands
 from .texture_sampling import rgb
+
+
+# Kinds whose outline is a stack of measured sections.
+SECTIONS = ("profile","shell","cloth")
 
 
 def positive(x):
@@ -247,15 +255,69 @@ def zones(item, q, c, allowed, host):
     return c
 
 
+def gradient(item, q, c, allowed, frame, rows):
+    """Color along a part from [[position, color], ...]. 0 is the top or root and 1 the hem or tip."""
+    stops = item["gradient"]
+    if not isinstance(stops,list) or len(stops)<2 or any(len(s)!=2 for s in stops):
+        raise ValueError(f"{item['id']}: gradient needs at least two [position, color] stops")
+    at = np.array([s[0] for s in stops],float)
+    if not np.isfinite(at).all() or at.min()<0 or at.max()>1 or (np.diff(at)<=0).any():
+        raise ValueError(f"{item['id']}: gradient positions increase from 0 to 1")
+    if frame is not None and "level" in frame:
+        t = frame["level"]
+    elif len(rows):
+        t = (q[:,1]-rows[0][0])/(rows[-1][0]-rows[0][0])
+    else:
+        t = frame["along"]/max(frame["along"].max(),1e-6)
+    base = np.asarray(rgb(item["color"]),float)
+    ink = np.stack([np.interp(t,at,[rgb(s[1])[k] for s in stops]) for k in range(3)],1)
+    # Trim and other painted bands keep their color. Baked shading carries over.
+    shade = c@base/(base@base) if base.any() else np.ones(len(c))
+    plain = allowed&(abs(c-base*shade[:,None]).max(1)<3)
+    c[plain] = ink[plain]*shade[plain,None]
+    return c
+
+
+def turned(item, items):
+    """The rotation of a part, or of the surface it is attached to."""
+    spec,seen = item,set()
+    while "rotate" not in spec:
+        place = spec.get("host") or spec.get("around",{}).get("host") or spec.get("scalp",{}).get("host")
+        if place not in items or place in seen:
+            return None
+        seen.add(place)
+        spec = items[place]
+    r = spec["rotate"]
+    if not isinstance(r,dict) or set(r)!={"pivot","degrees"} or np.shape(r["pivot"])!=(3,) or np.shape(r["degrees"])!=(3,):
+        raise ValueError(f"{spec['id']}: rotate takes pivot [x, y, depth] and degrees [x, y, z]")
+    # The rotate of a round part inside a mascot design is a plain list and never reaches this point.
+    return Rotation.from_euler("xyz",r["degrees"],degrees=True),np.asarray(r["pivot"],float)
+
+
 def generate(item, rows, step, rng, hosts, sections):
     result = shape(item,rows,step,rng,hosts,sections)
     q,c,fr,paint,frame = result
-    host = hosts.get(item["id"]) if item.get("kind","profile") in ("profile","shell") else None
+    if "gradient" in item:
+        c = gradient(item,q,np.asarray(c,float),paint,frame,rows)
+    host = hosts.get(item["id"]) if item.get("kind","profile") in SECTIONS else None
     if host is not None and host.folds:
         t = host.angle(*q[paint].T)
         c[paint] *= 1-.3*host.wave(t,q[paint][:,1])[:,None]**1.5
     if "zones" in item:
         c = zones(item,q,c,paint,host)
+    if "planes" in item or "creases" in item:
+        if frame is None:
+            if host is None:
+                raise ValueError("planes and creases need a solid part, not a decal")
+            frame = wrap(q,item,host)
+            frame["active"] = np.asarray(paint,bool).copy()
+        # Shading and projection must follow the new surface.
+        frame["exact"] = np.ones(len(q),bool)
+        c = np.asarray(c,float)
+        if "planes" in item:
+            planes(item,q,frame)
+        if "creases" in item:
+            c = creases(item,q,c,frame)
     return q,c,fr,paint,frame
 
 
@@ -278,6 +340,9 @@ def shape(item, rows, step, rng, hosts, sections):
             c = np.vstack((c,np.tile(rgb(item.get("cap_color",item["color"])),(len(cap),1))))
             fr = np.r_[fr,np.zeros(len(cap),bool)]
             paint = np.r_[paint,np.zeros(len(cap),bool)]
+    elif kind=="cloth":
+        q,c,fr,paint,frame,level = cloth(item,hosts[item["id"]],step)
+        frame["level"] = level
     elif kind=="decal":
         for r in item["radii"]: positive(r)
         if item.get("mask_pad",0)<0: raise ValueError("Negative mask_pad")
@@ -285,7 +350,10 @@ def shape(item, rows, step, rng, hosts, sections):
         q,c,fr = decal(dict({"lift":.8},**item),step,rng,hosts)
     elif kind in ("strand","hand","stitches"):
         spec = item
-        if kind!="strand":
+        if "scalp" in item:
+            spec = {k:v for k,v in item.items() if k not in ("scalp","width")}
+            spec["locks"] = scalp(item,hosts)
+        elif kind!="strand":
             spec = {k:v for k,v in item.items() if k in ("id","color")}
             spec["locks"] = hand(item) if kind=="hand" else stitches(item,hosts)
         q,crease,frame = strands(spec,step,rng,hosts)

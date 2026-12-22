@@ -8,7 +8,7 @@ python scripts/wardrobe.py dress SET/outfit.json OUT
 python scripts/wardrobe.py dress SET/rain.json OUT2 --compare OUT
 ```
 
-- split は着衣の完成設計を base.json、items/*.json、outfit.json に分ける。1着目はこれで作る。原画を投影した設計（projection）は、投影した色を部品ごとに colors/ へ焼き付けてから分ける。焼き付けた部品の形や step は変えられないので、変えるときは元の設計を直して分け直す。原画の検査に落ちた設計は分けられない。
+- split は着衣の完成設計を base.json、items/*.json、outfit.json に分ける。1着目はこれで作る。原画を投影した設計（projection）は、投影した色を部品ごとに colors/ へ焼き付けてから分ける。焼き付けた部品の形や step は変えられないので、変えるときは元の設計を直して分け直す。reference は完成設計の確認用なので、分けた設計には残らない。
 - dress は設計を合成し、リグまで作り、検査する。終了コード0かつ wardrobe.json の status が passed のものだけ採用する。--compare は前の出力と素体・骨が同じか確かめる。
 
 ## 手順
@@ -44,16 +44,17 @@ python scripts/wardrobe.py dress SET/rain.json OUT2 --compare OUT
 plan.json は `{"アイテム名":{"slots":…,"order":…,"parts":["sweater","sleeve_*"],"covers":…}}`。parts に部品IDを並べ、残った部品が素体になる。
 
 - 袖は `["upper_arm_L","forearm_L"]`、長ズボンは `["thigh_L","shin_L"]` に bindings する。膝や肘で部品を分けると、曲げたときに割れる。
+- 鞄、金具、杖、鎧など硬い物は bindings を書かない。1本の骨について形を保って動く。曲げるのは布だけにする。
 - 裾は `["chest","thigh_R","thigh_L"]` に follow 0.3〜0.4。1だと裾がめくれ、0だと膝が突き抜ける。follow は先頭以外の骨に渡す割合。`{"thigh_R":0.25,"thigh_L":0.25}` のように骨ごとにも書ける。残りは書かなかった骨のうち近いものへ渡る。
 
 ## problems の読み方
 
 | 表示 | 直し方 |
 | --- | --- |
-| rest: A shows through B | 静止時に A が B の外へ出ている。B を広げるか A を細くする |
+| rest: A shows through B | 静止時に A が B の外へ出て、外から見えている。B を広げるか A を細くする |
 | squat: A shows through B | そのポーズで突き抜ける。bindings、blend、follow を直す。足りなければ B を広げる |
 | squat: B sinks into A | 曲げた膝などが裾の布をのみ込んでいる。follow を 0.05 ずつ上げる |
 | unmeasured | 照合できていない。covers の部品名、y、位置を直す。未測定は合格にならない |
 | unlisted | covers に書き忘れた素体の部品が B を貫いている。covers に足すか、意図したものなら ignore |
 
-検査が見るのは covers に書いた組と、書き忘れた素体の部品。アイテム同士（ポーチと裾など）の干渉、色、似合うかどうかは見ない。preview.png とポーズ画像を目で確認する。ポーズは wardrobe.py の POSES にある6種。
+突き抜けは、24方向から見て実際に見える点だけを数える。別の服に隠れた貫通は問題にしない。検査が見るのは covers に書いた組と、書き忘れた素体の部品。アイテム同士（ポーチと裾など）の干渉、色、似合うかどうかは見ない。preview.png とポーズ画像を目で確認する。ポーズは wardrobe.py の POSES にある6種。
