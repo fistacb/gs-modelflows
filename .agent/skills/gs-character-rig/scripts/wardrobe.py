@@ -1,0 +1,373 @@
+"""Split a design into a body and wearable items, dress the body, and check that nothing pokes through."""
+import argparse
+import copy
+import fnmatch
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+
+import numpy as np
+from scipy.spatial import cKDTree
+
+import rig
+from shared.character_projection import normals
+
+ITEM_KEYS = {"id","slots","order","parts","covers","hides","provides","ignore","look","looks","rig"}
+BASE_KEYS = {"frame","step","seed","look","looks","parts","rig","provides","white_threshold"}
+# Joint angles for the pose check. Bones the body lacks are skipped.
+POSES = {
+    "arms_down": {"upper_arm_R":[0,-52,0],"upper_arm_L":[0,52,0]},
+    "arms_up": {"upper_arm_R":[0,50,0],"upper_arm_L":[0,-50,0]},
+    "elbows": {"forearm_R":[0,0,-60],"forearm_L":[0,0,60]},
+    "step": {"thigh_R":[-28,0,0],"thigh_L":[24,0,0],"shin_L":[25,0,0]},
+    "squat": {"thigh_R":[-50,0,0],"thigh_L":[-50,0,0],"shin_R":[70,0,0],"shin_L":[70,0,0],"chest":[12,0,0]},
+    "twist": {"chest":[0,0,18],"head":[0,0,25]},
+}
+
+
+def names(patterns, ids, what, strict=True):
+    found = []
+    for pattern in patterns:
+        hit = [i for i in ids if fnmatch.fnmatchcase(i,pattern)]
+        if not hit and strict:
+            raise ValueError(f"{what}: nothing matches {pattern}")
+        found += [i for i in hit if i not in found]
+    return found
+
+
+def relocate(part, src, dst):
+    """Image paths are relative to the file that names them. Rewrite them for the composed design."""
+    def move(value):
+        return Path(os.path.relpath((src/value).resolve(),dst.resolve())).as_posix()
+    for key in ("front","back"):
+        if isinstance(part.get(key),str):
+            part[key] = move(part[key])
+    if "masks" in part:
+        part["masks"] = [move(v) for v in part["masks"]]
+    surface = part.get("surface")
+    if isinstance(surface,dict) and surface.get("type")=="texture":
+        for key in ("tint","color","height"):
+            if key in surface:
+                surface[key] = move(surface[key])
+
+
+def load_item(path):
+    item = rig.read(path)
+    if set(item)-ITEM_KEYS or not {"id","slots","order","parts","covers"}<=set(item):
+        raise ValueError(f"{path.name}: an item needs id, slots, order, parts and covers. Optional: hides, provides, ignore, look, looks, rig")
+    if not isinstance(item["slots"],list) or not item["slots"] or not item["parts"] or not isinstance(item["covers"],dict):
+        raise ValueError(f"{path.name}: slots is a list, parts is not empty, covers maps a garment part to the parts under it")
+    own = [p["id"] for p in item["parts"]]
+    names(item["covers"],own,f"{item['id']} covers")
+    names((item.get("provides") or {}).values(),own,f"{item['id']} provides")
+    return item
+
+
+def compose(outfit_path, out):
+    """Merge the body and the items into one ordinary design."""
+    outfit = rig.read(outfit_path)
+    if set(outfit)-{"base","items"} or not isinstance(outfit.get("items"),list) or "base" not in outfit:
+        raise ValueError("An outfit has base and items")
+    base_path = outfit_path.parent/outfit["base"]
+    base = rig.read(base_path)
+    if set(base)-BASE_KEYS:
+        raise ValueError(f"Unsupported body settings: {sorted(set(base)-BASE_KEYS)}")
+    base = copy.deepcopy(base)
+    provides = dict(base.pop("provides",{}))
+    parts = base["parts"]
+    body = [p["id"] for p in parts]
+    names(provides.values(),body,"body provides")
+    for p in parts:
+        relocate(p,base_path.parent,out)
+    looks = dict(base.get("looks",{}))
+    settings = copy.deepcopy(base.get("rig",{}))
+    items = []
+    for name in outfit["items"]:
+        path = outfit_path.parent/name
+        items.append((path,load_item(path)))
+    items.sort(key=lambda v:v[1]["order"])
+    worn,covers,hidden = {},[],[]
+    for path,item in items:
+        for slot in item["slots"]:
+            if slot in worn:
+                raise ValueError(f"{item['id']} and {worn[slot]} both use slot {slot}")
+            worn[slot] = item["id"]
+        for name,style in item.get("looks",{}).items():
+            style = copy.deepcopy(style)
+            relocate(style,path.parent,out)
+            if looks.setdefault(name,style)!=style:
+                raise ValueError(f"Look {name} has two meanings")
+        for p in copy.deepcopy(item["parts"]):
+            relocate(p,path.parent,out)
+            if "look" in item and not {"look","surface"}&set(p) and p.get("kind")!="decal":
+                p["look"] = item["look"]
+            parts.append(p)
+        # A later, outer garment becomes the surface that belts and straps follow.
+        provides.update(item.get("provides",{}))
+        covers += [(item["id"],g,under) for g,under in item["covers"].items()]
+        hidden += [(item["id"],h) for h in item.get("hides",[])]
+        extra = item.get("rig",{})
+        if set(extra)-{"bindings","physics"}:
+            raise ValueError(f"{item['id']}: items may set bindings and physics only. Bones belong to the body")
+        settings.setdefault("bindings",{}).update(extra.get("bindings",{}))
+        motion = extra.get("physics",{})
+        if motion:
+            target = settings.setdefault("physics",{})
+            target.setdefault("groups",{}).update(motion.get("groups",{}))
+            if "colliders" in motion:
+                target["colliders"] = target.get("colliders",[])+motion["colliders"]
+    ids = [p["id"] for p in parts]
+    twice = sorted({i for i in ids if ids.count(i)>1})
+    if twice:
+        raise ValueError(f"Part IDs used twice: {twice}")
+    drop = set()
+    for owner,pattern in hidden:
+        drop |= set(names([pattern],ids,f"{owner} hides"))
+    lost = {p["bone"] for p in parts if p["id"] in body}-{p["bone"] for p in parts if p["id"] in body and p["id"] not in drop}
+    if lost:
+        raise ValueError(f"Hiding every body part of a bone moves the skeleton: {sorted(lost)}")
+    parts = [p for p in parts if p["id"] not in drop]
+    ids = [p["id"] for p in parts]
+    have = {p["bone"] for p in parts if p["id"] in body}
+    for p in parts:
+        if p["bone"] not in have:
+            raise ValueError(f"{p['id']}: the body has no part on bone {p['bone']}, so clothes would move the skeleton")
+        for place in [p,p.get("around",{})]+[q.get("around",{}) for q in p.get("locks",[])]+list(p.get("locks",[])):
+            host = place.get("host")
+            if isinstance(host,str) and host.startswith("@"):
+                if host[1:] not in provides:
+                    raise ValueError(f"{p['id']}: nothing worn provides {host}")
+                host = place["host"] = provides[host[1:]]
+            if host is not None and host not in ids:
+                raise ValueError(f"{p['id']}: host {host} is not worn. Use @surface to follow whatever is worn")
+    settings["bindings"] = {k:v for k,v in settings.get("bindings",{}).items() if k in ids}
+    base["parts"] = parts
+    if looks:
+        base["looks"] = looks
+    base["rig"] = settings
+    skip = {}
+    for _,item in items:
+        for g,given in item.get("ignore",{}).items():
+            skip[g] = names(given,ids,"",strict=False)
+    pairs = []
+    for owner,garment,under in covers:
+        if garment in drop:
+            continue
+        spec = under if isinstance(under,dict) else dict(parts=under)
+        if set(spec)-{"parts","y"} or not isinstance(spec.get("parts"),list) or not spec["parts"]:
+            raise ValueError(f"{owner}: covers lists part IDs, or parts with a y range")
+        below = [i for i in names(spec["parts"],ids,"",strict=False) if i!=garment]
+        pairs.append(dict(item=owner,garment=garment,under=below,y=spec.get("y"),ignore=skip.get(garment,[]),
+                          missing=[u for u in spec["parts"] if not names([u],ids,"",strict=False)]))
+    return base,dict(slots=worn,hidden=sorted(drop),body=[b for b in body if b not in drop],pairs=pairs)
+
+
+def coverage(rest, normal, runtime, pairs, step):
+    """List the garment's walls and the points they should hide, both taken from the rest pose."""
+    info = runtime.rig
+    parts = info["parts"]
+    _,floor,unit = info["frame"]
+    work = []
+    for pair in pairs:
+        p = parts[pair["garment"]]
+        ids = np.arange(p["start"],p["stop"])
+        shape = p.get("kind","profile")
+        axis = np.array([0,0,1.])
+        if shape not in ("profile","shell"):
+            bone = runtime.bones[p["bone"]]
+            axis = np.subtract(bone["tail"],bone["head"])
+            axis /= np.linalg.norm(axis)
+        # Limbs leave through cuffs, collars and hems, so end faces are not walls.
+        wall = abs(normal[ids]@axis)<.7
+        if shape=="shell":
+            # Neither are the edges of an open front.
+            radial = rest[ids]-rest[ids].mean(0)
+            radial -= np.outer(radial@axis,axis)
+            radial /= np.maximum(np.linalg.norm(radial,axis=1,keepdims=True),1e-9)
+            wall &= abs(np.einsum("ij,ij->i",normal[ids],radial))>.5
+        ids = ids[wall]
+        if len(ids)<6:
+            continue
+        along = rest[ids]@axis
+        for name in pair["under"]:
+            under = np.arange(parts[name]["start"],parts[name]["stop"])
+            t = rest[under]@axis
+            keep = (t>along.min()+step)&(t<along.max()-step)
+            if pair["y"]:
+                y = floor-rest[under,2]*unit
+                keep &= (y>=pair["y"][0])&(y<=pair["y"][1])
+            if keep.any():
+                work.append((pair["garment"],name,ids,under[keep],under))
+    return work
+
+
+def poke(xyz, normal, work, step, hems=()):
+    """Share of the covered points that lie outside the garment above them."""
+    rows,trees = [],{}
+    for garment,name,wall,under,whole in work:
+        surface,out = xyz[wall],normal[wall]
+        if garment not in trees:
+            trees[garment] = cKDTree(surface)
+        p = xyz[under]
+        # Requiring all neighbors to agree avoids calling the inner face of a lining the outside.
+        dist,near = trees[garment].query(p,k=6)
+        height = np.einsum("ijk,ijk->ij",p[:,None]-surface[near],out[near])
+        beside = np.sqrt(np.maximum(dist**2-height**2,0)).min(1)<1.6*step
+        outside = beside&(height.min(1)>step)
+        sunk = 0
+        if (garment,name) in hems:
+            # The other way round: a knee that starts below the hem can still swallow the cloth when it bends.
+            dist,near = cKDTree(xyz[whole]).query(surface,k=6)
+            inward = np.einsum("ijk,ijk->ij",surface[:,None]-xyz[whole][near],normal[whole][near])
+            close = np.sqrt(np.maximum(dist**2-inward**2,0)).min(1)<1.6*step
+            sunk = int((close&(inward.max(1)<-step)).sum())
+        rows.append(dict(garment=garment,under=name,tested=int(beside.sum()),
+                         sunk=sunk,
+                         outside=float(outside.sum()/max(beside.sum(),1)),
+                         depth=float(height.min(1)[outside].max()/step) if outside.any() else 0.))
+    return rows
+
+
+def forgotten(xyz, normal, runtime, pairs, body, step):
+    """Body parts that pass through a garment although no covers mention them."""
+    known = {u for p in pairs for u in p["under"]}
+    guess = [dict(garment=p["garment"],under=[b for b in body if b not in known and b not in p["ignore"]],y=None) for p in pairs]
+    rows = poke(xyz,normal,coverage(xyz,normal,runtime,guess,step),step)
+    return [r for r in rows if r["tested"]>=60 and .03<r["outside"]<.9 and r["depth"]>1.5]
+
+
+def inspect(v1, pairs, step, body=(), limits=(.01,.06)):
+    """Check the rest pose and simple movements. A pair that measures nothing is a failure, not a pass."""
+    runtime = rig.Runtime(v1)
+    step = step/runtime.rig["frame"][2]
+    rest = runtime.base
+    normal = np.zeros((len(rest),3))
+    for name in {n for p in pairs for n in [p["garment"],*p["under"]]}|set(body):
+        p = runtime.rig["parts"][name]
+        normal[p["start"]:p["stop"]] = normals(rest[p["start"]:p["stop"],:3].astype(float))
+    work = coverage(rest[:,:3].astype(float),normal,runtime,pairs,step)
+    missed = forgotten(rest[:,:3].astype(float),normal,runtime,pairs,body,step)
+    trunk = ("root","pelvis","spine_lower","chest")
+    hems = {(w[0],w[1]) for w in work if runtime.rig["parts"][w[0]]["bone"] in trunk
+            and runtime.rig["parts"][w[1]]["bone"] not in trunk}
+    # Only the points under test have to move.
+    used = np.unique(np.concatenate([np.r_[w[2],w[4]] for w in work])) if work else np.arange(0)
+    work = [(g,n,np.searchsorted(used,a),np.searchsorted(used,b),np.searchsorted(used,c)) for g,n,a,b,c in work]
+    rest,runtime.weights = rest[used],runtime.weights[used]
+    lifted = rest.copy()
+    lifted[:,:3] += normal[used]*1e-3
+    runtime.base = rest
+    report = {}
+    problems = [f"unlisted: {r['under']} passes through {r['garment']} ({r['outside']:.1%}). Add it to covers, or to ignore after looking"
+                for r in missed]
+    for pose,rotation in [("rest",{})]+list(POSES.items()):
+        rotation = {b:v for b,v in rotation.items() if b in runtime.bones}
+        if pose!="rest" and not rotation:
+            continue
+        xyz = runtime.pose(rotation)[:,:3].astype(float)
+        runtime.base = lifted
+        out = runtime.pose(rotation)[:,:3]-xyz
+        runtime.base = rest
+        out /= np.maximum(np.linalg.norm(out,axis=1,keepdims=True),1e-12)
+        report[pose] = poke(xyz,out,work,step,hems)
+        problems += [f"{pose}: {r['under']} shows through {r['garment']} ({r['outside']:.1%})"
+                     for r in report[pose] if r["outside"]>limits[pose!="rest"]]
+        problems += [f"{pose}: {r['garment']} sinks into {r['under']} ({r['sunk']} points)"
+                     for r in report[pose] if r["sunk"]>5]
+    tested = {(r["garment"],r["under"]):r["tested"] for r in report["rest"]}
+    for pair in pairs:
+        empty = [u for u in pair["under"] if not tested.get((pair["garment"],u))]
+        if empty or not pair["under"]:
+            problems.append(f"unmeasured: {pair['garment']} covers {empty or pair['missing'] or 'nothing'}")
+    return report,problems
+
+
+def dress(outfit, out, compare=None):
+    if out.exists():
+        raise FileExistsError(out)
+    out.mkdir(parents=True)
+    design,plan = compose(outfit,out)
+    rig.write(out/"design.json",design)
+    rig.build(out/"design.json",out/"rig")
+    v1 = out/"rig/v1"
+    info = rig.read(v1/"expressions.json")
+    # The same body must come out whatever is worn over it.
+    bones = rig.read(v1/"rig_skeleton.json")
+    body = {k:info["parts"][k]["hash"] for k in plan["body"]}
+    result = dict(plan,body=body,skeleton=hashlib.sha256(json.dumps(bones,sort_keys=True).encode()).hexdigest())
+    result["check"],problems = inspect(v1,plan["pairs"],design["step"],plan["body"])
+    if compare:
+        other = rig.read(compare/"wardrobe.json")
+        if other["skeleton"]!=result["skeleton"]:
+            problems.append("the skeleton differs from the compared outfit")
+        changed = [k for k in body if other["body"].get(k,body[k])!=body[k]]
+        if changed:
+            problems.append(f"body parts differ from the compared outfit: {changed}")
+    result.update(status="failed" if problems else "passed",problems=problems)
+    rig.write(out/"wardrobe.json",result)
+    return result
+
+
+def split(source, plan_path, out):
+    """Sort the parts of a finished design into a body and items. The plan maps items to part IDs."""
+    if out.exists():
+        raise FileExistsError(out)
+    design = rig.read(source)
+    if "projection" in design:
+        raise ValueError("A drawing projected over the whole model cannot be split. Paint with zones, looks or textures first")
+    plan = rig.read(plan_path)
+    ids = [p["id"] for p in design["parts"]]
+    owner = {}
+    for name,spec in plan.items():
+        if not re.fullmatch(r"[\w-]+",name) or set(spec)-(ITEM_KEYS-{"id"}):
+            raise ValueError(f"Bad item: {name}")
+        for part in names(spec["parts"],ids,name):
+            if part in owner:
+                raise ValueError(f"{part} belongs to {owner[part]} and {name}")
+            owner[part] = name
+    (out/"items").mkdir(parents=True)
+    table = {p["id"]:p for p in design["parts"]}
+    def take(keep, folder):
+        chosen = [copy.deepcopy(table[i]) for i in ids if keep(i)]
+        for p in chosen:
+            relocate(p,source.parent,folder)
+        return chosen
+    settings = design.get("rig",{})
+    for name,spec in plan.items():
+        item = dict(id=name,slots=spec.get("slots",[name]),order=spec["order"],covers=spec["covers"],
+                    **{k:spec[k] for k in ("hides","provides","ignore","look","looks","rig") if k in spec},
+                    parts=take(lambda i:owner.get(i)==name,out/"items"))
+        rig.write(out/"items"/f"{name}.json",item)
+    base = {k:v for k,v in design.items() if k in BASE_KEYS and k!="parts"}
+    base["rig"] = dict(settings,bindings={k:v for k,v in settings.get("bindings",{}).items() if k not in owner})
+    base["parts"] = take(lambda i:i not in owner,out)
+    rig.write(out/"base.json",base)
+    rig.write(out/"outfit.json",dict(base="base.json",items=[f"items/{n}.json" for n in plan]))
+    return dict(body=[p["id"] for p in base["parts"]],items={n:[p for p in ids if owner.get(p)==n] for n in plan})
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    subs = cli.add_subparsers(dest="op",required=True)
+    p = subs.add_parser("split")
+    p.add_argument("design",type=Path)
+    p.add_argument("plan",type=Path)
+    p.add_argument("out",type=Path)
+    p = subs.add_parser("dress")
+    p.add_argument("outfit",type=Path)
+    p.add_argument("out",type=Path)
+    p.add_argument("--compare",type=Path,help="Earlier dress output. The body and skeleton must match it")
+    args = cli.parse_args()
+    if args.op=="split":
+        print(json.dumps(split(args.design,args.plan,args.out),ensure_ascii=False))
+        return
+    result = dress(args.outfit,args.out,args.compare)
+    print(json.dumps({k:result[k] for k in ("status","problems","slots","hidden")},ensure_ascii=False,indent=1))
+    if result["problems"]:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

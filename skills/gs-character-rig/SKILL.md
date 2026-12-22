@@ -1,6 +1,6 @@
 ---
 name: gs-character-rig
-description: 人型3DGSの設計JSONまたは監査済み静的モデルからv1骨格、スキンウェイト、表情キー、関節テスト、衣装や髪の物理設定を生成する。既存v1への揺れ、接触、風の設定とベイクにも使う。
+description: 人型3DGSの着せ替え（素体・衣装・小物の分割と合成）、設計JSONまたは監査済み静的モデルからv1骨格、スキンウェイト、表情キー、関節テスト、衣装や髪の物理設定を生成する。既存v1への揺れ、接触、風の設定とベイクにも使う。
 ---
 
 # GS Character Rig
@@ -20,7 +20,7 @@ python -B scripts/rig.py pose RUN/v1 controls.json posed.ply
 design.json は gs-character-modeling の設計。監査済みの static.ply と parts.json がある場合はそのフォルダを代わりに渡す。出力は新規パス。静的版の骨名・断面・点順を使い、RUN/v1 に互換リグを作る。設計に任意の rig オブジェクトを追加できる。既存版を保持して調整するときは RUN/rig_plan.json を複製し、`build STATIC NEW --plan edited.json` で rig 全体を置き換える。
 
 - 標準名は root、pelvis、spine_lower、chest、neck、head と、upper_arm、forearm、hand、thigh、shin、foot に _L または _R を付けたもの。必要な祖先を補う。頭・胸は下から上、手足は上から下の立ち姿を想定。最初の同名骨所属部品を基準にする。横向きの腕、曲がった脚、髪や小物が先に並ぶ設計では source や head/tail を補正する。独自骨は parent を定義する。
-- 部品は既定で所属骨に固定する。肩・肘・膝を覆う部品には bindings で影響を許す骨だけを列挙する。柄・金具・顔の固定部品は単一骨に保つ。複数骨のウェイトは骨線分への距離で配分する。blend はモデル単位の幅。
+- 部品は既定で所属骨に固定する。肩・肘・膝を覆う部品には bindings で影響を許す骨だけを列挙する。柄・金具・顔の固定部品は単一骨に保つ。複数骨のウェイトは骨線分への距離で配分する。blend はモデル単位の幅。follow（0〜1）は先頭以外の骨に渡す割合で、裾を腿に少しだけ追従させるとき 0.3 前後にする。
 - 表情は分離済みの目や口に対して指定する。顔の色に焼き込まれた目や口は先に部品化する。scale は部品中心まわりの位置倍率、move は変位。いずれも Z 上、−Y 正面のモデル座標。骨の head/tail は設計座標 [画像x, 画像y, 手前への深さ]。次は rig の例。実在する部品名と寸法に合わせる。
 
 ```json

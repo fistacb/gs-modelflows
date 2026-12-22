@@ -94,6 +94,15 @@ def skeleton(info, settings):
             h,t = center(rows[0]), center(rows[-1])
             if name in ("head","neck","chest","spine_lower","pelvis"):
                 h,t = t,h
+            elif "axis" in parts[source] and parent in bones:
+                # Sideways limbs turn at the end that meets the parent, not at mid-length.
+                h,t = parts[source]["axis"]
+                a,b = (np.array(bones[parent][k]) for k in ("head","tail"))
+                def gap(p):
+                    p = np.subtract(world(p),a)
+                    return np.linalg.norm(p-np.clip(p@(b-a)/((b-a)@(b-a)),0,1)*(b-a))
+                if gap(t)<gap(h):
+                    h,t = t,h
         h,t = world(spec.get("head",h)), world(spec.get("tail",t))
         if np.linalg.norm(np.subtract(t,h)) < 1e-7:
             raise ValueError(f"Zero length bone {name}: set head and tail")
@@ -135,7 +144,14 @@ def skin(data, parts, bones, settings):
             raise ValueError("blend must be positive")
         w = np.exp((d.min(1,keepdims=True)-d)/(2*width**2))
         w[w<1e-5] = 0
-        weights[sl,ids] = w/w.sum(1,keepdims=True)
+        w /= w.sum(1,keepdims=True)
+        follow = float(spec.get("follow",1))
+        if not 0<=follow<=1:
+            raise ValueError("follow must be 0..1")
+        # A hem gives way to the thighs without being glued to them. The rest stays with the first bone.
+        w[:,1:] *= follow
+        w[:,0] = 1-w[:,1:].sum(1)
+        weights[sl,ids] = w
     return weights
 
 

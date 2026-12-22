@@ -89,6 +89,22 @@ def part_rows(item, load):
     return measure(front, side, heights, item["origin"], item["facing"]), "measured"
 
 
+def centerline(item):
+    """Both ends of a limb that follows one path, for joint placement."""
+    kind = item.get("kind")
+    if kind=="tube_x":
+        return [[x,item["y"],item["z"]] for x in item["x"]]
+    if kind=="hand":
+        d = np.asarray(item["direction"],float)
+        a = np.asarray(item["wrist"],float)
+        return [a.tolist(),(a+d/np.linalg.norm(d)*item["length"]).tolist()]
+    if kind in ("tube","strand") and "host" not in item and len(item.get("path",[]))>1:
+        ends = [item["path"][0],item["path"][-1]]
+        if all(np.shape(p)==(3,) for p in ends):
+            return [[float(v) for v in p] for p in ends]
+    return None
+
+
 def build(config, output, before=None, allow=(), theme=None):
     import character_audit as audit
     if allow and not before:
@@ -178,6 +194,9 @@ def build(config, output, before=None, allow=(), theme=None):
                            hash=hashlib.sha256(data.tobytes()).hexdigest(), rows=rows)
         if "kind" in item:
             parts[name]["kind"] = item["kind"]
+        ends = centerline(item)
+        if ends:
+            parts[name]["axis"] = ends
         if "material" in item:
             parts[name]["material"] = item["material"]
         blocks.append(data)
