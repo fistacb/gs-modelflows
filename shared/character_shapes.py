@@ -2,7 +2,7 @@
 import numpy as np
 from .geometry import Profile
 from .surfaces import wrap
-from .strands import hand, strands
+from .strands import hand, stitches, strands
 from .texture_sampling import rgb
 
 
@@ -213,7 +213,53 @@ def extend(frame, count):
     return out
 
 
+def zones(item, q, c, allowed, host):
+    """Recolor areas by height, by a drawn outline or by angle. Later zones win."""
+    base = rgb(item["color"])
+    for zone in item["zones"]:
+        if not isinstance(zone,dict) or set(zone)-{"color","y","poly","side","angles"} or "color" not in zone \
+           or not {"y","poly","angles"}&set(zone):
+            raise ValueError("zones: color with y, poly or angles")
+        hit = allowed.copy()
+        x,y,z = q.T
+        if "y" in zone:
+            a,b = zone["y"]
+            hit &= (y>=a)&(y<b)
+        if "poly" in zone:
+            hit &= inpoly(zone["poly"],x,y)
+        side = zone.get("side","front" if "poly" in zone else "both")
+        if side not in ("front","back","both"):
+            raise ValueError("zone side: front, back or both")
+        if side!="both" or "angles" in zone:
+            if host is None:
+                mid = (z.min()+z.max())/2
+                t = np.arctan2(x-(x.min()+x.max())/2,z-mid)
+            else:
+                t = host.angle(x,y,z)
+            if side!="both":
+                hit &= (np.cos(t)>0)==(side=="front")
+            if "angles" in zone:
+                a,b = np.radians(zone["angles"])
+                hit &= (t-a)%(2*np.pi)<=b-a
+        # Keep the shading already baked into grooves and folds.
+        light = c[hit].sum(1)/max(base.sum(),1)
+        c[hit] = rgb(zone["color"])*light[:,None]
+    return c
+
+
 def generate(item, rows, step, rng, hosts, sections):
+    result = shape(item,rows,step,rng,hosts,sections)
+    q,c,fr,paint,frame = result
+    host = hosts.get(item["id"]) if item.get("kind","profile") in ("profile","shell") else None
+    if host is not None and host.folds:
+        t = host.angle(*q[paint].T)
+        c[paint] *= 1-.3*host.wave(t,q[paint][:,1])[:,None]**1.5
+    if "zones" in item:
+        c = zones(item,q,c,paint,host)
+    return q,c,fr,paint,frame
+
+
+def shape(item, rows, step, rng, hosts, sections):
     """Points, colors, front side, paintable points and the surface frame (None for profile and decal)."""
     kind = item.get("kind","profile")
     paint = frame = None
@@ -237,10 +283,11 @@ def generate(item, rows, step, rng, hosts, sections):
         if item.get("mask_pad",0)<0: raise ValueError("Negative mask_pad")
         if item.get("lift",0)<0: raise ValueError("Negative decal lift")
         q,c,fr = decal(dict({"lift":.8},**item),step,rng,hosts)
-    elif kind in ("strand","hand"):
-        spec = dict(item,locks=hand(item)) if kind=="hand" else item
-        for key in ("path","width","thickness","face") if kind=="hand" else ():
-            spec.pop(key,None)
+    elif kind in ("strand","hand","stitches"):
+        spec = item
+        if kind!="strand":
+            spec = {k:v for k,v in item.items() if k in ("id","color")}
+            spec["locks"] = hand(item) if kind=="hand" else stitches(item,hosts)
         q,crease,frame = strands(spec,step,rng,hosts)
         c = rgb(item["color"])*(.72+.28*crease[:,None])
         fr = frame["normal"][:,2]>0

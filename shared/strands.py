@@ -43,12 +43,40 @@ def surface_path(path, host, lift, side):
     return np.c_[x,y,depth(x,y)]+normal*lift,normal,s/seg[-1],seg/seg[-1]
 
 
+def around_path(spec, hosts, lift):
+    """A band around a profile. y is one height, or [front, back] for a tilted band."""
+    if not isinstance(spec,dict) or set(spec)-{"host","y","angles"} or spec.get("host") not in hosts:
+        raise ValueError("around: host profile, y and optional angles")
+    host = hosts[spec["host"]]
+    a,b = spec.get("angles",[-180,180])
+    if not 0<b-a<=360:
+        raise ValueError("around angles: increasing degrees. 0 is the front and 90 is image right")
+    y = np.asarray(spec["y"],float)
+    if y.shape not in ((),(2,)) or not np.isfinite(y).all():
+        raise ValueError("around y: one height or [front, back]")
+    n = max(13,int((b-a)/360*(12*host.folds["count"] if host.folds else 72)))
+    # The default band starts and ends at the back, where the joint is hidden.
+    t = np.radians(np.linspace(a,b,n))
+    h = y+0*t if y.ndim==0 else y[0]+(y[1]-y[0])*(1-np.cos(t))/2
+    if (h<host.lo-.5).any() or (h>host.hi+.5).any():
+        raise ValueError("around y lies outside the host")
+    h = np.clip(h,host.lo,host.hi)
+    normal = host.outward(t,h)
+    c = host.place(t,h)+normal*lift
+    s = np.r_[0,np.cumsum(np.linalg.norm(np.diff(c,axis=0),axis=1))]
+    return c,normal,s/s[-1],np.array([0.,1.])
+
+
 def lock(spec, step, rng, hosts):
     """One strand. Returns points, normals, distance along, angle and local radius."""
-    unknown = set(spec)-{"path","width","thickness","face","ends","grooves","groove_depth","host","lift","side"}
+    unknown = set(spec)-{"path","width","thickness","face","ends","grooves","groove_depth","host","lift","side","around"}
     if unknown:
         raise ValueError(f"Unknown strand fields: {sorted(unknown)}")
-    if "host" in spec:
+    if "around" in spec:
+        if "path" in spec or "host" in spec:
+            raise ValueError("around replaces path and host")
+        c,facing,t,knots = around_path(spec["around"],hosts,float(spec.get("lift",0)))
+    elif "host" in spec:
         if spec["host"] not in hosts:
             raise ValueError("A strand host must be a profile or shell")
         c,facing,t,knots = surface_path(spec["path"],hosts[spec["host"]],float(spec.get("lift",0)),spec.get("side","front"))
@@ -64,7 +92,7 @@ def lock(spec, step, rng, hosts):
         if face.shape not in ((3,),c.shape) or not np.isfinite(face).all() or (np.linalg.norm(face,axis=-1)<1e-8).any():
             raise ValueError("face: one outward direction, or one per path point")
         facing = np.broadcast_to(face,c.shape)
-    n = len(spec["path"])
+    n = len(knots)
     width = spread(spec["width"],n,"width")
     thick = spread(spec["thickness"],n,"thickness") if "thickness" in spec else width*.45
     ends = spec.get("ends",["round","round"])
@@ -132,11 +160,12 @@ def lock(spec, step, rng, hosts):
 
 def strands(item, step, rng, hosts):
     """Several locks in one part share a color, a bone and a layer."""
-    keys = ("path","width","thickness","face","ends","grooves","groove_depth","host","lift","side")
-    common = {k:item[k] for k in keys if k in item and k!="path"}
-    if ("path" in item)==("locks" in item):
-        raise ValueError("strand: give path or locks")
-    specs = item["locks"] if "locks" in item else [{"path":item["path"]}]
+    keys = ("width","thickness","face","ends","grooves","groove_depth","host","lift","side")
+    common = {k:item[k] for k in keys if k in item}
+    given = [k for k in ("path","locks","around") if k in item]
+    if len(given)!=1:
+        raise ValueError("strand: give one of path, locks or around")
+    specs = item["locks"] if "locks" in item else [{given[0]:item[given[0]]}]
     if not specs:
         raise ValueError("strand: empty locks")
     parts = [lock({**common,**spec},step,rng,hosts) for spec in specs]
@@ -145,6 +174,56 @@ def strands(item, step, rng, hosts):
     frame = dict(along=along,angle=angle,radius=radius,normal=n,active=np.ones(len(q),bool),
                  radius_at=lambda v: np.full(np.shape(v),typical))
     return q,crease,frame
+
+
+def stitches(item, hosts):
+    """Repeat a small cross, dash or bar along a path or around a profile: embroidery, laces, seams."""
+    count,mark = item.get("count",1),item.get("mark","x")
+    size = item["size"]
+    size = np.asarray([size,size] if np.ndim(size)==0 else size,float)
+    if type(count)!=int or not 1<=count<=400 or mark not in ("x","dash","bar") or size.shape!=(2,) or not size.min()>0:
+        raise ValueError("stitches: count 1..400, mark x/dash/bar, size [along, across]")
+    lift,thick = float(item.get("lift",0)),float(item.get("thickness",item["width"]*.7))
+    host = None
+    if "around" in item:
+        c,n,t,_ = around_path(item["around"],hosts,0)
+        host = hosts[item["around"]["host"]]
+    elif "host" in item:
+        if item["host"] not in hosts:
+            raise ValueError("A stitch host must be a profile or shell")
+        c,n,t,_ = surface_path(item["path"],hosts[item["host"]],0,item.get("side","front"))
+        host = hosts[item["host"]]
+    else:
+        c = np.asarray(item["path"],float)
+        if c.ndim!=2 or c.shape[1]!=3 or len(c)<2:
+            raise ValueError("stitches need [x, y, depth] points, a host or around")
+        seg = np.r_[0,np.cumsum(np.linalg.norm(np.diff(c,axis=0),axis=1))]
+        n = np.broadcast_to(np.asarray(item.get("face",[0,0,1]),float),c.shape)
+        t = seg/seg[-1]
+    where = (np.arange(count)+.5)/count
+    mid = lambda v,u: np.stack([np.interp(u,t,v[:,k]) for k in range(3)],-1)
+    p,normal = mid(c,where),unit(mid(n,where))
+    ahead = mid(c,np.minimum(where+.01,1))-mid(c,np.maximum(where-.01,0))
+    ahead = unit(ahead-np.sum(ahead*normal,1)[:,None]*normal)
+    across = np.cross(normal,ahead)
+    lines = dict(x=[((-1,-1),(1,1)),((-1,1),(1,-1))],dash=[((-1,0),(1,0))],bar=[((0,-1),(0,1))])[mark]
+    locks = []
+    for o,f,a,b in zip(p,normal,ahead,across):
+        for order,(e0,e1) in enumerate(lines):
+            u = np.linspace(0,1,5)[:,None]
+            e = (1-u)*np.array(e0)+u*np.array(e1)
+            q = o+e[:,:1]*size[0]/2*a+e[:,1:]*size[1]/2*b
+            face = np.tile(f,(5,1))
+            if host is not None:
+                # Drop every point back onto the surface so long threads follow its curve.
+                y = np.clip(q[:,1],host.lo,host.hi)
+                turn = host.angle(q[:,0],y,q[:,2])
+                q,face = host.place(turn,y),host.outward(turn,y)
+            # The second thread crosses over the first.
+            over = lift+(thick*.75*np.sin(np.pi*u) if order else 0)
+            locks.append(dict(path=(q+face*over).tolist(),face=face.tolist(),width=float(item["width"]),
+                              thickness=thick,ends=item.get("ends",["round","round"])))
+    return locks
 
 
 # Finger roots across the palm, relative length and width. Index first.

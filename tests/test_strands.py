@@ -65,6 +65,65 @@ class Strands(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build(dict(good,**bad))
 
+    ROWS = [[0,-30,30,-20,20],[50,-40,40,-30,30],[100,-50,50,-40,40]]
+
+    def test_folds(self):
+        plain = Profile(dict(id="a",sections=sections(self.ROWS)))
+        host = Profile(dict(id="a",sections=sections(self.ROWS),folds={"count":12,"depth":6,"from":30,"to":90,"hem":4}))
+        t = np.linspace(-3.1,3.1,900)
+        np.testing.assert_allclose(host.place(t,20),plain.place(t,20))
+        size = lambda p: np.linalg.norm(p[:,[0,2]],axis=1)
+        sink = size(plain.place(t,100))-size(host.place(t,100))
+        self.assertGreater(sink.min(),-.5)          # never grows past the measured outline
+        self.assertGreater(sink.max(),4)
+        self.assertEqual(np.sum(np.diff(np.sign(np.diff(sink)))<0),12)
+        self.assertAlmostEqual(np.ptp(host.place(t,100)[:,1]),4,delta=.1)
+        q = host.place(t,80)
+        self.assertTrue(((host.outward(t,80)*q)[:,[0,2]].sum(1)>0).mean()>.95)
+        np.testing.assert_allclose(host.angle(*q.T),t,atol=.05)
+        points,_ = host.rings(1,np.random.default_rng(1))
+        self.assertLess(cKDTree(points).query(points,k=4)[0][:,-1].max(),3)
+        for bad in (dict(count=2,depth=1),dict(depth=1),dict(count=9,depth=-1),dict(count=9,depth=1,deep=1)):
+            with self.assertRaises(ValueError):
+                Profile(dict(id="a",sections=sections(self.ROWS),folds=bad))
+        with self.assertRaises(ValueError):
+            Profile(dict(id="a",sections=sections(self.ROWS),close=["bottom"],folds=dict(count=9,depth=1,hem=2)))
+
+    def test_around_and_stitches(self):
+        host = Profile(dict(id="b",sections=sections(self.ROWS)))
+        band = dict(kind="strand",width=4,thickness=2,lift=1,around=dict(host="b",y=[40,70]))
+        q,_ = build(band,{"b":host})
+        self.assertAlmostEqual(q[q[:,2]>30][:,1].mean(),40,delta=2)
+        self.assertAlmostEqual(q[q[:,2]<-28][:,1].mean(),70,delta=3)
+        turn = np.sort(np.degrees(host.angle(*q.T)))
+        self.assertLess(np.diff(turn).max(),6)      # closed at the back
+        q,_ = build(dict(band,around=dict(host="b",y=50,angles=[90,270])),{"b":host})
+        self.assertLess(q[:,2].max(),4)
+        row = dict(kind="stitches",count=7,size=[8,8],width=1.5,lift=1,around=dict(host="b",y=50))
+        q,_ = build(row,{"b":host},step=.5)
+        center = host.place(host.angle(*q.T),q[:,1])
+        self.assertLess(np.linalg.norm(q-center,axis=1).max(),4)
+        self.assertGreater(((q-center)*host.outward(host.angle(*q.T),q[:,1])).sum(1).min(),-.3)
+        groups = np.degrees(np.sort(host.angle(*q.T)))
+        self.assertEqual(int((np.diff(groups)>8).sum()),6)
+        for bad in (dict(count=0),dict(mark="star"),dict(around=dict(host="none",y=5)),dict(around=dict(host="b",y=500))):
+            with self.assertRaises(ValueError):
+                build(dict(row,**bad),{"b":host})
+
+    def test_zones(self):
+        host = Profile(dict(id="x",sections=sections(self.ROWS)))
+        item = dict(rows=self.ROWS,zones=[dict(color="ff0000",y=[80,101]),dict(color="00ff00",poly=[[-9,10],[9,10],[9,40],[-9,40]]),
+                                          dict(color="0000ff",angles=[80,100])])
+        item = dict(dict(id="x",color="808080"),**item)
+        q,c = generate(item,item["rows"],1,np.random.default_rng(1),{"x":host},sections)[:2]
+        kind = c.argmax(1)*(np.ptp(c,axis=1)>1)-(np.ptp(c,axis=1)<=1)
+        self.assertTrue((q[kind==0][:,1]>=80).all())
+        self.assertTrue((q[kind==1][:,2]>0).all())  # an outline drawn on the front stays off the back
+        self.assertTrue((q[kind==2][:,0]>0).all())
+        self.assertTrue(all((kind==k).any() for k in (-1,0,1,2)))
+        with self.assertRaises(ValueError):
+            generate(dict(item,zones=[dict(color="ff0000")]),item["rows"],1,np.random.default_rng(1),{"x":host},sections)
+
     def test_dome(self):
         rows = [[10,-20,20,-20,20],[20,-36,36,-36,36],[40,-40,40,-40,40]]
         out = domed(dict(dome={"top":5}),rows)
