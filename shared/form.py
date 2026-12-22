@@ -8,30 +8,28 @@ def unit(v):
     return v/np.maximum(np.linalg.norm(v,axis=1,keepdims=True),1e-9)
 
 
-def features(item, sections):
-    """Bumps that break the outline of a drawn face at an angle: eye sockets, cheeks and the hollow beside the mouth.
+def sunken_eyes(host, top, bottom, angles=(45,60)):
+    """How far the far side of a face sinks between brow and cheek, seen at an angle: (share of its width, angle).
 
-    The drawing gives where the eyes, mouth and chin are. How far each area rises is drawing knowledge.
+    Drawn faces run smoothly there. A socket or a swollen cheek shows as a kink that no front or side view reveals.
     """
-    spec = item["features"]
-    if not isinstance(spec,dict) or set(spec)-{"eyes","mouth","chin","strength"} or not {"eyes","mouth","chin"}<=set(spec) or len(spec["eyes"])!=3:
-        raise ValueError(f"{item['id']}: features takes eyes [left x, right x, y], mouth y, chin y and optional strength")
-    l,r,eye = map(float,spec["eyes"])
-    mouth,chin,k = float(spec["mouth"]),float(spec["chin"]),float(spec.get("strength",1))
-    if not l<r or not eye<mouth<chin or not 0<=k<=2:
-        raise ValueError(f"{item['id']}: features needs left < right, eyes above mouth above chin, strength 0..2")
-    ys = [s[0] for s in sections]
-    half = float(np.interp(eye,ys,[s[2] for s in sections]))
-    c,gap,tall = (l+r)/2,(r-l)/2,chin-eye
-    if not .15*half<gap<half:
-        raise ValueError(f"{item['id']}: the eyes do not fit on this head")
-    # The profile line comes from the rows, which were measured in the side view. Only the sides move,
-    # or the mouth and chin would swell past the drawing.
-    out = []
-    for s in (-1,1):
-        out += [[c+s*1.28*gap,eye-.02*tall,.36*half,.24*tall,-.125*half],[c+s*1.42*gap,eye+.5*tall,.3*half,.24*tall,.10*half],
-                [c+s*1.2*gap,mouth+.16*tall,.26*half,.18*tall,-.09*half]]
-    return [[x,y,rx,ry,a*k] for x,y,rx,ry,a in out]
+    y = np.linspace(max(host.lo,top-(bottom-top)),host.hi,90)
+    t = np.radians(np.arange(-180,180,2.))
+    q = host.place(np.tile(t,len(y)),np.repeat(y,len(t))).reshape(len(y),len(t),3)
+    eyes = np.flatnonzero((y>=top)&(y<=bottom))
+    worst = 0.,angles[0]
+    for angle in angles:
+        a = np.radians(angle)
+        side = q[...,2]*np.sin(a)-q[...,0]*np.cos(a)
+        edge = side.max(1)
+        for i in eyes:
+            # The tightest straight bridge over this height, resting on the outline above and below it.
+            above,below = np.arange(i),np.arange(i+1,len(y))
+            if len(above) and len(below):
+                k = (y[i]-y[above])[:,None]/(y[below][None]-y[above][:,None])
+                bridge = (edge[above][:,None]*(1-k)+edge[below][None]*k).max()
+                worst = max(worst,((bridge-edge[i])/np.ptp(q[i,:,0]),angle))
+    return float(worst[0]),worst[1]
 
 
 def planes(item, q, frame):

@@ -26,7 +26,7 @@ from shared.character_shapes import SECTIONS, generate, domed, turned
 from shared.character_projection import project
 from shared.size_report import board, measure as measure_size, portrait
 from shared.yarn_units import yarn
-from shared.form import contact, features
+from shared.form import contact, sunken_eyes
 from shared.character_projection import normals
 from shared.texture_sampling import rgb, sample, prepare_texture
 from shared.ply_io import splat_ply_bytes
@@ -149,6 +149,29 @@ def shadow(cloud, cfg, parts, facing, under):
         part["hash"] = hashlib.sha256(cloud[part["start"]:part["stop"]].tobytes()).hexdigest()
 
 
+def feather(cloud, cfg, parts):
+    """Let the skin around a painted eye or cheek run into the surface below, so no pale disc shows."""
+    unit,cx,floor = cfg["frame"][2],cfg["frame"][0],cfg["frame"][1]
+    for item in cfg["parts"]:
+        width = item.get("feather",0)
+        if not width:
+            continue
+        if item.get("kind")!="decal" or not 0<width<=1:
+            raise ValueError(f"{item['id']}: feather is for a decal, 0..1 of its radius")
+        part,host = parts[item["id"]],parts[item["host"]]
+        block,below = cloud[part["start"]:part["stop"]],cloud[host["start"]:host["stop"]]
+        x,y = block[:,0]*unit+cx,floor-block[:,2]*unit
+        away = np.hypot((x-item["center"][0])/item["radii"][0],(y-item["center"][1])/item["radii"][1])
+        k = ((away-1+width)/width).clip(0,1)
+        near = cKDTree(below[:,:3]).query(block[:,:3],k=8)[1]
+        base = below[near,6:9].mean(1)
+        # Blush, lashes and lines differ from the skin and stay; only skin-like points are blended.
+        gap = np.linalg.norm(block[:,6:9]-base,axis=1)*.28209479
+        k = k*k*(3-2*k)*(1-((gap-.05)/.07).clip(0,1))
+        block[:,6:9] += (base-block[:,6:9])*k[:,None]
+        part["hash"] = hashlib.sha256(block.tobytes()).hexdigest()
+
+
 def centerline(item):
     """Both ends of a limb that follows one path, for joint placement."""
     kind = item.get("kind")
@@ -193,8 +216,6 @@ def build(config, output, before=None, allow=(), theme=None):
         if item.get("kind","profile") in SECTIONS:
             rows, source = part_rows(item,load)
             measured[item["id"]] = rows,source
-            if "features" in item:
-                item["relief"] = item.get("relief",[])+features(item,sections(rows))
             hosts[item["id"]] = Profile(dict(item,sections=sections(domed(item,rows))))
     for item in cfg["parts"]:
         name = item["id"]
@@ -325,6 +346,7 @@ def build(config, output, before=None, allow=(), theme=None):
         part["hash"] = hashlib.sha256(block.tobytes()).hexdigest()
     if "contact" in cfg:
         shadow(cloud,cfg,parts,facing,under)
+    feather(cloud,cfg,parts)
     for item in cfg["parts"]:
         if "baked" not in item:
             continue
@@ -343,6 +365,14 @@ def build(config, output, before=None, allow=(), theme=None):
 
 
     review["size"] = measure_size(cloud,cfg,parts,load)
+    review["sunken_eyes"] = {}
+    for name in {i["host"] for i in cfg["parts"] if i.get("kind")=="decal"}:
+        eyes = [i for i in cfg["parts"] if i.get("kind")=="decal" and i["host"]==name and i["bone"]=="head"]
+        # Two patches at one height on both sides of the middle are a pair of eyes.
+        pair = [(a,b) for a in eyes for b in eyes if a["center"][0]<b["center"][0] and abs(a["center"][1]-b["center"][1])<.3*a["radii"][1]]
+        for a,b in pair[:1]:
+            sink,angle = sunken_eyes(hosts[name],a["center"][1]-a["radii"][1],a["center"][1]+a["radii"][1])
+            review["sunken_eyes"][name] = dict(share=round(sink,4),angle=angle)
     report = output / "audit.json"
     review["before"] = str(before) if before else None
     review["allow"] = list(allow)
@@ -361,6 +391,10 @@ def build(config, output, before=None, allow=(), theme=None):
         for job in [pool.submit(preview,cloud,output/"preview.png"),pool.submit(board,cloud,cfg,parts,load,output/"compare.png"),
                     pool.submit(portrait,cloud,cfg,parts,load,output/"face.png")]:
             job.result()
+    for name,found in review["sunken_eyes"].items():
+        if found["share"]>.015:
+            print(f"{name}: the outline sinks {found['share']:.1%} of the face width at the eyes, seen from {found['angle']} degrees. "
+                  "Remove relief beside the eyes and cheeks, or smooth the rows")
     for name,view in (review["size"] or {}).items():
         far = ", ".join(f"y{r['y']} {r['left']}/{r['right']}" for r in view["check"])
         print(f"{name}: overlap {view['overlap']:.3f}. Left/right gaps above {view['limit']}px: {far or 'none'}")

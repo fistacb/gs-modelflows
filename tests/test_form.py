@@ -3,12 +3,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import sys
 import numpy as np
 from PIL import Image
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"skills/gs-character-modeling/scripts"))
 from scipy.spatial import cKDTree
 from shared import size_report
 from shared.character_shapes import generate, turned
-from shared.form import contact, features
+from shared.form import contact, sunken_eyes
+from character_layers import feather
 from shared.geometry import Profile
 from shared.yarn_units import yarn
 from shared.surfaces import finish, wrap
@@ -78,20 +81,30 @@ class Form(unittest.TestCase):
         np.testing.assert_allclose(turned(items["band"],items)[0].apply([0,1,0]),[0,0,1],atol=1e-9)
         self.assertIsNone(turned(items["shoe"],items))
 
-    def test_features_break_the_outline(self):
+    def test_sunken_eyes_are_found_at_an_angle(self):
         rows = [[0,-20,20,-30,30],[30,-40,40,-40,45],[60,-40,40,-40,45],[90,-12,12,0,38]]
-        spec = dict(id="h",features=dict(eyes=[-18,18,45],mouth=75,chin=90))
         plain = Profile(dict(id="h",sections=sections(rows)))
-        drawn = Profile(dict(id="h",sections=sections(rows),relief=features(spec,sections(rows))))
-        x,y = np.array([24.,24.]),np.array([45.,67.])
-        dent = drawn.front(x,y)-plain.front(x,y)
-        self.assertLess(dent[0],-1)          # eye socket
-        self.assertGreater(dent[1],1)        # cheek
-        # The measured profile line stays where the side view put it.
-        line = np.linspace(35,88,20)
-        self.assertLess(abs(drawn.front(np.zeros(20),line)-plain.front(np.zeros(20),line)).max(),.8)
-        with self.assertRaises(ValueError):
-            features(dict(id="h",features=dict(eyes=[-18,18,45],mouth=40,chin=90)),sections(rows))
+        self.assertLess(sunken_eyes(plain,38,52)[0],.005)
+        bumps = [[s*24,45,13,11,-5] for s in (-1,1)]+[[s*26,68,12,12,5] for s in (-1,1)]
+        kinked = Profile(dict(id="h",sections=sections(rows),relief=bumps))
+        self.assertGreater(sunken_eyes(kinked,38,52)[0],.02)
+
+    def test_feather_keeps_lines_and_blush(self):
+        n = 400
+        x = np.linspace(-9.9,9.9,n)
+        cloud = np.zeros((2*n,17))
+        cloud[:,0] = np.r_[x,x]/100
+        put = lambda c: (np.asarray(c)-.5)/.28209479
+        cloud[:n,6:9] = put([.9,.8,.7])                                        # the face below
+        cloud[n:,6:9] = put([.92,.82,.72])                                     # a slightly paler patch
+        cloud[n+5,6:9] = put([.2,.1,.1])                                       # a lash at the rim
+        parts = dict(face=dict(start=0,stop=n),eye=dict(start=n,stop=2*n))
+        cfg = dict(frame=[0,0,100],parts=[dict(id="eye",kind="decal",host="face",center=[0,0],radii=[10,10],feather=.5)])
+        before = cloud.copy()
+        feather(cloud,cfg,parts)
+        self.assertTrue(np.allclose(cloud[n,6:9],before[0,6:9],atol=.01))       # rim takes the face color
+        self.assertTrue(np.allclose(cloud[n+200,6:9],before[n+200,6:9]))        # middle is untouched
+        self.assertTrue(np.allclose(cloud[n+5,6:9],before[n+5,6:9]))            # the lash stays
 
     def test_planes_and_creases(self):
         a = full(dict())[0]
