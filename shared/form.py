@@ -9,7 +9,7 @@ def unit(v):
 
 
 def features(item, sections):
-    """Bumps that break the outline of a drawn face at an angle: brow, eye sockets, cheeks, muzzle and chin.
+    """Bumps that break the outline of a drawn face at an angle: eye sockets, cheeks and the hollow beside the mouth.
 
     The drawing gives where the eyes, mouth and chin are. How far each area rises is drawing knowledge.
     """
@@ -25,10 +25,12 @@ def features(item, sections):
     c,gap,tall = (l+r)/2,(r-l)/2,chin-eye
     if not .15*half<gap<half:
         raise ValueError(f"{item['id']}: the eyes do not fit on this head")
-    out = [[c,eye-.62*tall,.8*half,.26*tall,.035*half],[c,mouth,.34*half,.3*tall,.045*half],[c,chin-.12*tall,.24*half,.16*tall,.06*half]]
+    # The profile line comes from the rows, which were measured in the side view. Only the sides move,
+    # or the mouth and chin would swell past the drawing.
+    out = []
     for s in (-1,1):
         out += [[c+s*1.28*gap,eye-.02*tall,.36*half,.24*tall,-.125*half],[c+s*1.42*gap,eye+.5*tall,.3*half,.24*tall,.10*half],
-                [c+s*1.2*gap,mouth+.16*tall,.26*half,.18*tall,-.06*half]]
+                [c+s*1.2*gap,mouth+.16*tall,.26*half,.18*tall,-.09*half]]
     return [[x,y,rx,ry,a*k] for x,y,rx,ry,a in out]
 
 

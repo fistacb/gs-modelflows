@@ -87,6 +87,9 @@ class Form(unittest.TestCase):
         dent = drawn.front(x,y)-plain.front(x,y)
         self.assertLess(dent[0],-1)          # eye socket
         self.assertGreater(dent[1],1)        # cheek
+        # The measured profile line stays where the side view put it.
+        line = np.linspace(35,88,20)
+        self.assertLess(abs(drawn.front(np.zeros(20),line)-plain.front(np.zeros(20),line)).max(),.8)
         with self.assertRaises(ValueError):
             features(dict(id="h",features=dict(eyes=[-18,18,45],mouth=40,chin=90)),sections(rows))
 
