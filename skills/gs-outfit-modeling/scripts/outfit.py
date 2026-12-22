@@ -410,7 +410,7 @@ def sample(point, item, step, waist, mat, folder):
         color[chosen] += (pixels[:,:3]-color[chosen])*pixels[:,3:]
     if "fabric_finish" in mat:
         from craft import fabric
-        fabric(color,tone,p,normal,waist,mat["fabric_finish"])
+        fabric(tone,p,normal,waist,mat,folder)
     data = np.zeros((len(p),17),"<f4")
     data[:,6:9] = (np.clip(color*tone[:,None],0,1)-.5)/.28209479
     opacity = mat.get("opacity",.98)
@@ -662,8 +662,9 @@ def build(src, design, out):
         result = compare_mask(design.parent/test["mask"],q,test["box"],step,
                               out/f"compare-{i}.png",test.get("view")=="side")
         result["parts"] = test["parts"]
-        result["within_limits"] = bool(result["size_error"]<=.05 and result["offset"]<=.03
-            and result["outside"]==0 and result["iou"]>=test.get("min_iou",.9))
+        from fit_rules import tolerances, ratios
+        result["limits"] = tolerances(cfg,test)
+        result["within_limits"] = bool(max(ratios(result,result["limits"]))<=1)
         scores.append(result)
     write(out/"measurements.json",measurements)
     write(out/"review.json",dict(status="correction_required" if any(not s["within_limits"] for s in scores) or any(r.get("clearance",{}).get("after") for r in records.values())

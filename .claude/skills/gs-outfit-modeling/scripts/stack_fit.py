@@ -6,12 +6,11 @@ from tailor import xyz
 
 def properties(mat):
     # Thickness relative to waist, compressibility, stiffness, drape.
-    defaults = {"metal": (.012,0,1,0), "leather": (.018,.12,.8,.15),
-                "knit": (.026,.8,.2,.8), "lace": (.007,.65,.1,.9),
-                "denim": (.019,.3,.65,.3)}
-    keys = ("thickness","compressibility","stiffness","drape")
-    vals = defaults.get(mat.get("kind"),(.014,.65,.25,.7))
-    t,c,s,d = (float(mat.get(k,v)) for k,v in zip(keys,vals))
+    from fit_rules import DEFAULTS
+    presets = DEFAULTS["materials"]
+    preset = presets.get(mat.get("kind"),presets["default"])
+    t,c,s,d = (float(mat.get(k,preset[k])) for k in
+               ("thickness","compressibility","stiffness","drape"))
     mode = mat.get("occlusion","auto")
     if not (0<t<=.2 and 0<=c<=1 and 0<=s<=1 and 0<=d<=1 and mode in ("auto","never")):
         raise ValueError("Invalid stacking material")

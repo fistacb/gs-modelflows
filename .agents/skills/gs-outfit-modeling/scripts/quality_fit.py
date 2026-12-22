@@ -69,6 +69,9 @@ def expand(body, brief, out):
     cfg.pop("approved_source", None)
     measured = {}
     for mat in cfg["materials"].values():
+        if "swatch" in mat:
+            tile = mat["swatch"]
+            tile["image"] = str((brief.parent/tile["image"]).resolve())
         if "sample" in mat:
             sample = mat.pop("sample")
             rgb = np.asarray(Image.open(brief.parent/sample["image"]).convert("RGB"))
@@ -92,6 +95,8 @@ def expand(body, brief, out):
                 key = asset.pop("region")
                 if key not in report or "source" in asset:
                     raise ValueError("Use a measured region or a source asset")
+                if report[key].get("focus_points") and asset.get("visibility"):
+                    asset["visibility"]["focus_mask"] = str((out/"drawing"/(key+".focus.npy")).resolve())
                 asset["source"] = str((out/"drawing"/(key+".ply")).resolve())
             else:
                 asset["source"] = str((brief.parent/asset["source"]).resolve())
@@ -114,7 +119,7 @@ def expand(body, brief, out):
                 bands,test = register(view,brief.parent,m,z if side else m["waist"]["center"],
                                       out/f"{name}-{key}.png",side)
                 measured[name][key] = bands.tolist()
-                cfg.setdefault("references",[]).append(dict(test,parts=[name]))
+                cfg.setdefault("references",[]).append(dict(test,parts=[name],quality=view.get("quality",{})))
             front = np.array(measured[name]["front"])
             n = p.pop("stations",17)
             if not 3<=n<=100:
@@ -166,11 +171,14 @@ def expand(body, brief, out):
 def evaluate(cfg, folder, measured):
     review = outfit.read(folder/"review.json")
     m = outfit.read(folder/"measurements.json")
+    from fit_rules import tolerances, ratios
+    policy = tolerances(cfg)
     proposals = {}
     deviations = {}
     errors = []
     for i,(ref,r) in enumerate(zip(cfg.get("references",[]),review["references"])):
-        errors.extend([r["size_error"]/.05,r["offset"]/.03,(1-r["iou"])/.1,100*r["outside"]])
+        limits = tolerances(cfg,ref)
+        errors.extend(ratios(r,limits))
         name = ref["parts"][0]
         if len(ref["parts"])!=1 or name not in measured:
             continue
@@ -187,7 +195,7 @@ def evaluate(cfg, folder, measured):
             height = np.ptp(np.nonzero(masks[:,:,0])[0])+1
             error = float(np.percentile(abs(ends[:,0]-ends[:,1]),95)/height)
             deviations[f"{name}/{i}/hem_p95"] = error
-            errors.append(error/.03)
+            errors.append(error/limits["hem"])
         for j,row in enumerate(p["profile"]):
             if hem and col==1 and row[0]>p["profile"][-1][0]-max(v for _,v in hem):
                 continue
@@ -201,10 +209,10 @@ def evaluate(cfg, folder, measured):
     for (name,j,col),values in proposals.items():
         delta = float(np.mean(values))
         deviations[f"{name}/{j}/{col}"] = values
-        errors.append(max(map(abs,values))/.05)
-        if abs(delta)>.02:
+        errors.append(max(map(abs,values))/policy["section"])
+        if abs(delta)>policy["deadband"]:
             p = next(p for p in candidate["parts"] if p["id"]==name)
-            p["profile"][j][col] *= float(1+np.clip(delta*.75,-.1,.1))
+            p["profile"][j][col] *= float(1+np.clip(delta*policy["gain"],-policy["max_step"],policy["max_step"]))
     collisions = sum(v.get("clearance",{}).get("after",0) for v in review["parts"].values())
     outfit.write(folder/"deviations.json",deviations)
     return (collisions,max(errors,default=0),sum(errors)),candidate,review

@@ -1,0 +1,52 @@
+{
+  "materials": {
+    "default": {
+      "thickness": 0.014,
+      "compressibility": 0.65,
+      "stiffness": 0.25,
+      "drape": 0.7
+    },
+    "metal": {
+      "thickness": 0.012,
+      "compressibility": 0,
+      "stiffness": 1,
+      "drape": 0
+    },
+    "leather": {
+      "thickness": 0.018,
+      "compressibility": 0.12,
+      "stiffness": 0.8,
+      "drape": 0.15
+    },
+    "knit": {
+      "thickness": 0.026,
+      "compressibility": 0.8,
+      "stiffness": 0.2,
+      "drape": 0.8
+    },
+    "lace": {
+      "thickness": 0.007,
+      "compressibility": 0.65,
+      "stiffness": 0.1,
+      "drape": 0.9
+    },
+    "denim": {
+      "thickness": 0.019,
+      "compressibility": 0.3,
+      "stiffness": 0.65,
+      "drape": 0.3
+    }
+  },
+  "quality": {
+    "size": 0.05,
+    "offset": 0.03,
+    "min_iou": 0.9,
+    "outside": 0,
+    "hem": 0.03,
+    "section": 0.05,
+    "deadband": 0.02,
+    "gain": 0.75,
+    "max_step": 0.1
+  },
+  "max_rgb_mae": 12
+}

@@ -20,3 +20,23 @@
 5. 着用時は profile に body_depth を追加可能。front、back、thickness は腰幅比で前後のゆとりと片面厚み。volume=true は解析した体の前後区間と設計上の区間の和を覆う。drawing 有効時の follow はこの処理が既定。体から離れる裾や襟、硬い小物に一律適用しない。review.json の depth_before_clearance は追加干渉処理前のローカル座標。
 6. finish.py を実行。drawing/measurements.json の rows は行、中心、幅、奥行き。host_z は素体の実測前後端。各領域の PNG は左から資料、前面の点投影、重ね合わせ。白は一致、赤は不足、水色は余分。IoU 0.9 未満または RGB 平均誤差12超なら着付け前に停止する。この検査は抽出した範囲の転写確認であり、抽出ミスや側面の正しさは判定できない。
 7. drawing/garment.ply と garment.png は各走査線の楕円断面による単体確認。分解図由来の重なり、側面の段差、左右反転や取付位置を目視。裏資料がない部位の背面は前面由来。着用版は単体の計測表と色を各パネルに移して再サンプリングする。単体 PLY と着用版は同じ点列ではない。最終判定は [全身と細部](whole-look.md) で行う。
+
+## 原画座標での採寸
+
+新規の loop は結び目の外接矩形 knot [左,上,右,下] と輪の下端 loop_bottom をシート全体のピクセル座標で読む。band_thickness は帯の生地厚を正面図と同尺度のピクセルで指定し、側面が無ければ推定と記す。例は書式のみ。他の画像に数値を流用しない。
+
+```json
+{"construction":"loop","landmarks":{"knot":[498,625,512,644],"loop_bottom":650,"band_thickness":3}}
+```
+
+gusset は縫い目に直交する方向で外周、縫い目中心、線の端の3点を読む。間隔と線の半幅が立体形状に反映される。
+
+```json
+{"construction":"gusset","landmarks":{"seam":[[149,660],[152,660],[153,660]]}}
+```
+
+奥行きは body、side、depth_ratio の順に参照する。計測断面の最大厚を立体の基準にする。正面からの膨らみや折り方は近似。drawing/measurements.json の depth_source を確認する。loop の asset.visibility は結び目の点も別集計し、全体と結び目の双方が max_hidden 以下の候補を採る。accessories.json の focus_hidden と実画像を照合する。
+
+scripts/fit_defaults.json は素材と検査の既定値。材料の厚みは腰幅比、他の物性は無次元。materials の各材質で thickness、compressibility、stiffness、drape を上書きできる。接触は許容する沈み込みを compression で指定する（drawing の領域では place と同じ単位、asset では腰幅比）。0 は最も深い接触点を基準に押し出す。未指定時は圧縮なし。外れ点がある場合はマスクと接触範囲を再確認する。
+
+設計の quality で size、offset、outside、hem、section の最大誤差比と min_iou の下限を指定できる。size、offset、outside、min_iou、hem は視点ごとの quality で上書き可。判定は review.json の limits で確認する。deadband は更新しない相対誤差、gain は補正率、max_step は一回の寸法変更率上限。原画の領域検査には領域別 min_iou、max_rgb_mae（8ビット階調）を使う。基準は検査前に固定する。

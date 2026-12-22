@@ -147,6 +147,12 @@ def measure(image, rules, root, out, body=None):
             result["host_z"] = bounds.tolist()
         if "construction" in rule:
             from craft import relief
+            if "landmarks" in rule:
+                # Measured side/body thickness takes precedence over inferred depth.
+                source = "body" if "body" in rule else "side" if side is not None else "estimate"
+                if source!="estimate":
+                    rule = dict(rule,depth_ratio=float(rows[:,3].max()/(np.ptp(f["mask"].nonzero()[1])+1)))
+                result.update(landmarks=rule["landmarks"],depth_source=source,depth_ratio=rule["depth_ratio"])
             pts,color = relief(f,rule)
         else:
             pts,color = cloud(f,rows,back)
@@ -157,6 +163,13 @@ def measure(image, rules, root, out, body=None):
         if min(w,h)<=0:
             raise ValueError("Invalid drawing placement")
         sx,sy = w/rows[:,2].max(),h/len(rows)
+        if "knot" in rule.get("landmarks",{}):
+            xa,ya,xb,yb = rule["landmarks"]["knot"]
+            xx,yy = pts[:,:2].T
+            ox,oy = f["offset"]
+            focus = (xx+ox>=xa)&(xx+ox<=xb)&(yy+oy>=ya)&(yy+oy<=yb)
+            np.save(out/(key+".focus.npy"),focus)
+            result["focus_points"] = int(focus.sum())
         pts -= [(f["left"].min()+f["right"].max())/2,0,0]
         pts *= [sx,sy,sx]
         pts += [x,y,z]
@@ -173,7 +186,8 @@ def measure(image, rules, root, out, body=None):
             if not hit.any():
                 raise ValueError("No shared footprint with "+host)
             shift = sign*(outside[index[hit],2]-inner[hit,2])
-            delta = float(sign*np.percentile(shift,77))
+            from fit_rules import contact_shift
+            delta = sign*contact_shift(shift,rule,"drawing")
             pts[:,2] += delta
             result.update(parent=host,depth_shift=delta,contact_samples=int(hit.sum()))
         placed[key] = pts
@@ -198,7 +212,9 @@ def measure(image, rules, root, out, body=None):
     from shared.gaussian_preview import preview
     preview(merged,out/"garment.png",size=(390,570))
     outfit.write(out/"measurements.json",report)
-    if any(r["iou"]<.9 or r["rgb_mae"]>12 for r in report.values()):
+    from fit_rules import DEFAULTS
+    if any(r["iou"]<rules[k].get("min_iou",DEFAULTS["quality"]["min_iou"]) or
+           r["rgb_mae"]>rules[k].get("max_rgb_mae",DEFAULTS["max_rgb_mae"]) for k,r in report.items()):
         raise ValueError("Inspect drawing reprojection before fitting")
     return report
 

@@ -16,6 +16,10 @@ description: 既存の wardrobe 対応キャラクターに衣装画から服を
 
 完成済みのアクセサリーは [asset で取り付ける](references/whole-look.md)。単体 PLY、部品表付き静的モデル、または設定画から生成した領域 PLY を使う。布を確定してから取り付け、保存後の accessories.json と着用画像を両方確認する。詳細部品を mount で作り直さない。
 
+## 新規制作での寸法と判定基準
+
+原画に見える結び目、輪の下端、縫い目は [原画座標での採寸](references/measurement.md#原画座標での採寸) に従い drawing.regions の landmarks に記録する。素材値や合否基準で形状のずれを埋めない。奥行きの推定と実測を分け、重要部位の遮蔽も確認する。loop と gusset は landmarks 必須。旧 loop_end は結び目と輪の採寸値に置き換える。生地の織りを加える場合は [見本の登録](references/detail-pass.md) を行う。
+
 ## 重なる断面と隠れる装飾の調整
 
 靴など共通の輪郭を持つ層は正面幅・側面の反りを測り、section_groups でまとめて調整する。髪や外套の下に入る装飾は asset.visibility に遮る部品とデザイン上許される取付候補を登録する。[指定方法と確認手順](references/whole-look.md#断面と遮蔽)。装飾の縮小や髪の削除で解決しない。

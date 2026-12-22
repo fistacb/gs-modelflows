@@ -8,12 +8,60 @@ def bytes_to_rgb(code):
     return r,g,b
 
 
+def measured_bands(front, marks, x, y, depth, border, edge, kind):
+    """Sheet-space landmarks; return depths in drawing pixels."""
+    ox,oy = front["offset"]
+    mask = front["mask"]
+    if kind=="gusset":
+        # Outer edge, seam centre, seam edge on one normal to the outline.
+        a,b,c = np.asarray(marks["seam"],float)
+        inset = np.linalg.norm(b-a)
+        radius = np.linalg.norm(c-b)
+        if not 0<radius<inset<=edge.max():
+            raise ValueError("Seam must fit inside the face")
+        # EDT measures centre to centre; half a pixel reaches the outline.
+        dist = edge-.5
+        bead = radius*np.exp(-((dist-inset)/radius)**2)
+        bevel = np.minimum(inset,depth/2)
+        shoulder = np.sqrt(np.maximum(0,bevel**2-np.maximum(0,bevel-dist)**2))
+        face = depth/2-bevel+shoulder
+        return face+bead,-face,border,np.ones_like(edge)
+    if kind!="loop":
+        raise ValueError("Unknown measured construction")
+    left,top,right,bottom = np.asarray(marks["knot"],float)-[ox,oy,ox,oy]
+    end = float(marks["loop_bottom"])-oy
+    if not (x.min()<left<right<x.max() and 0<=top<bottom<=end<len(mask)):
+        raise ValueError("Knot or loop outside silhouette")
+    knot = (x>=left)&(x<=right)&(y>=top)&(y<=bottom)
+    if not knot.any():
+        raise ValueError("Knot misses mask")
+    wing = y<end
+    centre = (left+right)/2
+    half = (right-left)/2
+    span = np.where(x<centre,left-x.min(),x.max()-right)
+    r = np.clip((abs(x-centre)-half)/span,0,1)
+    # Elliptical cross section spans from the measured knot edge to the tip.
+    arch = np.sqrt(4*r*(1-r))
+    thickness = float(marks["band_thickness"])
+    if not 0<thickness<depth:
+        raise ValueError("Check band thickness in sheet pixels")
+    radius = (depth-thickness)/2
+    phase = 2*np.pi*y/end
+    crease = thickness*np.cos(phase)*(1-r)
+    tail = thickness*np.sin(2*np.pi*(y-end)/(len(mask)-end))
+    mid = np.where(wing,crease,tail)
+    half_gap = np.where(wing,radius*arch,0)+thickness/2
+    dome = np.sqrt(np.maximum(0,1-((x-centre)/half)**2))
+    half_gap[knot] = (thickness/2+radius*dome)[knot]
+    mid[knot] = 0
+    side = border & (~wing | knot | ((1-r)*span<=thickness))
+    return mid+half_gap,mid-half_gap,side,np.ones_like(edge)
+
+
 def relief(front, rule):
     mask = front["mask"]
     y,x = np.nonzero(mask)
     width = np.ptp(x)+1
-    u = 2*(x-(x.min()+x.max())*.5)/width
-    v = y/len(mask)
     depth = width*float(rule["depth_ratio"])
     if not 0<depth<=width:
         raise ValueError("Check relief depth")
@@ -21,62 +69,62 @@ def relief(front, rule):
     edge = distance_transform_edt(np.pad(mask,1))[1:-1,1:-1][y,x]
     border = (mask & ~binary_erosion(mask))[y,x]
     kind = rule["construction"]
-    if kind=="gusset":
-        # Rounded front and back boards, piping, perimeter stitching and side wall.
-        seam = np.exp(-((edge-2.2)/.82)**2)
-        cap = np.clip((v-.08)*20,.14,1)
-        high = depth*(.43+.11*np.tanh(edge/5)+.045*seam)*cap
-        low = -depth*(.38+.08*np.tanh(edge/6))*cap
-        side = border
-        light = 1-.11*np.exp(-edge/2)+.05*seam-.035*u
-    elif kind=="loop":
-        end = float(rule["loop_end"])
-        if not .05<end<.95:
-            raise ValueError("loop_end must separate loops and tails")
-        # Join upper and return bands at the outer bend, leave open edges.
-        wing = v<end
-        knot = (abs(u)<.15)&(v<end*.72)
-        r = np.clip((abs(u)-.12)/.89,0,1)
-        arch = np.sqrt(np.maximum(0,4*r*(1-r)))
-        phase = 2*np.pi*(v/end+.08*u)
-        crease = np.cos(phase*1.6)*np.exp(-r*3)
-        tail = -.05+.065*np.sin(10*v+u*2)
-        high = depth*np.where(knot,.72-.13*(u/.15)**2,
-            np.where(wing,.10+.49*arch+.14*crease,tail))
-        low = depth*np.where(knot,-.12,np.where(wing,.01-.33*arch,tail-.075))
-        fold = (v>=end-.035)&(v<=end+.035)&(abs(u)<.21)
-        low[fold] = np.minimum(low[fold],depth*(tail[fold]-.075))
-        high[fold] = np.maximum(high[fold],depth*.12)
-        high = np.maximum(high,low+.7)
-        side = (border & ((abs(u)>.83)|(~wing)|knot)) | (fold & border)
-        # Curve the exposed lower edge into the return without a solid crossbar.
-        curl = np.clip((v-end+.13)/.13,0,1)*wing*(~knot)
-        high -= .36*curl*(high-low)
-        light = 1+.08*np.where(wing,crease-.48*np.cos(phase),np.sin(13*v+u))-.035*u
-    else:
-        raise ValueError("Unknown relief construction")
+    if "landmarks" not in rule:
+        raise ValueError(f"{kind} needs measured landmarks; see references/measurement.md")
+    high,low,side,_ = measured_bands(front,rule["landmarks"],x,y,depth,border,edge,kind)
+    # Preserve the drawing. Mirror its colour on an unobserved back.
     pts = [np.c_[x,y,high],np.c_[x,y,low]]
-    colors = [rgb*light[:,None],rgb*.72]
-    # Keep the outline ink on the face. The wall has its own material.
+    colors = [rgb,rgb]
     wall = np.median(rgb,axis=0) if "edge_color" not in rule else np.array(bytes_to_rgb(rule["edge_color"]))
-    for t in np.linspace(.02,.98,max(3,int(depth*1.4))):
-        z = low+(high-low)*t
-        pts.append(np.c_[x[side],y[side],z[side]])
-        colors.append(np.broadcast_to(wall,(int(side.sum()),3))*(.62+.23*t+.28*np.exp(-((t-.83)/.055)**2)+.16*np.exp(-((t-.15)/.05)**2)))
-    return np.vstack(pts),np.clip(np.vstack(colors),0,255)
+    # Sample the wall at the same one-pixel pitch as the source faces.
+    counts = np.ceil((high-low)[side]).astype(int)
+    ids = np.flatnonzero(side)
+    # Project the measured edge luminance around both lips of the wall.
+    # A loop uses the thickness of its band, a gusset uses its seam inset.
+    marks = rule["landmarks"]
+    lip = (np.linalg.norm(np.subtract(*marks["seam"][:2])) if kind=="gusset"
+           else float(marks["band_thickness"]))
+    rings = np.floor(edge-.5).astype(int)
+    levels = np.unique(rings[rings<=lip])
+    luminance = np.array([np.median(rgb[rings==r].mean(1)) for r in levels])
+    if luminance.size==0 or not luminance[-1]:
+        levels,luminance = np.array([0]),np.array([1.])
+    for i in range(1,counts.max(initial=0)):
+        active = counts>i
+        k = ids[active]
+        z = low[k]+(high[k]-low[k])*i/counts[active]
+        pts.append(np.c_[x[k],y[k],z])
+        inset = np.minimum(z-low[k],high[k]-z)
+        tone = np.interp(inset,levels,luminance)/luminance[-1]
+        colors.append(np.clip(wall*tone[:,None],0,255))
+    return np.vstack(pts),np.vstack(colors)
 
 
-def fabric(color,tone,p,normal,waist,amount):
+def fabric(tone,p,normal,waist,mat,folder):
+    """Triplanar weave from a drawing swatch registered by waist span."""
+    from PIL import Image
+    amount = float(mat["fabric_finish"])
     if not 0<=amount<=1:
         raise ValueError("fabric_finish must be in [0,1]")
-    x,y,z = (p/waist).T
-    weave = np.sin(238*x+136*z)*np.cos(281*y+70*z)
-    wash = np.sin(24*x+18*y)*np.sin(32*z-14*y)+.5*np.sin(48*x-31*z)
-    light = normal@np.array([-.45,-.48,.75])
-    shade = np.clip(.42-light,0,1)
-    tone *= 1+amount*(.035*weave+.039*wash+.13*light-.038)
-    color[:,0] *= 1-.07*amount*shade
-    color[:,2] += .045*amount*shade
+    if amount==0:
+        return
+    swatch = mat.get("swatch")
+    if not swatch:
+        raise ValueError("Positive fabric_finish needs a registered swatch")
+    span = float(swatch["waist_px"])
+    with Image.open(folder/swatch["image"]) as im:
+        x,y,r,b = swatch["box"]
+        if not (0<=x<r<=im.width and 0<=y<b<=im.height and 0<span<np.inf):
+            raise ValueError("Invalid material swatch registration")
+        tile = np.asarray(im.crop((x,y,r,b)).convert("L"),float)
+    if not tile.mean():
+        raise ValueError("Black swatch has no relative luminance")
+    tile /= tile.mean()
+    h,w = tile.shape
+    a,b,c = np.floor(p/waist*span).astype(int).T
+    samples = np.column_stack((tile[b%h,c%w],tile[c%h,a%w],tile[b%h,a%w]))
+    weights = normal**2
+    tone *= 1+amount*((samples-1)*weights).sum(1)/np.maximum(weights.sum(1),np.finfo(float).eps)
 
 
 def link(source, dest, spec, frame, children=()):
@@ -88,7 +136,7 @@ def link(source, dest, spec, frame, children=()):
     goal = b.min(0)+point*np.ptp(b,axis=0)
     socket = b[np.linalg.norm(b-goal,axis=1).argmin()]
     axis = int(spec.get("axis",2))
-    f = float(spec.get("reach",.35))
+    f = float(spec.get("reach",1))
     if not 0<f<=1 or axis not in (0,1,2) or np.ptp(a[:,axis])<=0:
         raise ValueError("Invalid link direction")
     if spec.get("end","min") not in ("min","max"):
@@ -96,7 +144,7 @@ def link(source, dest, spec, frame, children=()):
     u = (a[:,axis]-a[:,axis].min())/np.ptp(a[:,axis])
     if spec.get("end","min")=="max":
         u = 1-u
-    end = a[u<.04].mean(0)
+    end = a[u==0].mean(0)
     t = np.clip(1-u/f,0,1)
     source[:,:3] = a+(socket-end)*(t*t*(3-2*t))[:,None]
     for child in children:

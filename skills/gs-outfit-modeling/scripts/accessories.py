@@ -111,7 +111,12 @@ def attach(pending, folder, frame, waist, blocks, parts, groups, layers, records
             if not hit.any():
                 raise ValueError("No nearby surface in attachment footprint")
             gap = np.broadcast_to(asset[:,1,None],dist.shape)[hit]-local[ix[hit],1]
-            lift = max(0.,float(np.percentile(gap,99.5)+step))
+            from fit_rules import contact_shift
+            # Asset coordinates are normalized by frame height, unlike sheet pixels.
+            policy = dict(spec)
+            if "compression" in policy:
+                policy["compression"] *= waist/frame[2]
+            lift = max(0.,contact_shift(gap,policy,"rigid")+step)
             target += rot.apply([0,-lift,0])
         for key,src,mat in pieces:
             n = name if len(pieces)==1 else name+"__"+key
@@ -209,8 +214,15 @@ def choose(pending, folder, frame, waist, blocks, parts, surfaces):
             tmp = blocks.copy()
             ids = []
             attach([entry],folder,frame,waist,tmp,parts.copy(),{item["id"]:ids},{},{})
-            hidden = coverage(np.vstack([tmp[k] for k in ids]),blockers,rule["view"])
+            points = np.vstack([tmp[k] for k in ids])
+            hidden = coverage(points,blockers,rule["view"])
             trials.append(dict(host=parent,at=spec.get("at"),hidden=hidden))
+            if "focus_mask" in rule:
+                focus = np.load(folder/rule["focus_mask"],allow_pickle=False)
+                if focus.dtype!=bool or focus.shape!=(len(points),) or not focus.any():
+                    raise ValueError("Invalid focus mask")
+                trials[-1]["focus_hidden"] = coverage(points[focus],blockers,rule["view"])
+                hidden = max(hidden,trials[-1]["focus_hidden"])
             if hidden<=limit:
                 selected.append(entry)
                 reports.update({k:dict(view=rule["view"],trials=trials) for k in ids})
