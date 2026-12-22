@@ -59,6 +59,12 @@ def loose(s):
     return category(s)=='fixed' and bool(set(words(s))&LOOSE or re.search(JAPANESE_LOOSE,s))
 def xyz_list(v):
     return np.asarray(v,float).shape==(3,) and np.isfinite(np.asarray(v,float)).all()
+def shorten(group,given,length,full=.3):
+    # The presets suit a cloak of about 0.3 of the height. The same travel would flip a short capelet over.
+    for k in ('windGain','inertia','limit'):
+        if k not in given:group[k]*=float(np.clip(length/full,0,1))
+
+
 def build(a):
     src=a.rig.resolve()
     path=src/'master.ply'
@@ -134,6 +140,7 @@ def build(a):
             start=(t['anchorY']-bottom)/unit;end=(t['endY']-bottom)/unit
         start,end=g.get('range',[float(start),float(end)])
         g['range']=[start,end]
+        if kind=='cape':shorten(g,t,end-start)
         if g['mode']!='rigid':
             check(end>start or g['mode']=='kinematic','No free length. Set axis/range for '+k)
             f=np.clip((u-start)/max(1e-9,end-start),0,1)

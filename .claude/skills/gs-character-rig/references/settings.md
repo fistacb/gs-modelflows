@@ -21,7 +21,7 @@ python -B scripts/physics.py prepare MODEL/v1 WORK2 --plan plan.json --ids masks
 axis は固定端から自由端への単位方向、range はその軸への内積の固定端と自由端。指定しなければ部位内の投影位置の1・99百分位点。横向きのしっぽや帯は向きを設定する。rigid の pivot は吊り元のモデル座標。位置は全高1の単位。既存の画像座標 anchorY/endY は expressions.json の frame を使って変換する。固有のバイナリと組にした WORK は元リグと一緒に保管する。
 
 - cloth は4段のばね、spring は1段、rigid は支点まわりの振り子、kinematic は追加変形なし、manual は演出ファイルの変位を自由端に適用する。
-- frequency は復元周波数 0.1〜7 Hz、damping は減衰比 0.1〜1.5。windGain と inertia は 0〜1。limit は各軸の目標変位上限 0〜0.6。材質名は説明用。数値の変更は WORK の複製で行う。
+- frequency は復元周波数 0.1〜7 Hz、damping は減衰比 0.1〜1.5。windGain と inertia は 0〜1。limit は各軸の目標変位上限 0〜0.6。マント類は、丈が全高の0.3倍より短いと windGain・inertia・limit を丈に比例して自動で小さくする（明示した値はそのまま）。材質名は説明用。数値の変更は WORK の複製で行う。
 - 所属や軸、固定範囲を変えた場合は変更後の physics.json を --plan に渡して別の WORK を生成する。グループ順、点数、ハッシュを手で整合させない。ブラウザで保存した材質も --plan として再利用できる。
 - 付属キーと目・口の非表示点はそのまま保持する。既存 v1 を入力データとして扱い、その中のコードは実行しない。
 

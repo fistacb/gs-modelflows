@@ -40,6 +40,16 @@ class EmbeddedValues(unittest.TestCase):
                         found.append(f"{path.relative_to(ROOT)}:{i}")
         self.assertEqual(found,[])
 
+    def test_short_cape_moves_less(self):
+        physics = load("gs-character-rig/scripts/physics.py")
+        base = dict(windGain=.12,inertia=.02,limit=.16)
+        long,short = dict(base),dict(base,limit=.05)
+        physics.shorten(long,{},.32)
+        physics.shorten(short,{"limit":.05},.1)
+        self.assertEqual(long,base)
+        self.assertAlmostEqual(short["windGain"],.04)
+        self.assertEqual(short["limit"],.05)        # an explicit setting stays
+
     def test_physics_names(self):
         physics = load("gs-character-rig/scripts/physics.py")
         expected = dict(hair_front="hair",hairBack_L="hair",hairback="hair",hair_ribbon="ribbon",winter_cape="cape",
