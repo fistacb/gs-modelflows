@@ -45,7 +45,7 @@ class CharacterRig(unittest.TestCase):
             run("rig.py","build","design.json","result","--theme","theme.json")
             out=root/"result"
             def load(name):
-                return json.loads((out/name).read_text())
+                return json.loads((out/name).read_text(encoding="utf8"))
             self.assertEqual((out/"static/static.ply").read_bytes(),(out/"v1/master.ply").read_bytes())
             self.assertTrue(load("report.json")["physics"])
             self.assertFalse(load("report.json")["inactive"])

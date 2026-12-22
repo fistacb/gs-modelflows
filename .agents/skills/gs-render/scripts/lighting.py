@@ -9,15 +9,19 @@ PRESETS = dict(matte=(0,1,0,1), cloth=(.035,.72,.025,1),
                leather=(.18,.47,.075,1), metal=(.85,.29,.32,1),
                eye=(.77,.22,.12,1), glass=(.52,.24,.53,.72),
                water=(.38,.31,.62,.78))
-HINTS = dict(metal="metal gold brass watch buckle armor chain sword",
+# The last known word is the object itself: water_bottle_bag is a bag.
+HINTS = dict(metal="metal gold brass watch buckle armor chain sword earring",
              eye="eye iris pupil", glass="glass vial gem crystal",
              water="drop water tentacle jelly", leather="bag belt boot leather",
-             matte="skin face lip mouth neck")
+             matte="skin face lip mouth neck",
+             cloth="patch mask tie cloth hat hood hair scarf ribbon coat dress")
 
 
 def material(name, value):
-    guess = next((k for k,words in HINTS.items()
-                  if set(re.findall("[a-z]+",name.lower())).intersection(words.split())), "cloth")
+    kinds = {w:k for k,words in HINTS.items() for w in words.split()}
+    found = [w.lower() for w in re.findall("[A-Z]+(?![a-z])|[A-Z]?[a-z]+",name)]
+    guess = next((kinds[w] for word in reversed(found)
+                  for w in (word,word.removesuffix("s")) if w in kinds), "cloth")
     options = {"preset":value} if isinstance(value,str) else value
     keys = ["specular","roughness","fresnel","opacity"]
     if not isinstance(options,dict) or set(options)-set(keys+["preset"]):

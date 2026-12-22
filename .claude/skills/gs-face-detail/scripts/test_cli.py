@@ -20,7 +20,7 @@ def sha(path):
 
 class FaceCLI(unittest.TestCase):
     def setUp(self):
-        root = Path("work/face-detail-astra")
+        root = Path("work/face-detail-test")
         root.mkdir(parents=True, exist_ok=True)
         tmp = tempfile.TemporaryDirectory(dir=root)
         self.addCleanup(tmp.cleanup)

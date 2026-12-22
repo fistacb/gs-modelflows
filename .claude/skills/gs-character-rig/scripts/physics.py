@@ -19,10 +19,44 @@ def ply(path):
     xyz=np.stack([a[k] for k in 'xyz'],1).astype('<f4')
     check(len(a)>0 and np.isfinite(xyz).all(),'Invalid positions')
     return f,a,xyz
+# Whole words, so "chair" is not hair. Order decides mixed names such as hair_ribbon.
+WORDS={
+    'cape':'mantle cape capelet cloak',
+    'skirt':'skirt hem',
+    'ribbon':'ribbon streamer',
+    'bag':'satchel bag pouch',
+    'pendant':'pendant charm tassel',
+    'hair':'hair bang bangs ponytail twintail pigtail fringe',
+    'tail':'tail'}
+JAPANESE={
+    'cape':'マント|ケープ','skirt':'スカート|裾','ribbon':'リボン','bag':'鞄|バッグ|かばん',
+    'pendant':'ペンダント|タッセル|房飾り','hair':'毛束|髪','tail':'しっぽ|尻尾'}
+# Hardware named after the item it holds stays with its bone.
+FASTENERS=set('pin clip band clasp brooch tie comb bead'.split())
+JAPANESE_FASTENERS='飾り|留め|ピン|ゴム'
+# Often loose, but the name cannot tell which end is attached. Reported, never moved.
+LOOSE=set('coat overcoat tailcoat jacket robe gown dress kimono scarf muffler shawl stole sash necktie sleeve veil'.split())
+JAPANESE_LOOSE='コート|ドレス|着物|浴衣|袴|マフラー|ストール|帯|袖|ネクタイ|ベール'
+# Compounds written as one word: miniskirt, handbag, hairback. Not chair or escape.
+COMPOUND=re.compile('(?:.+(hair|bangs|cape|cloak|skirt|ribbon|bag|pouch)|(hair)(?:front|back|side|base|main|strand|tuft))$')
+UNRELATED=set('chair armchair wheelchair escape landscape'.split())
+def words(s):
+    found=re.findall('[A-Z]+(?![a-z])|[A-Z]?[a-z]+',s)
+    result=[]
+    for w in map(str.lower,found):
+        m=None if w in UNRELATED else COMPOUND.match(w)
+        if w not in ('l','r','left','right'):result.append(m[1] or m[2] if m else w)
+    return result
 def category(s):
-    for n,pat in [('cape','mantle|cape|cloak|マント|ケープ'),('skirt','dress_hem|skirt|スカート'),('ribbon','ribbon|streamer|リボン'),('bag','satchel|bag|pouch|鞄|バッグ'),('pendant','pendant|charm|ペンダント'),('hair','hair|bangs|ponytail|fringe|毛束|髪'),('tail','^tail(?:_|$)|しっぽ|尻尾')]:
-        if re.search(pat,s,re.I):return n
+    w=words(s)
+    held=(w and w[-1] in FASTENERS) or re.search(JAPANESE_FASTENERS,s)
+    for n,names in WORDS.items():
+        if set(w)&set(names.split()) or re.search(JAPANESE[n],s):
+            if n=='tail' and set(w)&LOOSE:n='skirt'
+            return 'fixed' if held and n in ('cape','skirt','ribbon','hair') and '房飾り' not in s else n
     return 'fixed'
+def loose(s):
+    return category(s)=='fixed' and bool(set(words(s))&LOOSE or re.search(JAPANESE_LOOSE,s))
 def xyz_list(v):
     return np.asarray(v,float).shape==(3,) and np.isfinite(np.asarray(v,float)).all()
 def build(a):
@@ -115,7 +149,9 @@ def build(a):
     solid=np.zeros(n,bool)
     for k in colliders:solid[ids[k]]=True
     check(not np.any(solid&(owner>=0)),'Collider overlaps dynamic group')
-    cfg=dict(version=2,master_sha256=sha,count=n,groups=groups,colliders=colliders,skipped=skip)
+    moving={r for g in groups.values() for r in g['parts']}
+    review=[k for k in parts if k not in moving and loose(k)]
+    cfg=dict(version=2,master_sha256=sha,count=n,groups=groups,colliders=colliders,skipped=skip,review=review)
     out=a.out;out.mkdir(parents=True)
 
     write(out/'inventory.json',{k:int(len(i)) for k,i in ids.items()})
@@ -126,7 +162,7 @@ def build(a):
     write(out/'calm.json',scene)
     scene['gusts']=[dict(start=1,duration=1.2,strength=.8)]
     write(out/'gust.json',scene)
-    print(n,'points',[(k,g['points']) for k,g in groups.items()],'unassigned cages',skip)
+    print(n,'points',[(k,g['points']) for k,g in groups.items()],'unassigned cages',skip,'possibly loose but fixed',review)
 def run(a):
     d=a.project
     cfg=read(d/'physics.json');scene=read(a.motion or d/'calm.json')

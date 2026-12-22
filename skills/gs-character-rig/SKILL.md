@@ -36,7 +36,7 @@ controls.json 例は `{"rotation":{"forearm_L":[35,0,0]},"expression":{"blink":1
 
 RUN/report.json の inactive、RUN/stress.json の outside と p99_by_part、RUN/joints.json の試験範囲を確認する。初期角度は診断用。rig.tests に全骨を網羅する配列を指定して変更できる。各項目は `{"bone":"head","axis":"Z","angles":[0,-30,0,30,0]}` の形式。数値結果だけで採用せず、曲げた姿勢の隙間・突き抜けと表情を確認する。
 
-髪・スカート・マント等の部品名を認識すると RUN/physics を自動生成する。physics.groups を明示すると指定したグループだけを処理し、false なら省略する。既存設定を維持したい場合は明示的に指定する。ベイクには Node.js を使う。
+髪・スカート・マント等の部品名を単語単位で認識すると RUN/physics を自動生成する（hairpin や chair は対象外）。コート・ドレス・マフラー・袖・帯などは名前だけでは固定端を決められないため動かさず、report.json の loose_fixed に列挙する。揺らす部品は physics.groups に固定範囲とともに指定する。physics.groups を明示すると指定したグループだけを処理し、false なら省略する。既存設定を維持したい場合は明示的に指定する。ベイクには Node.js を使う。
 
 ## 既存 v1 の物理設定とベイク
 
@@ -78,7 +78,7 @@ python -B scripts/physics.py bake MODEL/v1 OUTPUT --project WORK --motion WORK/g
 {
   "materials": {
     "ice": {
-      "surface": {"type":"gem","cuts":96},
+      "surface": {"type":"gem","cuts":96,"cool":1},
       "material": {"preset":"glass","roughness":0.18},
       "color":"78ceef"
     }

@@ -256,6 +256,8 @@ def build(source, dest, plan=None, theme=None):
         physics.build(argparse.Namespace(rig=out, out=dest/"physics", ids=None,plan=dest/"physics_plan.json"))
         prepared = True
     report = dict(points=len(data),bones=list(bones),keys=list(keys),physics=prepared,
+                  loose_fixed=[] if motion is False else [p for p in parts if physics.loose(p)
+                      and not any(p in g["parts"] for g in motion.get("groups",{}).values())],
                   tests=len(results),inactive=sorted({r["bone"] for r in results if not r["moved"]}),
                   max_p99=max((v for r in results for v in r["p99_by_part"].values()),default=None))
     if from_design:

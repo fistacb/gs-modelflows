@@ -1,6 +1,7 @@
 """Compile a gs-stage Theme JSON directly from a reference Theme Template sheet or any moodboard image.
 
 Modes:
+  --mode auto     : Uses the swatch box when the image really has one, otherwise K-means (default).
   --mode template : Samples the structured 2x5 palette grid from a Theme Template sheet
                     (top-right swatch box: deep shadow, meadow, sunlit moss, highlight cream, stone gray,
                      mist/sky blue, flower accent A, flower accent B, warm earth, dark mortar).
@@ -26,16 +27,20 @@ def to_hex(rgb: list[float]) -> str:
 
 
 def extract_palette_template(img_path: Path) -> dict[str, list[float]]:
+    """Read the 2x5 swatch box. Raises ValueError when the image has no such box."""
     im = Image.open(img_path).convert("RGB")
     W, H = im.size
     arr = np.asarray(im, dtype=np.float32) / 255.0
 
+    spread = []
+
     def sample(xf: float, yf: float) -> list[float]:
         px, py = int(W * xf), int(H * yf)
-        col = arr[max(0, py - 4) : min(H, py + 5), max(0, px - 4) : min(W, px + 5)].mean(axis=(0, 1))
-        return [round(float(v), 3) for v in col]
+        patch = arr[max(0, py - 4) : min(H, py + 5), max(0, px - 4) : min(W, px + 5)]
+        spread.append(float(patch.std(axis=(0, 1)).max()))
+        return [round(float(v), 3) for v in patch.mean(axis=(0, 1))]
 
-    return {
+    pal = {
         "deep_forest":     sample(0.850, 0.180),
         "meadow_green":    sample(0.880, 0.180),
         "sunlit_moss":     sample(0.909, 0.180),
@@ -47,6 +52,14 @@ def extract_palette_template(img_path: Path) -> dict[str, list[float]]:
         "warm_earth":      sample(0.938, 0.245),
         "deep_mortar":     sample(0.968, 0.245),
     }
+    # Swatches are flat and mostly different. Scenery is textured, and empty sky repeats one color.
+    distinct: list[np.ndarray] = []
+    for col in map(np.array, pal.values()):
+        if all(np.linalg.norm(col - other) > 0.06 for other in distinct):
+            distinct.append(col)
+    if max(spread) > 0.05 or len(distinct) < 6:
+        raise ValueError("No 2x5 swatch box at the template position. Use --mode kmeans for general images.")
+    return pal
 
 
 def extract_palette_kmeans(img_path: Path, k: int = 10, seed: int = 42) -> dict[str, list[float]]:
@@ -159,17 +172,27 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True, help="Output theme.json path.")
     ap.add_argument("--name", default="compiled_theme", help="Theme identifier.")
     ap.add_argument("--title", default=None, help="Human-readable theme title.")
-    ap.add_argument("--mode", choices=("template", "kmeans"), default="template",
-                    help="template: sample structured 2x5 palette box; kmeans: auto-extract from any image.")
+    ap.add_argument("--mode", choices=("auto", "template", "kmeans"), default="auto",
+                    help="auto: template if present, else kmeans; template: sample structured 2x5 palette box; kmeans: auto-extract from any image.")
     ap.add_argument("--sunbeams", type=int, default=5, help="Number of volumetric diagonal sunbeam shafts (0 to disable).")
     ap.add_argument("--flowers", type=int, default=1100, help="Number of scattered wildflower splats (0 to disable).")
     args = ap.parse_args()
 
-    pal = extract_palette_template(args.image) if args.mode == "template" else extract_palette_kmeans(args.image)
+    mode = args.mode
+    if mode != "kmeans":
+        try:
+            pal = extract_palette_template(args.image)
+            mode = "template"
+        except ValueError as err:
+            if mode == "template":
+                ap.error(str(err))
+            mode = "kmeans"
+    if mode == "kmeans":
+        pal = extract_palette_kmeans(args.image)
     theme = build_theme_json(args.name, args.title or args.name, args.image, pal, sunbeams=args.sunbeams, flowers=args.flowers)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(theme, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"Compiled theme ({args.mode}) -> {args.out}", flush=True)
+    print(f"Compiled theme ({mode}) -> {args.out}", flush=True)
 
 
 if __name__ == "__main__":

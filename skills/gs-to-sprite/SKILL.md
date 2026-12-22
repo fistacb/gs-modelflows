@@ -111,6 +111,7 @@ python skills/gs-to-sprite/scripts/render_action_sprites.py \
   --size 128 \
   --vfx
 ```
+- 矢と花びらの既定色は桜色。`--vfx-color 66ccff` のように 6 桁 RGB で変更する。
 - 利用可能プリセット: `idle`, `walk`, `run`, `attack`, `shoot`, `rapid_fire`, `dodge`, `jump_shoot`, `skill_flower_storm`, `victory`
 - 出力: マスター透過スプライトシート（`actions_spritesheet_<size>px.png`）、アクション別透過 GIF（`gif/*.gif`）、同時再生グリッドショーケース GIF（`all_actions_showcase_<size>px.gif`）、一覧確認シート（`actions_overview_sheet.png`）。
 

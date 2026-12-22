@@ -44,6 +44,7 @@ description: >-
     --name sunlit_forest --mode template
 
   # 任意のムードボード・風景イラストから K-means で自動抽出する場合
+  # --mode を省略すると、2x5 の色見本があるときだけ template、なければ kmeans を使う
   python skills/gs-stage/scripts/compile_theme_from_image.py \
     --image work/stage/moodboard.jpg \
     --out work/stage/theme_custom.json \

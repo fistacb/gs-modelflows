@@ -19,10 +19,11 @@ End-to-end automated pipeline:
 from __future__ import annotations
 
 import argparse
-import glob
 import heapq
 import json
 import math
+import os
+import re
 import shutil
 import subprocess
 import sys
@@ -33,34 +34,28 @@ SH_C0 = 0.28209479177387814
 
 
 def find_blender_bin(explicit: str | None = None) -> Path:
-    """Locate Blender executable (explicit path -> Windows Blender 5.2/5.1/5.x/4.x -> PATH)."""
+    """Locate Blender executable (explicit path -> GS_BLENDER_BIN -> PATH -> newest Windows install)."""
     if explicit:
         p = Path(explicit)
         if not p.exists():
             raise FileNotFoundError(f"Specified --blender-bin not found: {p}")
         return p
 
-    preferred = [
-        Path(r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe"),
-        Path(r"C:\Program Files\Blender Foundation\Blender 5.1\blender.exe"),
-    ]
-    for p in preferred:
-        if p.exists():
-            return p
-
-    discovered = sorted(
-        glob.glob(r"C:\Program Files\Blender Foundation\Blender *\blender.exe"),
-        reverse=True,
-    )
-    if discovered:
-        return Path(discovered[0])
-
-    on_path = shutil.which("blender")
-    if on_path:
-        return Path(on_path)
+    found = os.environ.get("GS_BLENDER_BIN")
+    if found:
+        if not Path(found).exists():
+            raise FileNotFoundError(f"GS_BLENDER_BIN not found: {found}")
+        return Path(found)
+    found = shutil.which("blender")
+    if found:
+        return Path(found)
+    root = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Blender Foundation"
+    installed = [(tuple(map(int, re.findall(r"\d+", p.parent.name))), p) for p in root.glob("Blender */blender.exe")]
+    if installed:
+        return max(installed)[1]
 
     raise FileNotFoundError(
-        "Blender executable not found. Install Blender 5.1/5.2 or pass --blender-bin <path>."
+        "Blender executable not found. Set GS_BLENDER_BIN, add blender to PATH, or pass --blender-bin <path>."
     )
 
 

@@ -88,19 +88,34 @@ def estimate_prop_normals(xyz: np.ndarray, op: np.ndarray, k: int = 14) -> np.nd
     return n_sub[idx_all]
 
 
-def estimate_char_anime_normals(xyz_v1: np.ndarray, op: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Estimate smooth outward + ellipsoidal anime-face normals for a v1 Z-up (-Y forward) character."""
+def estimate_char_anime_normals(
+    xyz_v1: np.ndarray,
+    op: np.ndarray,
+    face_center: tuple[float, float, float] | None = None,
+    face_radii: tuple[float, float, float] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Estimate smooth outward + ellipsoidal anime-face normals for a v1 Z-up (-Y forward) character.
+
+    Pass `face_center` / `face_radii` in model units, e.g. from the head part. The fallback only fits
+    big-headed characters (face at 68% of the height).
+    """
     n_raw = estimate_prop_normals(xyz_v1, op, k=18)
     z_min, z_max = float(np.percentile(xyz_v1[:, 2], 1)), float(np.percentile(xyz_v1[:, 2], 99))
     h = max(z_max - z_min, 1e-4)
-    z_frac = (xyz_v1[:, 2] - z_min) / h
-    face_center = np.array([0.0, 0.02, z_min + 0.68 * h])
-    face_ellip = _norm((xyz_v1 - face_center) / np.array([0.22, 0.18, 0.20]))
+    center = np.array([0.0, 0.02 * h, z_min + 0.68 * h] if face_center is None else face_center, float)
+    radii = np.array([0.22 * h, 0.18 * h, 0.20 * h] if face_radii is None else face_radii, float)
+    if center.shape != (3,) or radii.shape != (3,) or not (radii > 0).all():
+        raise ValueError("face_center and face_radii need three values, radii positive")
+    d = (xyz_v1 - center) / radii
+    face_ellip = _norm(d)
     face_mask = (
-        np.clip((z_frac - 0.50) / 0.12, 0.0, 1.0)
-        * np.clip((0.86 - z_frac) / 0.10, 0.0, 1.0)
-        * np.clip((-xyz_v1[:, 1] + 0.02) / 0.08, 0.0, 1.0)
+        np.clip((d[:, 2] + 0.9) / 0.6, 0.0, 1.0)
+        * np.clip((0.9 - d[:, 2]) / 0.5, 0.0, 1.0)
+        * np.clip((2 / 9 - d[:, 1]) / (4 / 9), 0.0, 1.0)
     )
+    if face_center is not None:
+        # Hands and props beside an explicitly located head are not the face.
+        face_mask *= np.clip((1.25 - np.abs(d[:, 0])) / 0.25, 0.0, 1.0)
     normals = _norm(n_raw * (1.0 - 0.85 * face_mask[:, None]) + face_ellip * (0.85 * face_mask[:, None]))
     return normals, face_mask
 

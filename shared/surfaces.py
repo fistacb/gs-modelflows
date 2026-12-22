@@ -47,8 +47,14 @@ def gemstone(points, part, spec, profile):
     rng = np.random.default_rng(int(phase*65536))
     # Facet tint and edge glints are baked; moving highlights come from gs-render.
     gain = .38+.46*(light+1)/2+rng.uniform(-.35,.50,len(light))
-    tint = np.column_stack([gain**2,gain,.32+.75*gain])
-    return tint[idx]+edge[:,None]*[.68,.22,.17]
+    # cool=0 keeps the part's hue. cool=1 is the blue-shifted ice look.
+    cool = spec.get("cool",0)
+    if isinstance(cool,bool) or not isinstance(cool,(int,float)) or not 0<=cool<=1:
+        raise ValueError("gem cool must be in 0..1")
+    ice = np.column_stack([gain**2,gain,.32+.75*gain])
+    tint = (1-cool)*gain[:,None]+cool*ice
+    glint = (1-cool)*.36+cool*np.array([.68,.22,.17])
+    return tint[idx]+edge[:,None]*glint
 
 
 def finish(cfg, part, points, step, profile=None):
@@ -58,7 +64,7 @@ def finish(cfg, part, points, step, profile=None):
     if not isinstance(spec,dict):
         raise ValueError("surface must be a preset or object")
     kind = spec.get("type")
-    allowed = {"plain":set(), "gem":{"cuts"}, "anime":{"shade"}, "yarn":{"pitch","relief","fuzz"}}
+    allowed = {"plain":set(), "gem":{"cuts","cool"}, "anime":{"shade"}, "yarn":{"pitch","relief","fuzz"}}
     if kind not in allowed or set(spec)-allowed[kind]-{"type"}:
         raise ValueError(f"Invalid surface {spec}")
     if kind=="plain":

@@ -16,14 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-
-def find_blender() -> Path:
-    base = Path(r"C:\Program Files\Blender Foundation")
-    if base.exists():
-        cands = sorted(base.glob("Blender */blender.exe"), reverse=True)
-        if cands:
-            return cands[0]
-    raise FileNotFoundError("Blender executable not found under C:\\Program Files\\Blender Foundation")
+from build_game_lowpoly_glb import find_blender_bin as find_blender
 
 
 def read_stl_bounds(stl_path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

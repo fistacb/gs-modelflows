@@ -49,7 +49,7 @@ class Workflow(unittest.TestCase):
         path = self.root/"d.json"
         path.write_text(json.dumps(design))
         self.cli("character",path,"a")
-        data = json.loads((self.root/"a/parts.json").read_text())
+        data = json.loads((self.root/"a/parts.json").read_text(encoding="utf8"))
         self.assertEqual(data["parts"]["coat"]["rows"][0],[2,5,15,-5,5])
         part["masks"].pop()
         path.write_text(json.dumps(design))
@@ -58,12 +58,12 @@ class Workflow(unittest.TestCase):
         path.write_text(json.dumps(design))
         self.cli("character",path,"b","--before","a",error=b"unexpected edits")
         self.cli("character",path,"c","--before","a","--allow","coat")
-        audit=json.loads((self.root/"c/audit.json").read_text())
+        audit=json.loads((self.root/"c/audit.json").read_text(encoding="utf8"))
         self.assertEqual(audit["changed"],["coat"])
         self.assertEqual(audit["depth"]["coat"],"estimated")
 
     def test_mascot(self):
-        cfg=json.loads(Path("skills/gs-mascot-modeling/examples/pear.json").read_text())
+        cfg=json.loads(Path("skills/gs-mascot-modeling/examples/pear.json").read_text(encoding="utf8"))
         (self.root/"manual.json").write_text(json.dumps(cfg))
         self.cli("mascot","build","manual.json","run","--require-measurements",error=b"section_plan")
         sections=cfg["parts"][0].pop("sections")
@@ -81,7 +81,7 @@ class Workflow(unittest.TestCase):
         cfg["front"]="front/mask.png"
         (self.root/"d.json").write_text(json.dumps(cfg))
         self.cli("mascot","build","d.json","run","--require-measurements")
-        result=json.loads((self.root/"run/design.json").read_text())
+        result=json.loads((self.root/"run/design.json").read_text(encoding="utf8"))
         self.assertEqual(result["parts"][0]["sections"],sections)
         self.cli("mascot","pack","run","pack.zip",error=b"warning-reason")
         self.cli("mascot","pack","run","pack.zip","--warning-reason","sparse test mask")

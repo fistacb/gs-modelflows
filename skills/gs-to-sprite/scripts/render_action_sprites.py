@@ -12,6 +12,7 @@ Supports:
 import argparse
 import json
 import math
+import re
 import sys
 from pathlib import Path
 import numpy as np
@@ -121,7 +122,17 @@ def _make_splats(pts, rgbs, scales, ops, dtype):
     return arr
 
 
-def make_arrow_vfx(origin: np.ndarray, direction: np.ndarray, length: float, dtype) -> np.ndarray:
+def recolor_vfx(rgbs: list, color: str | None) -> np.ndarray:
+    """Move the pink defaults to another hue, keeping how pale each splat is."""
+    rgb = np.array(rgbs, np.float32)
+    if color is None:
+        return rgb
+    base = np.array([int(color.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)], np.float32) / 255
+    pale = np.clip((rgb.min(1, keepdims=True) - 0.45) / 0.55, 0, 1)
+    return base + (1 - base) * pale
+
+
+def make_arrow_vfx(origin: np.ndarray, direction: np.ndarray, length: float, dtype, color: str | None = None) -> np.ndarray:
     dvec = direction / (np.linalg.norm(direction) + 1e-8)
     up = np.array([0, 0, 1], dtype=np.float32)
     if abs(np.dot(dvec, up)) > 0.9:
@@ -146,10 +157,10 @@ def make_arrow_vfx(origin: np.ndarray, direction: np.ndarray, length: float, dty
         off = side * rng.uniform(-0.045, 0.045) + up2 * rng.uniform(-0.045, 0.045)
         pts.append(origin + dvec * s + off)
         rgbs.append([1.0, 0.78, 0.88]); scales.append([0.009, 0.009, 0.009]); ops.append(0.75)
-    return _make_splats(np.array(pts, np.float32), np.array(rgbs, np.float32), np.array(scales, np.float32), np.array(ops, np.float32), dtype)
+    return _make_splats(np.array(pts, np.float32), recolor_vfx(rgbs, color), np.array(scales, np.float32), np.array(ops, np.float32), dtype)
 
 
-def make_sakura_vfx(phase: float, mode: str, center: np.ndarray, dtype) -> np.ndarray:
+def make_sakura_vfx(phase: float, mode: str, center: np.ndarray, dtype, color: str | None = None) -> np.ndarray:
     pts, rgbs, scales, ops = [], [], [], []
     rng = np.random.RandomState(77)
     if mode == "storm":
@@ -184,7 +195,7 @@ def make_sakura_vfx(phase: float, mode: str, center: np.ndarray, dtype) -> np.nd
                 p = center + np.array([rng.uniform(-0.18, 0.18), 0.12 + t_off * 0.48, rng.uniform(-0.30, 0.35)], dtype=np.float32)
             pts.append(p); rgbs.append([1.0, 0.76, 0.86] if i % 2 == 0 else [1.0, 0.90, 0.95])
             scales.append([0.018, 0.013, 0.010]); ops.append(0.92)
-    return _make_splats(np.array(pts, np.float32), np.array(rgbs, np.float32), np.array(scales, np.float32), np.array(ops, np.float32), dtype)
+    return _make_splats(np.array(pts, np.float32), recolor_vfx(rgbs, color), np.array(scales, np.float32), np.array(ops, np.float32), dtype)
 
 
 def sample_action_frame(action_key: str, fi: int, n_frames: int, facing_sign: float):
@@ -340,8 +351,12 @@ def main():
     ap.add_argument("--size", type=int, default=128, help="Square sprite size in px (default: 128)")
     ap.add_argument("--colors", type=int, default=64, help="Unified palette size (default: 64)")
     ap.add_argument("--vfx", action="store_true", help="Enable 3DGS energy arrows & sakura petals VFX")
+    ap.add_argument("--vfx-color", default=None, help="Six-digit RGB for arrows and petals (default: sakura pink)")
     ap.add_argument("--no-outline", action="store_true", help="Disable 1px tinted dark outline")
     args = ap.parse_args()
+
+    if args.vfx_color and not re.fullmatch(r"#?[0-9a-fA-F]{6}", args.vfx_color):
+        ap.error("--vfx-color needs six hex digits")
 
     v1 = Path(args.char_v1)
     out = Path(args.out_dir)
@@ -416,9 +431,9 @@ def main():
                 for item in vfx_list:
                     if item[0] == "arrow":
                         _, orig, dvec, alen = item
-                        parts.append(make_arrow_vfx(orig.astype(np.float32), dvec.astype(np.float32), alen, d_char.dtype))
+                        parts.append(make_arrow_vfx(orig.astype(np.float32), dvec.astype(np.float32), alen, d_char.dtype, args.vfx_color))
                     elif item[0] == "petals":
-                        parts.append(make_sakura_vfx(fi / n_frames, item[1], char_center, d_char.dtype))
+                        parts.append(make_sakura_vfx(fi / n_frames, item[1], char_center, d_char.dtype, args.vfx_color))
 
             ply_path = tmp / f"{a_key}_f{fi:02d}.ply"
             write_ply(ply_path, np.concatenate(parts))

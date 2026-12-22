@@ -20,7 +20,9 @@ from pathlib import Path
 from typing import Sequence
 
 DEFAULT_VORK_CANDIDATES = (
-    Path(r"D:\3dgs-doll-poc\tools\vork\vork.exe"),
+    # A vork folder next to this repository.
+    Path(__file__).resolve().parents[2] / "vork" / "vork.exe",
+    Path(__file__).resolve().parents[2] / "vork" / "vork",
     Path.home() / ".local" / "bin" / "vork.exe",
     Path.home() / ".local" / "bin" / "vork",
 )
@@ -108,7 +110,7 @@ def render_batch_vork(
     """
     exe = resolve_vork_exe(vork_exe)
     if exe is None:
-        raise FileNotFoundError("vork executable not found (set VORK_BIN or install to D:\\3dgs-doll-poc\\tools\\vork\\vork.exe)")
+        raise FileNotFoundError("vork executable not found (set VORK_BIN, add vork to PATH, or place a vork folder next to the repository)")
 
     work_dir = Path(work_dir).resolve()
     work_dir.mkdir(parents=True, exist_ok=True)
