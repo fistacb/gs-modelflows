@@ -76,7 +76,7 @@ python -B shared/textures.py draw WORK/my_recipe.json WORK/tiles/pattern
 python -B shared/textures.py crop original.png 120 80 184 144 WORK/tiles/fabric
 ```
 
-1. 原画に無地に近い見本の範囲があれば crop、なければ 見本レシピ（shared/texture_recipes.json） を複製して式を変える。height は凹凸、tint は部品色に掛ける明暗、color は色そのもの（3式）。どれも x（右）と y（下）の 0〜1 の式で、sin cos abs sqrt exp floor min max clip where hypot noise(x,y,個数,種) cells(x,y,個数,種) を使える。用意済みのタイル画像を指定してもよい。
+1. 原画に無地に近い見本の範囲があれば crop、なければ 見本レシピ（shared/texture_recipes.json） を複製して式を変える。height は凹凸、tint は部品色に掛ける明暗（明るい所が部品色になる）、color は色そのもの（3式）。どれも x（右）と y（下）の 0〜1 の式で、sin cos abs sqrt exp floor min max clip where hypot noise(x,y,個数,種) cells(x,y,個数,種) を使える。用意済みのタイル画像を指定してもよい。
 2. OUT-repeat.png を開き、継ぎ目と模様の向きを見る。端がつながらない式はエラーになる。
 3. surface の texture に指定する。画像は設計JSON基準。size は1枚の幅と高さ（設計座標）で step の6倍以上。relief は凹凸（0〜0.3）。模様の中の細い線は step の3倍以上の幅にする。横向きの筒では長さ方向が y になる。
 4. 正面・斜め・背面で、模様の大きさと潰れを確認する。潰れたら size を広げるか step を小さくする。

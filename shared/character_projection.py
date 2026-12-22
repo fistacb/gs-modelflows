@@ -38,7 +38,7 @@ def ownership(u,v,depth,labels,w,h):
     return x,y,valid,out,z
 
 
-def project(cloud, cfg, parts, paint, load):
+def project(cloud, cfg, parts, paint, load, known=None):
     spec = cfg["projection"]
     if not any(k in spec for k in ("front","back","right","left")):
         raise ValueError("projection requires one or more views")
@@ -60,6 +60,9 @@ def project(cloud, cfg, parts, paint, load):
         labels[sl] = part["index"]
         if item.get("kind")=="decal":
             n[sl,2] = 1
+        elif known and item["id"] in known:
+            # Bent strands and fingers defeat the outward-from-center rule below.
+            n[sl] = known[item["id"]]
         elif part["stop"]-part["start"]>=3:
             n[sl] = normals(q[sl])
         opt = item.get("paint",{})

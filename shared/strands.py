@@ -1,0 +1,195 @@
+"""Tapered flat strands: hair locks, fringe, straps, laces and fingers. Image x, y and forward depth."""
+import numpy as np
+from scipy.interpolate import CubicSpline, PchipInterpolator
+
+ENDS = ("round","point","flat")
+
+
+def unit(v):
+    return v/np.maximum(np.linalg.norm(v,axis=-1,keepdims=True),1e-9)
+
+
+def spread(value, count, name):
+    v = np.asarray(value,float)
+    v = np.full(count,float(v)) if v.ndim==0 else v
+    if v.shape!=(count,) or not np.isfinite(v).all() or (v<0).any() or v.max()<=0:
+        raise ValueError(f"{name}: one number or one per path point, not negative")
+    return v
+
+
+def surface_path(path, host, lift, side):
+    """Lay [x, y] points on a profile. Returns dense 3D points and the outward direction."""
+    p = np.asarray(path,float)
+    if p.ndim!=2 or p.shape[1]!=2 or len(p)<2 or not np.isfinite(p).all():
+        raise ValueError("A strand on a host needs [x, y] path points")
+    if side not in ("front","back"):
+        raise ValueError("side must be front or back")
+    seg = np.r_[0,np.cumsum(np.linalg.norm(np.diff(p,axis=0),axis=1))]
+    if (np.diff(seg)<1e-8).any():
+        raise ValueError("Repeated strand point")
+    s = np.unique(np.r_[seg,np.linspace(0,seg[-1],25)])
+    x,y = np.interp(s,seg,p[:,0]),np.interp(s,seg,p[:,1])
+    def depth(x,y):
+        z = host.front(x,y,strict=False)
+        if side=="front":
+            return z
+        # Relief exists on the front only. Mirror the plain section about its middle.
+        cx,r,f,b = host.fn(np.clip(y,host.lo,host.hi)).T
+        c = np.maximum(0,1-(abs(x-cx)/np.maximum(r,1e-6)).clip(0,1)**(2/host.power))**(host.power/2)
+        return (f+b)/2-(f-b)/2*c
+    d = .5
+    sign = 1 if side=="front" else -1
+    normal = unit(np.c_[-(depth(x+d,y)-depth(x-d,y))/(2*d),-(depth(x,y+d)-depth(x,y-d))/(2*d),np.ones(len(x))]*sign)
+    return np.c_[x,y,depth(x,y)]+normal*lift,normal,s/seg[-1],seg/seg[-1]
+
+
+def lock(spec, step, rng, hosts):
+    """One strand. Returns points, normals, distance along, angle and local radius."""
+    unknown = set(spec)-{"path","width","thickness","face","ends","grooves","groove_depth","host","lift","side"}
+    if unknown:
+        raise ValueError(f"Unknown strand fields: {sorted(unknown)}")
+    if "host" in spec:
+        if spec["host"] not in hosts:
+            raise ValueError("A strand host must be a profile or shell")
+        c,facing,t,knots = surface_path(spec["path"],hosts[spec["host"]],float(spec.get("lift",0)),spec.get("side","front"))
+    else:
+        c = np.asarray(spec["path"],float)
+        if c.ndim!=2 or c.shape[1]!=3 or len(c)<2 or not np.isfinite(c).all():
+            raise ValueError("A strand needs at least two [x, y, depth] points")
+        seg = np.r_[0,np.cumsum(np.linalg.norm(np.diff(c,axis=0),axis=1))]
+        if (np.diff(seg)<1e-8).any():
+            raise ValueError("Repeated strand point")
+        t = knots = seg/seg[-1]
+        face = np.asarray(spec.get("face",[0,0,1]),float)
+        if face.shape not in ((3,),c.shape) or not np.isfinite(face).all() or (np.linalg.norm(face,axis=-1)<1e-8).any():
+            raise ValueError("face: one outward direction, or one per path point")
+        facing = np.broadcast_to(face,c.shape)
+    n = len(spec["path"])
+    width = spread(spec["width"],n,"width")
+    thick = spread(spec["thickness"],n,"thickness") if "thickness" in spec else width*.45
+    ends = spec.get("ends",["round","round"])
+    if not isinstance(ends,list) or len(ends)!=2 or set(ends)-set(ENDS):
+        raise ValueError("ends: two of round, point, flat")
+    # Dense evaluation, then rings spaced along the outer surface so blunt tips stay covered.
+    u = np.linspace(0,1,801)
+    line = CubicSpline(t,c,axis=0,bc_type="natural")(u) if len(c)>2 else c[0]+(c[1]-c[0])*u[:,None]
+    out = np.stack([np.interp(u,t,facing[:,k]) for k in range(3)],1)
+    curve = lambda v: PchipInterpolator(knots,v)(u) if n>2 else np.interp(u,knots,v)
+    s = np.r_[0,np.cumsum(np.linalg.norm(np.diff(line,axis=0),axis=1))]
+    a,b = curve(width)/2,curve(thick)/2
+    size = max(a.max(),b.max())
+    for end,dist in zip(ends,(s,s[-1]-s)):
+        if end=="flat":
+            continue
+        reach = min((1 if end=="round" else 3)*size,s[-1]*.48)
+        k = np.clip(dist/reach,0,1)
+        k = np.sqrt(1-(1-k)**2) if end=="round" else k**.8
+        a,b = a*k,b*k
+    skin = np.r_[0,np.cumsum(np.hypot(np.diff(s),np.maximum(abs(np.diff(a)),abs(np.diff(b)))))]
+    count = max(3,int(np.ceil(skin[-1]/step))+1)
+    pick = np.interp(np.linspace(0,skin[-1],count),skin,np.arange(len(u)))
+    at = lambda v: np.stack([np.interp(pick,np.arange(len(u)),k) for k in np.atleast_2d(v.T)],-1).squeeze()
+    tangent = unit(np.gradient(line,axis=0))
+    across = np.cross(tangent,out)
+    if (np.linalg.norm(across,axis=1)<.05).any():
+        raise ValueError("face points along the strand. Give a direction that leaves the surface")
+    across = unit(across)
+    up = np.cross(across,tangent)
+    da,db = np.gradient(a,np.maximum(s,0)),np.gradient(b,s)
+    pos,tan,wid,nor,a,b,da,db,s = map(at,(line,tangent,across,up,a,b,da,db,s))
+    wid,nor,tan = unit(wid),unit(nor),unit(tan)
+    grooves = spec.get("grooves",0)
+    depth = float(spec.get("groove_depth",.18))
+    if type(grooves)!=int or not 0<=grooves<=12 or not 0<=depth<=.5:
+        raise ValueError("grooves: 0..12, groove_depth: 0..0.5")
+    dense = np.linspace(0,2*np.pi,181)
+    pts,nrm,along,angle,radius,crease = [],[],[],[],[],[]
+    for i in range(count):
+        ring = np.r_[0,np.cumsum(np.hypot(np.diff(a[i]*np.cos(dense)),np.diff(b[i]*np.sin(dense))))]
+        m = max(4,int(np.ceil(ring[-1]/step)))
+        th = np.interp((np.arange(m)+rng.random())/m*ring[-1],ring,dense)
+        co,si = np.cos(th),np.sin(th)
+        cut = .5-.5*np.cos(grooves*np.pi*(co+1)) if grooves else np.ones(m)
+        # Grooves run lengthwise and fade out at the edges, where the strand is thin.
+        cut = 1-(1-cut)*abs(si) if grooves else cut
+        off = np.outer(a[i]*co,wid[i])+np.outer(b[i]*si*(1-depth*(1-cut)),nor[i])
+        g = np.outer(co*max(b[i],1e-6),wid[i])+np.outer(si*max(a[i],1e-6),nor[i])
+        slope = da[i]*co**2+db[i]*si**2
+        pts.append(pos[i]+off)
+        nrm.append(unit(unit(g)-slope[:,None]*tan[i]))
+        along.append(np.full(m,s[i])); angle.append(th); radius.append(np.full(m,ring[-1]/(2*np.pi))); crease.append(cut)
+    for end,i,sign in ((ends[0],0,-1),(ends[1],-1,1)):
+        if end=="flat" and min(a[i],b[i])>0:
+            x,y = np.meshgrid(np.arange(-a[i],a[i]+step,step*.8),np.arange(-b[i],b[i]+step,step*.8))
+            keep = (x/a[i])**2+(y/b[i])**2<=1
+            m = int(keep.sum())
+            pts.append(pos[i]+np.outer(x[keep],wid[i])+np.outer(y[keep],nor[i]))
+            nrm.append(np.tile(sign*tan[i],(m,1)))
+            along.append(np.full(m,s[i])); angle.append(np.arctan2(y[keep],x[keep]))
+            radius.append(np.full(m,(a[i]+b[i])/2)); crease.append(np.ones(m))
+    return [np.concatenate(v) for v in (pts,nrm,along,angle,radius,crease)]
+
+
+def strands(item, step, rng, hosts):
+    """Several locks in one part share a color, a bone and a layer."""
+    keys = ("path","width","thickness","face","ends","grooves","groove_depth","host","lift","side")
+    common = {k:item[k] for k in keys if k in item and k!="path"}
+    if ("path" in item)==("locks" in item):
+        raise ValueError("strand: give path or locks")
+    specs = item["locks"] if "locks" in item else [{"path":item["path"]}]
+    if not specs:
+        raise ValueError("strand: empty locks")
+    parts = [lock({**common,**spec},step,rng,hosts) for spec in specs]
+    q,n,along,angle,radius,crease = [np.concatenate(v) for v in zip(*parts)]
+    typical = float(np.percentile(radius,75))
+    frame = dict(along=along,angle=angle,radius=radius,normal=n,active=np.ones(len(q),bool),
+                 radius_at=lambda v: np.full(np.shape(v),typical))
+    return q,crease,frame
+
+
+# Finger roots across the palm, relative length and width. Index first.
+FINGERS = [(-.36,.92,.23),(-.12,1.,.24),(.12,.94,.23),(.35,.76,.20)]
+
+
+def hand(item):
+    """Palm, four fingers and a thumb as strands. Sizes follow the measured hand length and width."""
+    wrist = np.asarray(item["wrist"],float)
+    ahead = np.asarray(item["direction"],float)
+    back = np.asarray(item["up"],float)
+    thumb = np.asarray(item["thumb"],float)
+    length,width = float(item["length"]),float(item["width"])
+    if any(v.shape!=(3,) or not np.isfinite(v).all() for v in (wrist,ahead,back,thumb)) or min(length,width)<=0:
+        raise ValueError("hand: wrist, direction, up and thumb are xyz; length and width positive")
+    ahead = unit(ahead)
+    back = unit(back-(back@ahead)*ahead)
+    side = thumb-(thumb@ahead)*ahead-(thumb@back)*back
+    if np.linalg.norm(back)<.5 or np.linalg.norm(side)<.05*np.linalg.norm(thumb):
+        raise ValueError("hand: direction, up (back of the hand) and thumb must point different ways")
+    side = -unit(side)     # away from the thumb
+    curl = spread(item.get("curl",.15),5,"curl") if np.any(item.get("curl",.15)) else np.zeros(5)
+    if curl.max()>1:
+        raise ValueError("curl: 0 straight to 1 fist, one number or index, middle, ring, little, thumb")
+    fan = float(item.get("spread",.12))
+    palm = length*.5
+    thick = float(item.get("thickness",width*.42))
+    locks = [dict(path=[(wrist+ahead*palm*t).tolist() for t in (0,.45,1.04)],width=[width*.72,width*.98,width*.94],
+                  thickness=[thick*.9,thick,thick*.72],face=back.tolist(),ends=["flat","round"])]
+    def digit(root,heading,size,fat,bend,axis):
+        # Three bones of decreasing length. Each joint turns toward the palm.
+        p,d,points = root,heading,[root-heading*fat*.35]
+        points.append(root)
+        faces = [axis,axis]
+        for part,turn in ((.45,75),(.31,95),(.24,60)):
+            angle = np.radians(turn*bend)
+            d,axis = d*np.cos(angle)-axis*np.sin(angle),axis*np.cos(angle)+d*np.sin(angle)
+            p = p+d*size*part
+            points.append(p)
+            faces.append(axis)
+        return dict(path=np.array(points).tolist(),width=(fat*np.array([.95,1,1,.95,.86])).tolist(),
+                    thickness=(fat*np.array([.85,.92,.92,.86,.75])).tolist(),face=np.array(faces).tolist(),ends=["round","round"])
+    for (across,reach,fat),bend in zip(FINGERS,curl[:4]):
+        locks.append(digit(wrist+ahead*palm*.96+side*width*across,unit(ahead+side*across*fan*4),
+                           length*.5*reach,width*fat*1.08,bend,back))
+    heading = unit(ahead*.75-side*.75-back*.15)
+    locks.append(digit(wrist+ahead*palm*.3-side*width*.36,heading,length*.42,width*.27,curl[4]*.5,back))
+    return locks

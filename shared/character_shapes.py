@@ -2,6 +2,7 @@
 import numpy as np
 from .geometry import Profile
 from .surfaces import wrap
+from .strands import hand, strands
 from .texture_sampling import rgb
 
 
@@ -158,12 +159,37 @@ def decal(it, step, rng, hosts):
 
 
 
+def domed(item, rows):
+    """Extend [y,left,right,back,front] rows past an end with a rounded cap of the given height."""
+    dome = item.get("dome",{})
+    if not isinstance(dome,dict) or set(dome)-{"top","bottom"}:
+        raise ValueError('dome: {"top": height, "bottom": height}')
+    if dome and item.get("kind")=="shell":
+        raise ValueError("A shell cannot have a dome")
+    rows = [list(map(float,r)) for r in rows]
+    for end,height in dome.items():
+        (y,l,r,b,f),near = (rows[0],rows[1]) if end=="top" else (rows[-1],rows[-2])
+        height = positive(height)
+        # Start the arc where its slope matches the section, so a tapering crown stays smooth.
+        slope = max(0.,((near[2]-near[1])-(r-l))/2/abs(near[0]-y))
+        q = min(.45,slope*height/max((r-l)/2,1e-6))
+        first = np.arcsin(q/(1-q))
+        extra = []
+        for a in first+(np.pi/2-first)*np.array([.2,.4,.6,.78,.91,1]):
+            k = max(0.,float(np.cos(a)/np.cos(first)))
+            rise = float((np.sin(a)-np.sin(first))/(1-np.sin(first)))
+            cx,cz,w,d = (l+r)/2,(b+f)/2,(r-l)/2*k,(f-b)/2*k
+            extra.append([y+(-1 if end=="top" else 1)*height*rise,cx-w,cx+w,cz-d,cz+d])
+        rows = extra[::-1]+rows if end=="top" else rows+extra
+    return rows
+
+
 def caps(item, rows, step):
     ends = item.get("close", [])
     if not isinstance(ends,list) or set(ends)-{"top","bottom"}:
         raise ValueError("close must list top and/or bottom")
     for end, row in (("top",rows[0]),("bottom",rows[-1])):
-        if end not in ends:
+        if end not in ends or end in item.get("dome",{}):
             continue
         y,l,r,b,f = row
         a,c = (r-l)/2,(f-b)/2
@@ -211,6 +237,14 @@ def generate(item, rows, step, rng, hosts, sections):
         if item.get("mask_pad",0)<0: raise ValueError("Negative mask_pad")
         if item.get("lift",0)<0: raise ValueError("Negative decal lift")
         q,c,fr = decal(dict({"lift":.8},**item),step,rng,hosts)
+    elif kind in ("strand","hand"):
+        spec = dict(item,locks=hand(item)) if kind=="hand" else item
+        for key in ("path","width","thickness","face") if kind=="hand" else ():
+            spec.pop(key,None)
+        q,crease,frame = strands(spec,step,rng,hosts)
+        c = rgb(item["color"])*(.72+.28*crease[:,None])
+        fr = frame["normal"][:,2]>0
+        frame["exact"] = frame["active"]
     else:
         r = positive(item["r"])
         if kind=="torus":

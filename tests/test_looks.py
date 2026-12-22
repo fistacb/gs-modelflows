@@ -94,8 +94,15 @@ class Looks(unittest.TestCase):
         _,plain = self.build(design())
         _,cloud = self.build(cfg,tiles)
         for k in ("body","cape","strand","ring","roll"):
-            self.assertGreater(cloud[k][:,6].std(),plain[k][:,6].std()+.05,k)
+            self.assertGreater((cloud[k][:,6]-plain[k][:,6]).std(),.1,k)
             self.assertGreater(np.linalg.norm(cloud[k][:,:3]-plain[k][:,:3],axis=1).max(),.002,k)
+        # A pale part keeps its pattern and never clips to white.
+        pale = design()
+        pale["parts"][0].update(color="f0e8e0",surface=surface)
+        _,cloud = self.build(pale,tiles)
+        rgb = cloud["body"][:,6:9]*.28209479+.5
+        self.assertGreater(rgb[:,0].std(),.05)
+        self.assertLess((rgb.min(1)>.93).mean(),.05)
         cfg["parts"][0]["surface"] = dict(surface,size=2)
         with self.assertRaises(ValueError):
             self.build(cfg,tiles)

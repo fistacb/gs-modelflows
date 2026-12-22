@@ -172,7 +172,9 @@ def texture(spec, points, step, frame, colors, load):
         colors += (tile_lookup(load(spec["color"],"RGB"),u,v)-colors)*fade
     if "tint" in spec:
         image = load(spec["tint"],"RGB")
-        gain += (tile_lookup(image,u,v)/np.maximum(image.reshape(-1,3).mean(0),1)-1)*fade
+        # The light areas of the tile show the part color, so pale parts do not clip to white.
+        light = np.maximum(np.percentile(image.reshape(-1,3),90,axis=0),1)
+        gain += (tile_lookup(image,u,v)/light-1)*fade
     if "height" in spec:
         image = load(spec["height"],"L")[:,:,None]
         height = tile_lookup(image,u,v)[:,0]/255-.5

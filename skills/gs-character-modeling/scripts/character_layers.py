@@ -20,7 +20,7 @@ else:
 from shared.geometry import Profile
 from shared.surfaces import finish
 from shared.themes import apply_looks
-from shared.character_shapes import generate
+from shared.character_shapes import generate, domed
 from shared.character_projection import project
 from shared.texture_sampling import rgb, sample, prepare_texture
 from shared.ply_io import splat_ply_bytes
@@ -109,12 +109,12 @@ def build(config, output, before=None, allow=(), theme=None):
         with Image.open(config.parent / name) as im:
             return np.array(im.convert(mode))
 
-    hosts, measured, masks, finishes = {}, {}, [], {}
+    hosts, measured, masks, finishes, known = {}, {}, [], {}, {}
     for item in cfg["parts"]:
         if item.get("kind","profile") in ("shell","profile"):
             rows, source = part_rows(item,load)
             measured[item["id"]] = rows,source
-            hosts[item["id"]] = Profile(dict(item,sections=sections(rows)))
+            hosts[item["id"]] = Profile(dict(item,sections=sections(domed(item,rows))))
     for item in cfg["parts"]:
         name = item["id"]
         if not name or name in parts:
@@ -132,6 +132,8 @@ def build(config, output, before=None, allow=(), theme=None):
         rng = np.random.default_rng(int.from_bytes(seed[:8], "big"))
         q, colors, front, writable, frame = generate(item,rows,step,rng,hosts,sections)
         masks.append(writable)
+        if frame is not None and "exact" in frame:
+            known[name] = frame["normal"]
         if not len(rows):
             # Joint fitting needs three rows even for non-profile surfaces.
             bands = np.array_split(q[np.argsort(q[:,1])],3)
@@ -182,7 +184,7 @@ def build(config, output, before=None, allow=(), theme=None):
         start += len(data)
     cloud = np.vstack(blocks)
     if "projection" in cfg:
-        review["projection"] = project(cloud,cfg,parts,np.concatenate(masks),load)
+        review["projection"] = project(cloud,cfg,parts,np.concatenate(masks),load,known)
         for part in parts.values():
             part["hash"] = hashlib.sha256(cloud[part["start"]:part["stop"]].tobytes()).hexdigest()
     for name,gain in finishes.items():
