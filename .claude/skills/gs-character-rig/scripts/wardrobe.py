@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -41,7 +42,7 @@ def relocate(part, src, dst):
     """Image paths are relative to the file that names them. Rewrite them for the composed design."""
     def move(value):
         return Path(os.path.relpath((src/value).resolve(),dst.resolve())).as_posix()
-    for key in ("front","back"):
+    for key in ("front","back","baked"):
         if isinstance(part.get(key),str):
             part[key] = move(part[key])
     if "masks" in part:
@@ -134,12 +135,9 @@ def compose(outfit_path, out):
     for p in parts:
         if p["bone"] not in have:
             raise ValueError(f"{p['id']}: the body has no part on bone {p['bone']}, so clothes would move the skeleton")
+        attach(p,provides)
         for place in [p,p.get("around",{})]+[q.get("around",{}) for q in p.get("locks",[])]+list(p.get("locks",[])):
             host = place.get("host")
-            if isinstance(host,str) and host.startswith("@"):
-                if host[1:] not in provides:
-                    raise ValueError(f"{p['id']}: nothing worn provides {host}")
-                host = place["host"] = provides[host[1:]]
             if host is not None and host not in ids:
                 raise ValueError(f"{p['id']}: host {host} is not worn. Use @surface to follow whatever is worn")
     settings["bindings"] = {k:v for k,v in settings.get("bindings",{}).items() if k in ids}
@@ -164,6 +162,29 @@ def compose(outfit_path, out):
     return base,dict(slots=worn,hidden=sorted(drop),body=[b for b in body if b not in drop],pairs=pairs)
 
 
+def outward(points, axis):
+    """Surface normals pointing away from the local center line. One center for a whole leg fails near its ends."""
+    result = normals(points)
+    t = points@axis
+    cell = np.clip(((t-t.min())/max(np.ptp(t),1e-9)*40).astype(int),0,39)
+    count = np.maximum(np.bincount(cell,minlength=40),1)
+    center = np.stack([np.bincount(cell,points[:,k],40)/count for k in range(3)],1)
+    radial = points-center[cell]
+    radial -= np.outer(radial@axis,axis)
+    side = np.einsum("ij,ij->i",result,radial)
+    flip = (side<0)&(abs(result@axis)<.7)
+    result[flip] *= -1
+    return result
+
+
+def bone_axis(runtime, part):
+    if part.get("kind","profile") in ("profile","shell"):
+        return np.array([0,0,1.])
+    bone = runtime.bones[part["bone"]]
+    axis = np.subtract(bone["tail"],bone["head"])
+    return axis/np.linalg.norm(axis)
+
+
 def coverage(rest, normal, runtime, pairs, step):
     """List the garment's walls and the points they should hide, both taken from the rest pose."""
     info = runtime.rig
@@ -174,11 +195,7 @@ def coverage(rest, normal, runtime, pairs, step):
         p = parts[pair["garment"]]
         ids = np.arange(p["start"],p["stop"])
         shape = p.get("kind","profile")
-        axis = np.array([0,0,1.])
-        if shape not in ("profile","shell"):
-            bone = runtime.bones[p["bone"]]
-            axis = np.subtract(bone["tail"],bone["head"])
-            axis /= np.linalg.norm(axis)
+        axis = bone_axis(runtime,p)
         # Limbs leave through cuffs, collars and hems, so end faces are not walls.
         wall = abs(normal[ids]@axis)<.7
         if shape=="shell":
@@ -238,7 +255,7 @@ def forgotten(xyz, normal, runtime, pairs, body, step):
     return [r for r in rows if r["tested"]>=60 and .03<r["outside"]<.9 and r["depth"]>1.5]
 
 
-def inspect(v1, pairs, step, body=(), limits=(.01,.06)):
+def inspect(v1, pairs, step, body=(), limits=(.002,.06)):
     """Check the rest pose and simple movements. A pair that measures nothing is a failure, not a pass."""
     runtime = rig.Runtime(v1)
     step = step/runtime.rig["frame"][2]
@@ -246,7 +263,7 @@ def inspect(v1, pairs, step, body=(), limits=(.01,.06)):
     normal = np.zeros((len(rest),3))
     for name in {n for p in pairs for n in [p["garment"],*p["under"]]}|set(body):
         p = runtime.rig["parts"][name]
-        normal[p["start"]:p["stop"]] = normals(rest[p["start"]:p["stop"],:3].astype(float))
+        normal[p["start"]:p["stop"]] = outward(rest[p["start"]:p["stop"],:3].astype(float),bone_axis(runtime,p))
     work = coverage(rest[:,:3].astype(float),normal,runtime,pairs,step)
     missed = forgotten(rest[:,:3].astype(float),normal,runtime,pairs,body,step)
     trunk = ("root","pelvis","spine_lower","chest")
@@ -310,13 +327,55 @@ def dress(outfit, out, compare=None):
     return result
 
 
+def bake(design, source, plan, out):
+    """Keep a drawing projected over the dressed model as fixed colors on each part."""
+    worn = dict(design.get("provides",{}))
+    for spec in sorted(plan.values(),key=lambda v:v["order"]):
+        worn.update(spec.get("provides",{}))
+    solid = copy.deepcopy(design)
+    solid.pop("provides",None)
+    follows = {p["id"] for p in solid["parts"] if attach(p,worn)}
+    with tempfile.TemporaryDirectory(dir=source.parent) as folder:
+        flat = Path(folder)/"design.json"
+        for p in solid["parts"]:
+            relocate(p,source.parent,flat.parent)
+        solid["projection"]["sheet"] = Path(os.path.relpath((source.parent/solid["projection"]["sheet"]).resolve(),flat.parent.resolve())).as_posix()
+        rig.write(flat,solid)
+        rig.character_layers.build(flat,Path(folder)/"static")
+        parts = rig.read(Path(folder)/"static/parts.json")["parts"]
+        blob = (Path(folder)/"static/static.ply").read_bytes().split(b"end_header\n",1)[1]
+        colors = np.frombuffer(blob,"<f4").reshape(-1,17)[:,6:9]
+        (out/"colors").mkdir()
+        design = copy.deepcopy(design)
+        del design["projection"]
+        for p in design["parts"]:
+            # Parts that follow @surface change shape with the outfit and keep their plain color.
+            if p["id"] in follows or p.get("paint",{}).get("views")==[]:
+                continue
+            span = parts[p["id"]]
+            np.save(out/"colors"/f"{p['id']}.npy",colors[span["start"]:span["stop"]])
+            p["baked"] = Path(os.path.relpath((out/"colors"/f"{p['id']}.npy").resolve(),source.parent.resolve())).as_posix()
+    return design
+
+
+def attach(part, provides):
+    """Replace @surface hosts with the part that provides the surface. True if there was one."""
+    found = False
+    for place in [part,part.get("around",{})]+[q.get("around",{}) for q in part.get("locks",[])]+list(part.get("locks",[])):
+        host = place.get("host")
+        if isinstance(host,str) and host.startswith("@"):
+            if host[1:] not in provides:
+                raise ValueError(f"{part['id']}: nothing worn provides {host}")
+            place["host"] = provides[host[1:]]
+            found = True
+    return found
+
+
 def split(source, plan_path, out):
     """Sort the parts of a finished design into a body and items. The plan maps items to part IDs."""
     if out.exists():
         raise FileExistsError(out)
     design = rig.read(source)
-    if "projection" in design:
-        raise ValueError("A drawing projected over the whole model cannot be split. Paint with zones, looks or textures first")
     plan = rig.read(plan_path)
     ids = [p["id"] for p in design["parts"]]
     owner = {}
@@ -328,6 +387,8 @@ def split(source, plan_path, out):
                 raise ValueError(f"{part} belongs to {owner[part]} and {name}")
             owner[part] = name
     (out/"items").mkdir(parents=True)
+    if "projection" in design:
+        design = bake(design,source,plan,out)
     table = {p["id"]:p for p in design["parts"]}
     def take(keep, folder):
         chosen = [copy.deepcopy(table[i]) for i in ids if keep(i)]

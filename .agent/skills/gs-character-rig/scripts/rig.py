@@ -145,12 +145,17 @@ def skin(data, parts, bones, settings):
         w = np.exp((d.min(1,keepdims=True)-d)/(2*width**2))
         w[w<1e-5] = 0
         w /= w.sum(1,keepdims=True)
-        follow = float(spec.get("follow",1))
-        if not 0<=follow<=1:
-            raise ValueError("follow must be 0..1")
-        # A hem gives way to the thighs without being glued to them. The rest stays with the first bone.
-        w[:,1:] *= follow
-        w[:,0] = 1-w[:,1:].sum(1)
+        follow = spec.get("follow",1)
+        share = {b:float(follow) for b in chain[1:]} if not isinstance(follow,dict) else {b:float(v) for b,v in follow.items()}
+        if set(share)-set(chain) or len(share)==len(chain) or not all(0<=v<=1 for v in share.values()):
+            raise ValueError("follow must be 0..1, or a map from some of the bones to 0..1")
+        # A hem gives way to the thighs without being glued to them. What they lose goes to the nearest other bones.
+        rest = [i for i,b in enumerate(chain) if b not in share]
+        for b,v in share.items():
+            w[:,chain.index(b)] *= v
+        near = np.exp((d[:,rest].min(1,keepdims=True)-d[:,rest])/(2*width**2))
+        lost = np.maximum(1-w.sum(1,keepdims=True),0)
+        w[:,rest] += lost*near/near.sum(1,keepdims=True)
         weights[sl,ids] = w
     return weights
 

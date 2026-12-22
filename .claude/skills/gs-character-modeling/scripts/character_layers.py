@@ -22,6 +22,7 @@ from shared.surfaces import finish
 from shared.themes import apply_looks
 from shared.character_shapes import generate, domed
 from shared.character_projection import project
+from shared.drawing_match import check, settle
 from shared.texture_sampling import rgb, sample, prepare_texture
 from shared.ply_io import splat_ply_bytes
 from shared.gaussian_preview import preview
@@ -212,6 +213,16 @@ def build(config, output, before=None, allow=(), theme=None):
         rgb01 = block[:,6:9]*.28209479+.5
         block[:,6:9] = ((rgb01*gain.reshape(len(block),-1)).clip(0,1)-.5)/.28209479
         part["hash"] = hashlib.sha256(block.tobytes()).hexdigest()
+    for item in cfg["parts"]:
+        if "baked" not in item:
+            continue
+        part = parts[item["id"]]
+        block = cloud[part["start"]:part["stop"]]
+        painted = np.load(config.parent/item["baked"],allow_pickle=False)
+        if painted.shape!=(len(block),3) or not np.isfinite(painted).all():
+            raise ValueError(f"{item['id']}: the shape changed after its colors were baked. Split again or remove baked")
+        block[:,6:9] = painted
+        part["hash"] = hashlib.sha256(block.tobytes()).hexdigest()
     payload = splat_ply_bytes(cloud)
     output.mkdir(parents=True, exist_ok=False)
     (output / "static.ply").write_bytes(payload)
@@ -219,13 +230,18 @@ def build(config, output, before=None, allow=(), theme=None):
         layers=layers, rig=cfg.get("rig", {})), ensure_ascii=False, indent=2), encoding="utf8")
 
 
+    broken = {}
+    if "projection" in cfg:
+        review["match"], broken = check(cloud,cfg,parts,load)
+        broken, review["approved_deviations"] = settle(cfg,broken)
+        review["violations"] = broken
     report = output / "audit.json"
     review["before"] = str(before) if before else None
     review["allow"] = list(allow)
     try:
         state = audit.read(output)
         review["changed"] = audit.compare(baseline, state, allow) if before else None
-        review["status"] = "passed"
+        review["status"] = "failed" if broken else "passed"
     except ValueError as exc:
         review.update(status="failed", error=str(exc))
         raise
@@ -233,6 +249,9 @@ def build(config, output, before=None, allow=(), theme=None):
         report.write_text(json.dumps(review, indent=2, ensure_ascii=False), encoding="utf8")
 
     preview(cloud,output/"preview.png")
+    if broken:
+        raise SystemExit("Not accepted, the measured procedure was not followed:\n"+"\n".join(f"  {k}: {v}" for k,v in broken.items())
+            +"\nFix these. If the procedure cannot do it, show the user why and ask before adding a deviation.")
 
 
 if __name__ == "__main__":

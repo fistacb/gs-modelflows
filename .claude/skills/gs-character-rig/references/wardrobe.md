@@ -8,7 +8,7 @@ python scripts/wardrobe.py dress SET/outfit.json OUT
 python scripts/wardrobe.py dress SET/rain.json OUT2 --compare OUT
 ```
 
-- split は着衣の完成設計を base.json、items/*.json、outfit.json に分ける。1着目はこれで作る。原画を全体に投影した設計（projection）は分けられないので、先に zones・look・texture で色を付ける。
+- split は着衣の完成設計を base.json、items/*.json、outfit.json に分ける。1着目はこれで作る。原画を投影した設計（projection）は、投影した色を部品ごとに colors/ へ焼き付けてから分ける。焼き付けた部品の形や step は変えられないので、変えるときは元の設計を直して分け直す。原画の検査に落ちた設計は分けられない。
 - dress は設計を合成し、リグまで作り、検査する。終了コード0かつ wardrobe.json の status が passed のものだけ採用する。--compare は前の出力と素体・骨が同じか確かめる。
 
 ## 手順
@@ -44,7 +44,7 @@ python scripts/wardrobe.py dress SET/rain.json OUT2 --compare OUT
 plan.json は `{"アイテム名":{"slots":…,"order":…,"parts":["sweater","sleeve_*"],"covers":…}}`。parts に部品IDを並べ、残った部品が素体になる。
 
 - 袖は `["upper_arm_L","forearm_L"]`、長ズボンは `["thigh_L","shin_L"]` に bindings する。膝や肘で部品を分けると、曲げたときに割れる。
-- 裾は `["chest","thigh_R","thigh_L"]` に follow 0.3〜0.4。1だと裾がめくれ、0だと膝が突き抜ける。follow は先頭以外の骨に渡す割合。
+- 裾は `["chest","thigh_R","thigh_L"]` に follow 0.3〜0.4。1だと裾がめくれ、0だと膝が突き抜ける。follow は先頭以外の骨に渡す割合。`{"thigh_R":0.25,"thigh_L":0.25}` のように骨ごとにも書ける。残りは書かなかった骨のうち近いものへ渡る。
 
 ## problems の読み方
 
