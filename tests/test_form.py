@@ -151,6 +151,29 @@ class Form(unittest.TestCase):
         self.assertTrue((np.diff(fade)<0).all())                               # fades with distance
         self.assertLess(fade[-1],.25*fade[0])
 
+    def test_locks_shade_as_one_mass(self):
+        g = np.stack(np.meshgrid(np.arange(-20,20.),np.arange(-20,20.)),-1).reshape(-1,2)
+        sheet = lambda y: np.c_[g[:,0],np.full(len(g),y),g[:,1]]
+        q = np.vstack([sheet(0.),sheet(-5.),sheet(-14.)])                      # two locks under a hat
+        n = np.tile([0.,-1,0],(len(q),1))
+        part = np.repeat([0,1,2],len(g))
+        inner = (abs(g)<5).all(1)
+        lone = contact(q[part<2],part[part<2],1,30,n[part<2],np.zeros(2*len(g),int))
+        self.assertEqual(lone.max(),0)                                          # locks alone: no shadow at all
+        self.assertGreater(contact(q[part<2],part[part<2],1,30,n[part<2])[:len(g)][inner].min(),.4)
+        hat = contact(q,part,1,30,n,np.where(part<2,0,-1))
+        self.assertGreater(hat[part==1][inner].min(),.4)                        # the hat still shades them
+
+    def test_strand_edge_line(self):
+        from shared.strands import strands
+        lock = dict(path=[[0,0,0],[0,40,0]],width=20,thickness=4,face=[0,0,1],ends=["flat","flat"])
+        q,tone,_ = strands(dict(lock,edge=1),1,np.random.default_rng(0),{})
+        middle = (q[:,1]>5)&(q[:,1]<35)
+        self.assertLess(tone[middle&(abs(q[:,0])>9.6)].max(),0)
+        self.assertEqual(tone[middle&(abs(q[:,0])<8)].min(),1)
+        with self.assertRaises(ValueError):
+            strands(dict(lock,edge=2),1,np.random.default_rng(0),{})
+
     def test_size_report(self):
         sheet = np.full((120,100,3),255,np.uint8)
         sheet[10:110,30:70] = 0

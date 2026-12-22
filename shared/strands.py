@@ -69,7 +69,7 @@ def around_path(spec, hosts, lift):
 
 def lock(spec, step, rng, hosts):
     """One strand. Returns points, normals, distance along, angle and local radius."""
-    unknown = set(spec)-{"path","width","thickness","face","ends","grooves","groove_depth","host","lift","side","around"}
+    unknown = set(spec)-{"path","width","thickness","face","ends","grooves","groove_depth","edge","host","lift","side","around"}
     if unknown:
         raise ValueError(f"Unknown strand fields: {sorted(unknown)}")
     if "around" in spec:
@@ -130,6 +130,9 @@ def lock(spec, step, rng, hosts):
     depth = float(spec.get("groove_depth",.18))
     if type(grooves)!=int or not 0<=grooves<=12 or not 0<=depth<=.5:
         raise ValueError("grooves: 0..12, groove_depth: 0..0.5")
+    edge = float(spec.get("edge",0))
+    if not 0<=edge<=1:
+        raise ValueError("edge: 0..1, how dark the line along both sides of a strand is")
     dense = np.linspace(0,2*np.pi,181)
     pts,nrm,along,angle,radius,crease = [],[],[],[],[],[]
     for i in range(count):
@@ -140,12 +143,13 @@ def lock(spec, step, rng, hosts):
         cut = .5-.5*np.cos(grooves*np.pi*(co+1)) if grooves else np.ones(m)
         # Grooves run lengthwise and fade out at the edges, where the strand is thin.
         cut = 1-(1-cut)*abs(si) if grooves else cut
+        line_at = ((abs(co)-.82)/.13).clip(0,1)
         off = np.outer(a[i]*co,wid[i])+np.outer(b[i]*si*(1-depth*(1-cut)),nor[i])
         g = np.outer(co*max(b[i],1e-6),wid[i])+np.outer(si*max(a[i],1e-6),nor[i])
         slope = da[i]*co**2+db[i]*si**2
         pts.append(pos[i]+off)
         nrm.append(unit(unit(g)-slope[:,None]*tan[i]))
-        along.append(np.full(m,s[i])); angle.append(th); radius.append(np.full(m,ring[-1]/(2*np.pi))); crease.append(cut)
+        along.append(np.full(m,s[i])); angle.append(th); radius.append(np.full(m,ring[-1]/(2*np.pi))); crease.append(cut-1.7*edge*line_at**2*(3-2*line_at))
     for end,i,sign in ((ends[0],0,-1),(ends[1],-1,1)):
         if end=="flat" and min(a[i],b[i])>0:
             x,y = np.meshgrid(np.arange(-a[i],a[i]+step,step*.8),np.arange(-b[i],b[i]+step,step*.8))
@@ -160,7 +164,7 @@ def lock(spec, step, rng, hosts):
 
 def strands(item, step, rng, hosts):
     """Several locks in one part share a color, a bone and a layer."""
-    keys = ("width","thickness","face","ends","grooves","groove_depth","host","lift","side")
+    keys = ("width","thickness","face","ends","grooves","groove_depth","edge","host","lift","side")
     common = {k:item[k] for k in keys if k in item}
     given = [k for k in ("path","locks","around") if k in item]
     if len(given)!=1:

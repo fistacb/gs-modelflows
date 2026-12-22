@@ -106,8 +106,13 @@ def creases(item, q, colors, frame):
     return colors
 
 
-def contact(q, groups, step, reach, normals):
-    """0 in the open, 1 where nearby surfaces cover a point from every side it faces."""
+def contact(q, groups, step, reach, normals, bundle=None):
+    """0 in the open, 1 where nearby surfaces cover a point from every side it faces.
+
+    Points with the same bundle number (0 or more) never shade each other. Locks of hair touch everywhere,
+    and measuring that contact leaves rows of light dots.
+    """
+    bundle = np.full(len(q),-1) if bundle is None else np.asarray(bundle)
     # A sparse copy is enough for a soft shadow.
     cell = max(2.2*step,(np.ptp(q,axis=0).prod()/4e7)**(1/3))
     key = np.c_[groups,np.floor(q/cell)].astype(np.int64)
@@ -129,11 +134,18 @@ def contact(q, groups, step, reach, normals):
         ij = np.floor((full[:,:2]-lo)/grid).astype(int)+1
         w,h = ij.max(0)+2
         front = np.full(w*h,-np.inf)
-        np.maximum.at(front,ij[:,0]*h+ij[:,1],full[:,2])
+        cell_of = ij[:,0]*h+ij[:,1]
+        np.maximum.at(front,cell_of,full[:,2])
         front = maximum_filter(front.reshape(w,h),3)
         facing = (n@view).clip(0)
         facing[facing<.15] = 0
         gap = front[ij[sparse,0],ij[sparse,1]]-full[sparse,2]
+        for b in np.unique(bundle[bundle>=0]):
+            others = np.full(w*h,-np.inf)
+            np.maximum.at(others,cell_of[bundle!=b],full[bundle!=b,2])
+            own = np.flatnonzero(bundle[sparse]==b)
+            at = ij[sparse[own]]
+            gap[own] = maximum_filter(others.reshape(w,h),3)[at[:,0],at[:,1]]-full[sparse[own],2]
         covered += facing*((gap>3.5*step)&(gap<reach))
         total += facing
     value = covered/np.maximum(total,1e-9)

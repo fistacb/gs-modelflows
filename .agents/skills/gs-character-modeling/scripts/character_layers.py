@@ -123,7 +123,13 @@ def shadow(cloud, cfg, parts, facing, under):
     groups = np.zeros(len(q),int)
     for part in parts.values():
         groups[part["start"]:part["stop"]] = part["index"]
-    dark = contact(q,groups,cfg["step"],float(spec.get("reach",.07*unit)),np.concatenate(facing))
+    # Strands of one layer are one mass: a hat or a collar shades them, they do not shade each other.
+    bundle = np.full(len(q),-1)
+    layers = sorted({p["layer"] for p in cfg["parts"]})
+    for item in cfg["parts"]:
+        if item.get("kind")=="strand" and ("scalp" in item or len(item.get("locks",[]))>1):
+            bundle[parts[item["id"]]["start"]:parts[item["id"]]["stop"]] = layers.index(item["layer"])
+    dark = contact(q,groups,cfg["step"],float(spec.get("reach",.07*unit)),np.concatenate(facing),bundle)
     t = ((dark-.12)/.6).clip(0,1)
     t = t*t*(3-2*t)*float(spec.get("strength",.5))
     for item in cfg["parts"]:
