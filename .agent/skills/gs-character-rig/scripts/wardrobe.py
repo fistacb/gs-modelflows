@@ -165,6 +165,14 @@ def compose(outfit_path, out):
         below = [i for i in names(spec["parts"],ids,"",strict=False) if i!=garment]
         pairs.append(dict(item=owner,garment=garment,under=below,y=spec.get("y"),ignore=skip.get(garment,[]),
                           missing=[u for u in spec["parts"] if not names([u],ids,"",strict=False)]))
+    # A garment that bends with a bone has to be checked against the body on that bone.
+    checked = {}
+    for pair in pairs:
+        checked.setdefault(pair["garment"],set()).update(pair["under"],pair["ignore"])
+    for pair in pairs:
+        bones = settings["bindings"].get(pair["garment"],{}).get("bones",[])
+        pair["unchecked"] = [p["id"] for p in parts if p["id"] in body and p["bone"] in bones and p.get("kind")!="decal"
+                             and p["id"] not in checked[pair["garment"]]]
     return base,dict(slots=worn,hidden=sorted(drop),body=[b for b in body if b not in drop],pairs=pairs)
 
 
@@ -309,6 +317,8 @@ def inspect(v1, pairs, step, body=(), limits=(.002,.06)):
     report = {}
     problems = [f"unlisted: {r['under']} passes through {r['garment']} ({r['outside']:.1%}). Add it to covers, or to ignore after looking"
                 for r in missed]
+    problems += sorted({f"unlisted: {p['garment']} bends with {u}, but nothing checks it. Add it to covers, or to ignore after looking"
+                        for p in pairs for u in p.get("unchecked",[])})
     for pose,rotation in [("rest",{})]+list(POSES.items()):
         rotation = {b:v for b,v in rotation.items() if b in runtime.bones}
         if pose!="rest" and not rotation:

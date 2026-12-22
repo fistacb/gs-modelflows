@@ -81,6 +81,12 @@ class Wardrobe(unittest.TestCase):
         shirt = {k:v for k,v in SHIRT.items() if k!="ignore"}
         self.assertTrue(any(p.startswith("unlisted: arm") for p in self.dress("forgot",shirt)["problems"]))
 
+    def test_body_on_a_bound_bone_must_be_checked(self):
+        bound = dict(SHIRT,ignore={"shirt":["arm"]},rig=dict(bindings=dict(shirt=dict(bones=["chest","pelvis"],blend=.03))))
+        found = lambda item,name: [p for p in self.dress(name,item)["problems"] if "shirt bends with waist" in p]
+        self.assertTrue(found(bound,"open"))
+        self.assertFalse(found(dict(bound,ignore=SHIRT["ignore"]),"listed"))
+
     def test_surface_follows_what_is_worn(self):
         for items,host in (((BELT,),"torso"),((SHIRT,BELT),"shirt")):
             design,_ = wardrobe.compose(self.wear(*items),self.root/"x")

@@ -46,6 +46,8 @@ plan.json は `{"アイテム名":{"slots":…,"order":…,"parts":["sweater","s
 - 袖は `["upper_arm_L","forearm_L"]`、長ズボンは `["thigh_L","shin_L"]` に bindings する。膝や肘で部品を分けると、曲げたときに割れる。
 - 鞄、金具、杖、鎧など硬い物は bindings を書かない。1本の骨について形を保って動く。曲げるのは布だけにする。
 - 裾は `["chest","thigh_R","thigh_L"]` に follow 0.3〜0.4。1だと裾がめくれ、0だと膝が突き抜ける。follow は先頭以外の骨に渡す割合。`{"thigh_R":0.25,"thigh_L":0.25}` のように骨ごとにも書ける。残りは書かなかった骨のうち近いものへ渡る。
+- タイツや手袋のように体に沿う服は、素体の腿とすねにも服と同じ bones と blend を base の rig.bindings で書く。同じ位置の点が同じように曲がるので、膝から肌が出ない。
+- 合格しても、step と squat を絵で見る。
 
 ## problems の読み方
 
@@ -56,5 +58,6 @@ plan.json は `{"アイテム名":{"slots":…,"order":…,"parts":["sweater","s
 | squat: B sinks into A | 曲げた膝などが裾の布をのみ込んでいる。follow を 0.05 ずつ上げる |
 | unmeasured | 照合できていない。covers の部品名、y、位置を直す。未測定は合格にならない |
 | unlisted | covers に書き忘れた素体の部品が B を貫いている。covers に足すか、意図したものなら ignore |
+| unlisted: A bends with B | A を B の骨にも結び付けたのに、covers に B が無い（タイツの腿だけ書いて、すねを忘れたなど）。covers に足す |
 
 突き抜けは、24方向から見て実際に見える点だけを数える。別の服に隠れた貫通は問題にしない。検査が見るのは covers に書いた組と、書き忘れた素体の部品。アイテム同士（ポーチと裾など）の干渉、色、似合うかどうかは見ない。preview.png とポーズ画像を目で確認する。ポーズは wardrobe.py の POSES にある6種。
