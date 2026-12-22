@@ -19,6 +19,7 @@ else:
 
 from shared.geometry import Profile
 from shared.surfaces import finish
+from shared.themes import apply_looks
 from shared.character_shapes import generate
 from shared.character_projection import project
 from shared.texture_sampling import rgb, sample, prepare_texture
@@ -98,6 +99,7 @@ def build(config, output, before=None, allow=(), theme=None):
     if theme:
         from shared.themes import apply_theme
         cfg = apply_theme(cfg,theme)
+    cfg = apply_looks(cfg)
     cx, floor, unit = cfg["frame"]
     if not np.isfinite(cfg["frame"]).all() or unit <= 0:
         raise ValueError("invalid frame")
@@ -128,7 +130,7 @@ def build(config, output, before=None, allow=(), theme=None):
             raise ValueError("invalid sampling step")
         seed = hashlib.sha256(json.dumps([cfg.get("seed", 0), name]).encode()).digest()
         rng = np.random.default_rng(int.from_bytes(seed[:8], "big"))
-        q, colors, front, writable = generate(item,rows,step,rng,hosts,sections)
+        q, colors, front, writable, frame = generate(item,rows,step,rng,hosts,sections)
         masks.append(writable)
         if not len(rows):
             # Joint fitting needs three rows even for non-profile surfaces.
@@ -148,11 +150,18 @@ def build(config, output, before=None, allow=(), theme=None):
                 alpha = (tex[:, 3] / 255 * valid)[:, None]
                 colors += (tex[:, :3] - colors) * alpha
         if item.get("kind","profile")=="profile":
-            gain = finish(cfg,item,q,step,hosts[name])
-            if gain is not None:
-                finishes[name] = gain
-        elif "surface" in item and item["surface"]!="plain":
-            raise ValueError("Explicit surface requires profile: "+name)
+            gain = finish(cfg,item,q,step,hosts[name],colors=colors,load=load)
+        elif "surface" not in item:
+            # A model-wide surface has always covered profiles only. Use look to cover every shape.
+            gain = None
+        elif frame is not None:
+            gain = finish(cfg,item,q,step,frame=frame,colors=colors,load=load)
+        elif item["surface"]!="plain":
+            raise ValueError("A decal cannot carry a surface: "+name)
+        else:
+            gain = None
+        if gain is not None:
+            finishes[name] = gain
         data = np.zeros((len(q), 17), "<f4")
         data[:, :3] = np.column_stack([x-cx, -z, floor-y]) / unit
         data[:, 6:9] = (colors/255 - .5) / .28209479

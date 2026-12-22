@@ -12,7 +12,7 @@ def digest(b):
 def write_json(path,data):
     path.write_text(json.dumps(data,ensure_ascii=False,indent=2,allow_nan=False),encoding='utf8')
 
-def compile_rig(cfg,image,out):
+def compile_rig(cfg,image,out,load=None):
     out.mkdir()
     cx,bottom,unit=cfg['frame']
     if unit<=0 or cfg['step']<=0: raise ValueError('Invalid frame/step')
@@ -38,7 +38,7 @@ def compile_rig(cfg,image,out):
         bones.append(dict(name=name,parent=b.get('parent'),pivot=convert(b['pivot']).tolist(),end=convert(b['end']).tolist(),
                           control=ctrl,axis=(a/np.linalg.norm(a)).tolist(),degrees=b['degrees'],
                           lift=(np.array(b.get('lift',[0,0,0]))/unit).tolist()))
-    records=build_parts(cfg,image)
+    records=build_parts(cfg,image,load)
     info={}
     arrays=[]
     weights=[]

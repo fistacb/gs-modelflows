@@ -47,16 +47,49 @@ description: 人型のイラストや三面図・四面図から、正面の見�
 
 For gs-render --reflect, give a design part a material such as `"material":"metal"` or `"material":{"preset":"glass","roughness":0.28}`. Keep reflective accessories separate if they need independent highlights. The setting travels through parts.json into v1 without baking lighting into the PLY. See [gs-render](../gs-render/SKILL.md) for presets and overrides.
 
-## 生成時の素材指定
+## 質感の指定
 
-設計JSONのトップレベルに `"surface":"yarn"` を書くと編みぐるみ風になる。部品の surface は全体設定を置き換える。ボタンの目、鼻、金具などは `"surface":"plain"` で滑らかに残す。未指定の既存設計は plain。描画時の反射を指定する material とは独立している。
+依頼の言葉をそのまま look に置き換える。「宝石のキャラ」はトップレベルに `"look":"gem"`、「バックルだけ金属」はその部品に `"look":"metal"`。look は生成時の質感と gs-render の反射材質をまとめて設定する。何も書かなければ指定した色か原画の塗りのまま。
 
-- 宝石は `"surface":{"type":"gem","cuts":82}`。cuts はカットの基準となる頂点数（16〜512）。小さいほど面が大きい。色味は指定色のまま明暗だけを付ける。氷のような青寄りの色にするときは `"cool":1`（0〜1、既定0）を加える。色と稜線を焼き込み、楕円体は三角形の面に沿って点を移動する。断面形状は各段の半径に凹凸を付ける。目や口には plain を指定し、回転時の光沢には gs-render の glass 材質を併用する。屈折は再現しない。
-- 毛糸の例は `"surface":{"type":"yarn","pitch":12,"relief":0.105,"fuzz":0.18}`。pitch は設計座標での一目の幅。省略すると全体の step の12倍。各部品の step は pitch の1/7以下にし、細部には1/12以下を推奨する。relief は凹凸の強さ（0〜0.3）、fuzz は毛羽立ち風の位置と明度のばらつき（0〜1）。糸の曲面を点の移動と色で近似し、点数を維持する。
-- 原画の塗りは `"surface":"anime"` でそのまま使う。単色から作る場合は `"surface":{"type":"anime","shade":0.85}` で段階的な影を焼き込む。shade は0〜1、標準は0。光源は正面左上に固定。陰影のある原画には二重に影を付けない。
-- 正面、斜め、背面を同じ倍率で確認する。目や口が埋まれば凹凸を弱めるか表情部品を少し前に出す。編み目が潰れたら pitch を広げるか step を小さくする。
+| 依頼 | look |
+| --- | --- |
+| アニメ調、シンプルな色 | anime（単色に2段の影） |
+| 宝石、クリスタル、ガラス細工 | gem |
+| 金、銀、鉄、メッキ | metal |
+| 編みぐるみ | yarn |
+| 布、革、水、目 | cloth、leather、water、eye（反射材質だけ設定） |
+| 加工しない | plain |
 
-profile のみ対応。全体指定でも shell、tube、torus、decal などは元の仕上げを維持する。
+```json
+{
+  "look":"anime",
+  "looks":{
+    "ruby":{"base":"gem","color":"c01838"},
+    "gold":{"base":"metal","color":"e0b050"},
+    "scale":{"surface":{"type":"texture","tint":"tiles/scale-tint.png","height":"tiles/scale-height.png","size":[14,14],"relief":0.1},"material":"cloth"}
+  },
+  "parts":[{"id":"crown","look":"gold"},{"id":"tail","look":"scale"}]
+}
+```
+
+- 全体の look は、部品に look か surface があればそちらを優先する。貼り付ける目（decal）には掛からない。立体の目・鼻・口は `"look":"eye"` か `"plain"` を付ける。color を持つ look は部品の色、裏地、縁、端面も置き換える。
+- 原画に影がある場合は anime を重ねない。原画の塗りをそのまま使うなら look を書かない。
+- gem の面は身長の約6%を目安に自動で決まる。変えるなら `"surface":{"type":"gem","cuts":82}`（16〜512、小さいほど面が大きい）。青寄りの氷の色は `"cool":1`。metal は `"surface":{"type":"metal","polish":0.8}`（0はつや消し、1は鏡面）。yarn は `"surface":{"type":"yarn","pitch":12,"relief":0.105,"fuzz":0.18}` で、step は pitch の1/7以下。陰影は焼き込みで、屈折と視点で動く光は再現しない。動く光は gs-render の --reflect を使う。
+
+### ない質感は作る
+
+一覧にない質感（鱗、縄編み、木目、レザー、和柄など）は、繰り返せるタイルを作って貼る。専用の処理をコードに足さない。リポジトリでは shared/、単体導入ではスキル内の shared/ を使う。
+
+```sh
+python -B shared/textures.py draw shared/texture_recipes.json WORK/tiles/scale --name scales
+python -B shared/textures.py draw WORK/my_recipe.json WORK/tiles/pattern
+python -B shared/textures.py crop original.png 120 80 184 144 WORK/tiles/fabric
+```
+
+1. 原画に無地に近い見本の範囲があれば crop、なければ 見本レシピ（shared/texture_recipes.json） を複製して式を変える。height は凹凸、tint は部品色に掛ける明暗、color は色そのもの（3式）。どれも x（右）と y（下）の 0〜1 の式で、sin cos abs sqrt exp floor min max clip where hypot noise(x,y,個数,種) cells(x,y,個数,種) を使える。用意済みのタイル画像を指定してもよい。
+2. OUT-repeat.png を開き、継ぎ目と模様の向きを見る。端がつながらない式はエラーになる。
+3. surface の texture に指定する。画像は設計JSON基準。size は1枚の幅と高さ（設計座標）で step の6倍以上。relief は凹凸（0〜0.3）。模様の中の細い線は step の3倍以上の幅にする。横向きの筒では長さ方向が y になる。
+4. 正面・斜め・背面で、模様の大きさと潰れを確認する。潰れたら size を広げるか step を小さくする。
 
 ## テーマの切り替え
 
@@ -78,4 +111,4 @@ profile のみ対応。全体指定でも shell、tube、torus、decal などは
 
 - 材質を共有するには materials の中身を別ファイルに保存し、テーマに `"library":"library.json"` を書く。場所はテーマ基準。テーマ内の同名定義が優先される。
 - parts は部品IDを大文字小文字区別で照合。* や ? を使える。記載順に後から指定した属性を優先する。`{"use":"ice","color":"ffbb77"}` で一部だけ上書きできる。未登録名や一致しない指定はエラー。形や骨格の上書きは不可。
-- palette は最後に単色の color とマスコットの paint の色を置き換える。投影画像の画素は変換しない。surface は生成時、material は gs-render の --reflect で使用。static.ply は parts.json と一緒に保管する。人物の特殊形状に gem や yarn を直接指定せず、断面部品を選ぶ。
+- palette は最後に単色の color とマスコットの paint の色を置き換える。投影画像の画素は変換しない。surface は生成時、material は gs-render の --reflect で使用。static.ply は parts.json と一緒に保管する。テーマにも look と looks を書ける。

@@ -1,6 +1,7 @@
 """Character surface primitives in image x, y and forward depth."""
 import numpy as np
 from .geometry import Profile
+from .surfaces import wrap
 from .texture_sampling import rgb
 
 
@@ -77,7 +78,7 @@ def frame_from(normal):
 
 
 def tube(center_pts, radius, step, rng):
-    """Rings of `radius` around a closed or open polyline; returns points and outward normals."""
+    """Rings of `radius` around a closed or open polyline; returns points and a surface frame."""
     c = np.asarray(center_pts, float)
     if (c.ndim != 2 or c.shape[1]!=3 or len(c)<2 or not np.isfinite(c).all()
             or np.any(np.linalg.norm(np.diff(c,axis=0),axis=1)<1e-8)):
@@ -93,13 +94,20 @@ def tube(center_pts, radius, step, rng):
         raise ValueError("Split a reversing path into separate tubes")
     tg /= lengths
     n = max(6, int(np.ceil(2 * np.pi * radius / step)))
-    pts, nrm = [], []
+    pts, nrm, turn = [], [], []
+    ref = frame_from(tg[0])[0]
     for p, t in zip(pc, tg):
         a, b = frame_from(t)
+        # Carry one reference direction along the path so patterns do not twist.
+        ref = ref - (ref @ t) * t
+        ref /= np.linalg.norm(ref)
         th = (np.arange(n) + rng.random()) * 2 * np.pi / n
         d = np.outer(np.cos(th), a) + np.outer(np.sin(th), b)
         pts.append(p + radius * d); nrm.append(d)
-    return np.vstack(pts), np.vstack(nrm)
+        turn.append(np.arctan2(d @ np.cross(t, ref), d @ ref))
+    pts, nrm = np.vstack(pts), np.vstack(nrm)
+    return pts, dict(along=np.repeat(s, n), angle=np.concatenate(turn), radius=np.full(len(pts), float(radius)),
+                     normal=nrm, active=np.ones(len(pts), bool), radius_at=lambda v: np.full(np.shape(v), float(radius)))
 
 
 def torus(it, step, rng):
@@ -108,13 +116,14 @@ def torus(it, step, rng):
     up = np.array([0, -1.0, 0])                      # image y grows downward
     phi = np.linspace(0, 2 * np.pi, 400)
     cl = np.array([x0, y0, z0]) + R * (np.outer(np.cos(phi), d) + np.outer(np.sin(phi), up))
-    q, nrm = tube(cl, r, step, rng)
-    return q, np.tile(rgb(it["color"]), (len(q), 1)), nrm[:, 2] > 0
+    q, fr = tube(cl, r, step, rng)
+    return q, np.tile(rgb(it["color"]), (len(q), 1)), fr["normal"][:, 2] > 0, fr
 
 
 def tube_x(it, step, rng):
     x0, x1 = it["x"]; y, z, r = it["y"], it["z"], it["r"]
-    q, nrm = tube([[x0, y, z], [x1, y, z]], r, step, rng)
+    q, fr = tube([[x0, y, z], [x1, y, z]], r, step, rng)
+    nrm = fr["normal"]
     cols = np.tile(rgb(it["color"]), (len(q), 1))
     caps = []
     ends = it.get("ends", ["spiral" if "spiral_color" in it else "flat"]*2)
@@ -131,7 +140,7 @@ def tube_x(it, step, rng):
         caps.append((np.c_[np.full(len(yy), xe), y + yy, z + zz], c))
     q = np.vstack([q] + [c[0] for c in caps]); cols = np.vstack([cols] + [c[1] for c in caps])
     front = np.r_[nrm[:, 2] > 0, np.zeros(len(q) - len(nrm), bool)]
-    return q, cols, front, len(nrm)
+    return q, cols, front, len(nrm), fr
 
 
 def decal(it, step, rng, hosts):
@@ -170,13 +179,24 @@ def caps(item, rows, step):
         yield np.c_[x[keep],np.full(keep.sum(),y),z[keep]]
 
 
+def extend(frame, count):
+    """Cover later points, such as caps and linings, that keep a plain finish."""
+    extra = count-len(frame["active"])
+    out = {k:v if callable(v) else np.concatenate((v,np.zeros((extra,)+v.shape[1:],v.dtype)))
+           for k,v in frame.items()}
+    return out
+
+
 def generate(item, rows, step, rng, hosts, sections):
+    """Points, colors, front side, paintable points and the surface frame (None for profile and decal)."""
     kind = item.get("kind","profile")
-    paint = None
+    paint = frame = None
     if kind in ("profile","shell"):
         if kind=="shell":
             positive(item["thickness"])
             q,c,fr,paint = shell(dict(item,rows=rows),step,rng,sections)
+            frame = wrap(q[paint],item,hosts[item["id"]])
+            frame["active"] = np.ones(len(frame["along"]),bool)
         else:
             q,fr = hosts[item["id"]].rings(step,rng)
             c = np.tile(rgb(item["color"]),(len(q),1))
@@ -195,14 +215,16 @@ def generate(item, rows, step, rng, hosts, sections):
         r = positive(item["r"])
         if kind=="torus":
             if not item["R"]>r: raise ValueError("Torus needs R > r")
-            q,c,fr = torus(dict({"theta":0},**item),step,rng)
+            q,c,fr,frame = torus(dict({"theta":0},**item),step,rng)
         elif kind=="tube":
-            q,n = tube(item["path"],r,step,rng)
-            fr = n[:,2]>0
+            q,frame = tube(item["path"],r,step,rng)
+            fr = frame["normal"][:,2]>0
             c = np.tile(rgb(item["color"]),(len(q),1))
         elif kind=="tube_x":
-            q,c,fr,count = tube_x(item,step,rng)
+            q,c,fr,count,frame = tube_x(item,step,rng)
             paint = (np.arange(len(q))<count) | bool(item.get("paint_ends",False))
         else:
             raise ValueError("Unknown shape "+kind)
-    return q,c,fr,paint if paint is not None else np.ones(len(q),bool)
+    if frame is not None:
+        frame = extend(frame,len(q))
+    return q,c,fr,paint if paint is not None else np.ones(len(q),bool),frame

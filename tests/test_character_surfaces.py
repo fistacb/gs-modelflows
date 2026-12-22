@@ -21,7 +21,7 @@ class TestSurfaces(unittest.TestCase):
     def test_shell(self):
         a=shrink([[0,0,.4,0,.2],[1,0,0,1,1]],8)
         np.testing.assert_allclose(a,[[0,0,.4,0,.2],[1,0,0,1,1]])
-        q,c,f,paint=self.make("shell",cut=[[2,2],[8,2],[8,8],[2,8]],thickness=1,
+        q,c,f,paint,_=self.make("shell",cut=[[2,2],[8,2],[8,8],[2,8]],thickness=1,
                               inner_color="555555",rim_color="ffffff",close=["top"])
         x,y,z=q.T
         inside=(abs(x-5)<2.9)&(abs(y-5)<2.9)
@@ -35,7 +35,7 @@ class TestSurfaces(unittest.TestCase):
         self.assertGreater(np.linalg.norm(q,axis=1).min(),5.99)
         q,*_=self.make("tube",path=[[0,0,0],[10,2,3],[10,10,3]],r=1)
         self.assertTrue(np.isfinite(q).all())
-        q,c,_,paint=self.make("tube_x",x=[-5,5],y=0,z=0,r=4,
+        q,c,_,paint,_=self.make("tube_x",x=[-5,5],y=0,z=0,r=4,
                               ends=["open","spiral"],spiral_color="000000")
         self.assertTrue((q[~paint,0]==5).all())
         self.assertEqual(len(np.unique(c[~paint],axis=0)),2)

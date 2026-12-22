@@ -56,7 +56,7 @@ def paint(p,q,front,image,rng):
         colors+=rng.normal(0,p['grain'],(len(q),1))
     return colors.clip(0,255)
 
-def build_parts(cfg,image):
+def build_parts(cfg,image,load=None):
     step=cfg['step']
     hosts={}
     records=[]
@@ -73,7 +73,7 @@ def build_parts(cfg,image):
         else:
             q,side=oval(p,st)
         color=paint(p,q,side,image,rng)
-        gain=finish(cfg,p,q,st,hosts.get(pid))
+        gain=finish(cfg,p,q,st,hosts.get(pid),colors=color,load=load)
         if gain is not None:
             color=(color*gain.reshape(len(q),-1)).clip(0,255)
         add(p,q,color,p.get('sigma',.8*st))

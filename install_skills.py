@@ -97,7 +97,7 @@ def install_global(target: str, force: bool = False, names=SKILL_NAMES) -> None:
                 package = dst / "shared"
                 package.mkdir(exist_ok=True)
                 modules = ["__init__.py", "texture_sampling.py", "ply_io.py"]
-                modules += ["primitives.py", "materials.py"] if name == "gs-prop-modeling" else ["geometry.py", "surfaces.py", "themes.py"]
+                modules += ["primitives.py", "materials.py"] if name == "gs-prop-modeling" else ["geometry.py", "surfaces.py", "themes.py", "textures.py", "texture_recipes.json"]
                 if name in ("gs-character-modeling", "gs-character-rig", "gs-render"):
                     modules.extend(["gaussian_preview.py","character_shapes.py","character_projection.py"])
                 if name == "gs-render":

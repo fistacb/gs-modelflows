@@ -1,0 +1,9 @@
+{
+  "look": "anime",
+  "looks": {
+    "ruby": {"base":"gem", "color":"c01838"},
+    "gold": {"base":"metal", "color":"e0b050"},
+    "knit": {"surface":{"type":"texture","tint":"tiles/knit-tint.png","height":"tiles/knit-height.png","size":[8,8],"relief":0.12}, "material":"cloth"}
+  },
+  "parts": {"crown":{"look":"gold"}, "brooch":{"look":"ruby"}, "scarf":{"look":"knit"}, "eye*":{"look":"eye"}}
+}

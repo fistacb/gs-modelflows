@@ -89,6 +89,8 @@ def build(args):
     if getattr(args,"theme",None):
         from shared.themes import apply_theme
         cfg=apply_theme(cfg,args.theme)
+    from shared.themes import apply_looks
+    cfg=apply_looks(cfg)
     ref=None
     evidence=dict(parts={},deviations=[],front=None)
     for part in cfg['parts']:
@@ -111,7 +113,21 @@ def build(args):
     dest=args.out
     dest.mkdir(parents=True)
     img=np.asarray(ref.convert('RGB'),float) if ref else None
-    rig=compile_rig(cfg,img,dest/'model')
+    # Keep texture tiles with the result so that its design.json can be rebuilt.
+    tiles={}
+    for item in [cfg,*cfg['parts']]:
+        spec=item.get('surface')
+        for key in ('tint','color','height') if isinstance(spec,dict) and spec.get('type')=='texture' else ():
+            if key in spec:
+                path=args.design.parent/spec[key]
+                tiles.setdefault(path,f'textures/{len(tiles):02}-{path.name}')
+                spec[key]=tiles[path]
+    for path,name in tiles.items():
+        (dest/'textures').mkdir(exist_ok=True)
+        (dest/name).write_bytes(path.read_bytes())
+    def load_tile(name,mode):
+        with Image.open(dest/name) as im: return np.array(im.convert(mode))
+    rig=compile_rig(cfg,img,dest/'model',load_tile)
     if ref:
         ref.save(dest/'reference.png')
         cfg['front']='reference.png'
