@@ -176,6 +176,7 @@ def strands(item, step, rng, hosts):
     q,n,along,angle,radius,crease = [np.concatenate(v) for v in zip(*parts)]
     typical = float(np.percentile(radius,75))
     frame = dict(along=along,angle=angle,radius=radius,normal=n,active=np.ones(len(q),bool),
+                 lock=np.repeat(np.arange(len(parts)),[len(v[0]) for v in parts]),
                  radius_at=lambda v: np.full(np.shape(v),typical))
     return q,crease,frame
 

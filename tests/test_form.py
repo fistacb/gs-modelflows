@@ -89,6 +89,19 @@ class Form(unittest.TestCase):
         kinked = Profile(dict(id="h",sections=sections(rows),relief=bumps))
         self.assertGreater(sunken_eyes(kinked,38,52)[0],.02)
 
+    def test_yarn_stays_on_its_own_strand(self):
+        # Two parallel locks 60 apart: no yarn may land in the empty space between them.
+        path = lambda x: [[x,0,0],[x,30,2],[x,60,0]]
+        for kind in ("cord","knit"):
+            item = dict(id="s",kind="strand",color="ffffff",ends=["round","point"],unit=dict(type=kind,width=4),
+                        locks=[dict(path=path(x),width=[9,11,3]) for x in (0,60)])
+            rng = np.random.default_rng(1)
+            q,colors,_,_,frame = generate(item,[],1,rng,{},sections)
+            x,tone,size = yarn(item,q,np.asarray(colors,float),frame,1,rng)
+            self.assertTrue((np.minimum(abs(x[:,0]),abs(x[:,0]-60))<7.5).all(),kind)
+            tip = x[(x[:,1]>52)&(abs(x[:,0])<20)]
+            self.assertGreater(len(tip),40,kind)
+
     def test_feather_keeps_lines_and_blush(self):
         n = 400
         x = np.linspace(-9.9,9.9,n)

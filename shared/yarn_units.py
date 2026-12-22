@@ -12,13 +12,14 @@ def unit(v):
     return v/np.maximum(np.linalg.norm(v,axis=-1,keepdims=True),1e-9)
 
 
-def spin(path, normal, radius, color, rng, turns):
-    """Three-ply yarn along each path. Only the visible side is filled."""
+def spin(path, normal, radius, color, rng, turns, tuck=0):
+    """Three-ply yarn along each path. Only the visible side is filled. tuck darkens both ends, where a stitch dives under the next."""
     m,k,_ = path.shape
     tangent = unit(np.gradient(path,axis=1))
     side = unit(np.cross(tangent,normal))
     up = np.cross(side,tangent)
-    d = .66*np.median(radius)
+    # Splats must stay well below the yarn's thickness or the stitches melt together.
+    d = .5*np.median(radius)
     length = np.median(np.linalg.norm(np.diff(path,axis=1),axis=2).sum(1))
     ns = int(np.clip(np.ceil(length/d),4,400))
     na = max(6,int(np.ceil(np.radians(230)*np.median(radius)/d)))
@@ -33,8 +34,15 @@ def spin(path, normal, radius, color, rng, turns):
     n = side[:,:,None]*np.cos(a)[None,None,:,None]+up[:,:,None]*np.sin(a)[None,None,:,None]
     x = p[:,:,None]+n*(rad[:,:,None]*(.80+.20*ply))[...,None]
     shade = (.84+.24*(n@LIGHT))*(.72+.28*np.clip(np.sin(a)+.25,0,1))[None,None,:]*(.84+.16*ply)
+    shade = shade*np.clip(.84+.26*(n@LIGHT),.72,1.1)/.98
+    if np.any(tuck):
+        t = np.linspace(-1,1,ns)[None,:,None]
+        shade = shade*(1-np.reshape(tuck,(-1,1,1))*np.where(t<0,.45,1)*abs(t)**2.5)
+    # Light passes through pale yarn, so white hair keeps shallow shadows and does not turn grey.
+    pale = (color.mean(1)/255)[:,None,None]**2
+    shade = 1-(1-shade)*(1-.6*pale)
     tone = color[:,None,None]*shade[...,None]*(1+rng.normal(0,.025,(m,1,1,1)))
-    return x.reshape(-1,3),tone.reshape(-1,3),np.full(x.size//3,d*.62)
+    return x.reshape(-1,3),tone.reshape(-1,3),np.full(x.size//3,d*.66)
 
 
 class Chart:
@@ -59,18 +67,23 @@ class Chart:
 
 def knit(chart, width, colors, tree, reach):
     """Stockinette: columns of V stitches whose legs tuck under the next course."""
-    h = width*.8
-    rows = np.arange(chart.lo+h*.5,chart.hi,h)
+    # A tapering tip keeps ever smaller stitches on its surface instead of burying full-size ones in the core.
+    fit = lambda v: np.clip(chart.girth(np.atleast_1d(v))/(.75*width),.3,1)
+    rows = [chart.lo+.4*width*fit(chart.lo)[0]]
+    while rows[-1]<chart.hi:
+        rows.append(rows[-1]+.8*width*fit(rows[-1])[0])
+    rows = np.array(rows[:-1])
     if not len(rows):
         raise ValueError("This part is too small for the yarn width")
     girth = 2*np.pi*np.maximum(chart.girth(rows),1e-6)
+    scale = fit(rows)
     base = np.percentile(girth,80)/width
     cells = []
-    for s,g in zip(rows,girth):
+    for s,g,k in zip(rows,girth,scale):
         n = max(4,int(round(base)))
-        while n>6 and g/n<.62*width:
+        while n>6 and g/n<.62*width*k:
             n = int(np.ceil(n/2))
-        cells.append(np.c_[np.full(n,s),(np.arange(n)+.5)*2*np.pi/n,np.full(n,2*np.pi/n),np.full(n,g/n)])
+        cells.append(np.c_[np.full(n,s),(np.arange(n)+.5)*2*np.pi/n,np.full(n,2*np.pi/n),np.full(n,g/n),np.full(n,k)])
     cells = np.concatenate(cells)
     middle,_ = chart(cells[:,0],cells[:,1])
     d,j = tree.query(middle)
@@ -79,12 +92,12 @@ def knit(chart, width, colors, tree, reach):
     u = np.linspace(-1,1,7)
     strands = []
     for sign in (-1,1):
-        s = cells[:,:1]-u[None]*h*.98
+        s = cells[:,:1]-u[None]*.78*width*cells[:,4:5]
         a = cells[:,1:2]+sign*(.06+.2*(1+u))[None]*cells[:,2:3]
         p,n = chart(np.clip(s,chart.lo,chart.hi),a)
-        radius = width*.235*(1-.12*abs(u))[None]*np.clip(cells[:,3]/width,.5,1.25)[:,None]
-        lift = width*(.30*(.55+.42*np.cos(u*np.pi/2*.95))-.5)
-        strands.append((p+n*lift[None,:,None],n,radius,colors[j]))
+        radius = width*.26*(1-.2*abs(u))[None]*np.minimum(np.clip(cells[:,3]/width,.3,1.25),.25+.75*cells[:,4])[:,None]
+        lift = width*(.36*np.cos(u*np.pi/2*.95)-.62)
+        strands.append((p+n*(lift[None]*cells[:,4:5])[...,None],n,radius,colors[j],cells[:,4]))
     return [np.concatenate(v) for v in zip(*strands)]
 
 
@@ -125,8 +138,21 @@ def fur(chart, width, length, q, colors, frame, rng):
     return p.reshape(-1,3),(colors[root][:,None]*shade[...,None]).reshape(-1,3),radius.ravel()
 
 
+def lock_frame(frame, own):
+    """One strand of several, with its own girth from root to tip."""
+    one = {k:(v[own] if isinstance(v,np.ndarray) and len(v)==len(own) else v) for k,v in frame.items() if k!="lock"}
+    order = np.argsort(one["along"])
+    s,r = one["along"][order],one["radius"][order]
+    one["radius_at"] = lambda v: np.interp(v,s,r)
+    return one
+
+
 def yarn(item, q, colors, frame, step, rng):
     """Replace a smooth surface by yarn over a darker core. Returns points, colors and splat sizes."""
+    if "lock" in frame:
+        # Distance and angle repeat from strand to strand. Mixing them would put the yarn between two locks.
+        found = [yarn(item,q[own],colors[own],lock_frame(frame,own),step,rng) for own in (frame["lock"]==k for k in np.unique(frame["lock"]))]
+        return tuple(np.concatenate(v) for v in zip(*found))
     spec = item["unit"]
     if not isinstance(spec,dict) or set(spec)-{"type","width","length"} or spec.get("type") not in ("knit","cord","fur") or "width" not in spec or ("length" in spec)!=(spec["type"]=="fur"):
         raise ValueError(f"{item['id']}: unit takes type knit, cord or fur and the width measured in the drawing. Fur also takes a length")
@@ -142,14 +168,19 @@ def yarn(item, q, colors, frame, step, rng):
         x,tone,size = fur(chart,width,length,q,colors,frame,rng)
         return np.vstack([x,q-frame["normal"]*.7*width]),np.vstack([tone.clip(0,255),colors*.9]),np.r_[size,np.full(len(q),.77*step)]
     if spec["type"]=="knit":
-        p,n,r,c = knit(chart,width,colors,tree,step*2.2)
-        turns,sink,dark = .8,.55*width,.5
+        p,n,r,c,full = knit(chart,width,colors,tree,step*2.2)
+        turns,tuck = .8,.5*((full-.3)/.7)
+        sink = np.minimum(.6*width,.6*frame["radius"])[:,None]
+        # The gaps are dark, but a tip too thin for full stitches shows more core and must not turn grey.
+        # Pale yarn has lighter gaps as well.
+        dark = .85+.1*(colors.mean(1,keepdims=True)/255)**2-.42*np.clip(frame["radius"]/(.75*width)-.3,0,.7)[:,None]/.7
     else:
         p,n,r,c = cords(chart,width,colors,tree)
         turns = np.linalg.norm(np.diff(p,axis=1),axis=2).sum(1).mean()/(width*2)
+        tuck = 0
         sink,dark = np.minimum(.4*width,.55*frame["radius"])[:,None],.72
-    x,tone,size = spin(p,n,r,c,rng,turns)
+    x,tone,size = spin(p,n,r,c,rng,turns,tuck)
     # Closed ends carry no stitches, so they keep the full size and color.
     rest = ~frame["active"][:,None]
     core = q-frame["normal"]*np.where(rest,.12*width,sink)
-    return np.vstack([x,core]),np.vstack([tone.clip(0,255),colors*np.where(rest,.9,dark)]),np.r_[size,np.full(len(q),.77*step)]
+    return np.vstack([x,core]),np.vstack([tone.clip(0,255),colors*np.where(rest,.9,dark)]),np.r_[size,np.where(rest[:,0],.77,.55)*step]
