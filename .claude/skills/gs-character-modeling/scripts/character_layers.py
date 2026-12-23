@@ -20,7 +20,7 @@ else:
     raise ImportError("Missing shared geometry. Install this skill with install_skills.py --target codex --only gs-character-modeling.")
 
 from shared.geometry import Profile
-from shared.surfaces import finish, wrap
+from shared.surfaces import finish, METAL_POLISH, reflections, wrap
 from shared.themes import apply_looks
 from shared.character_shapes import lower, SECTIONS, generate, domed, flat_lids, turned
 from shared.character_projection import project
@@ -147,6 +147,17 @@ def shadow(cloud, cfg, parts, facing, under):
     cloud[:,6:9] = (ink.clip(0,1)-.5)/.28209479
     for part in parts.values():
         part["hash"] = hashlib.sha256(cloud[part["start"]:part["stop"]].tobytes()).hexdigest()
+
+
+def surface_normals(q, item, host, writable, frame):
+    """Outward directions in design axes, and which points carry the finish."""
+    if frame is not None:
+        return frame["normal"].copy(),np.asarray(frame["active"],bool)
+    way = wrap(q,item,host)["normal"].copy()
+    # End caps face up and down.
+    cap = ~np.asarray(writable,bool)
+    way[cap] = np.where(q[cap,1]>q[:,1].mean(),1.,-1.)[:,None]*[0,1,0]
+    return way,np.ones(len(q),bool)
 
 
 def feather(cloud, cfg, parts):
@@ -297,6 +308,26 @@ def build(config, output, before=None, allow=(), theme=None):
             raise ValueError("A decal cannot carry a surface: "+name)
         else:
             gain = None
+        shine = polish = None
+        surface = item.get("surface",cfg.get("surface"))
+        surface = {"type":surface} if isinstance(surface,str) else surface or {}
+        if gain is not None and surface.get("type")=="metal" and "unit" not in item:
+            # Reflections depend on where the finished part faces, so the bake uses the rotated directions.
+            shine,on = surface_normals(q,item,hosts.get(name),writable,frame)
+            if turn is not None:
+                shine = turn[0].apply(shine)
+            polish = float(surface.get("polish",METAL_POLISH))
+            gain = np.ones((len(q),3))
+            gain[on] = reflections(shine[on],polish)[:,None]
+            shine[~on] = 0
+        elif item.get("kind")=="decal" and len(q)>3:
+            # A flat patch would light up all at once. Eyes and buttons shine like a shallow lens.
+            flat = normals(q)
+            flat *= np.where(flat[:,2]<0,-1,1)[:,None]
+            shine = flat+np.c_[(q[:,:2]-item["center"])/item["radii"],np.zeros(len(q))]
+            shine /= np.linalg.norm(shine,axis=1,keepdims=True)
+            if turn is not None:
+                shine = turn[0].apply(shine)
         if gain is not None:
             finishes[name] = gain
         if "contact" in cfg:
@@ -342,6 +373,8 @@ def build(config, output, before=None, allow=(), theme=None):
         x, y, z = q.T
         data = np.zeros((len(q), 17), "<f4")
         data[:, :3] = np.column_stack([x-cx, -z, floor-y]) / unit
+        if shine is not None:
+            data[:, 3:6] = np.column_stack([shine[:,0],-shine[:,2],-shine[:,1]])
         data[:, 6:9] = (colors/255 - .5) / .28209479
         data[:, 9] = np.log(49)
         data[:, 10:13] = np.log(np.broadcast_to(size,len(q)) / unit)[:,None]
@@ -359,6 +392,8 @@ def build(config, output, before=None, allow=(), theme=None):
             parts[name]["axis"] = ends
         if "material" in item:
             parts[name]["material"] = item["material"]
+        if polish is not None:
+            parts[name]["baked_polish"] = polish
         blocks.append(data)
         start += len(data)
     cloud = np.vstack(blocks)

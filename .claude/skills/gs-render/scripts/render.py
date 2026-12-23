@@ -100,7 +100,7 @@ class Camera:
         self.color = np.clip((data[:,6:9]*.28209479+.5)*255,0,255)
         self.opacity = 1/(1+np.exp(-np.clip(data[:,9],-60,60)))
 
-    def render(self, xyz, yaw=0, zoom=1, pan=(0,0)):
+    def render(self, xyz, yaw=0, zoom=1, pan=(0,0), rotation=None):
         if not np.isfinite(xyz).all():
             raise ValueError("Invalid pose")
         w,h = (2*i for i in self.size)
@@ -118,7 +118,7 @@ class Camera:
         t = np.ones((h,w),np.float32)
         color, opacity = self.color, self.opacity
         if self.lighting:
-            color, opacity = self.lighting.shade(xyz,color,opacity,np.array([s,-c,0],"f"),self.moving)
+            color, opacity = self.lighting.shade(xyz,color,opacity,np.array([s,-c,0],"f"),self.moving,rotation)
         _composite(acc,t,order,u,v,sigma,color,opacity)
         if self.bg is None:
             alpha = (1-t).reshape(h//2,2,w//2,2).mean((1,3))
@@ -254,7 +254,7 @@ def main():
             table = args.source.with_name("parts.json")
             if table.exists():
                 parts = read(table)["parts"]
-        camera.lighting = Lighting(still_data[:,:3],parts,
+        camera.lighting = Lighting(base,parts,
                                    read(args.materials) if args.materials else {},args.environment)
     args.output.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as folder:
@@ -271,8 +271,9 @@ def main():
                 for (group,key),keys in channels.items():
                     values[group][key] = track(keys,t)
                 view = values.pop("camera")
-                xyz = (runtime.pose(**values) if moving else still_data)[:,:3]
-                frame = camera.render(advance(xyz) if advance else xyz,**view)
+                posed = runtime.pose(**values) if moving else still_data
+                xyz = posed[:,:3]
+                frame = camera.render(advance(xyz) if advance else xyz,rotation=posed[:,13:17],**view)
                 if still:
                     Image.fromarray(frame).save(output)
                 else:

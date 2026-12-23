@@ -90,7 +90,7 @@ rows と色は目で読まず、`python -B scripts/measure_parts.py STROKES.json
 
 ## Optional render materials
 
-For gs-render --reflect, give a design part a material such as `"material":"metal"` or `"material":{"preset":"glass","roughness":0.28}`. Keep reflective accessories separate if they need independent highlights. The setting travels through parts.json into v1 without baking lighting into the PLY. See [gs-render](../gs-render/SKILL.md) for presets and overrides.
+For gs-render --reflect, give a design part a material such as `"material":"metal"` or `"material":{"preset":"glass","roughness":0.28}`. Keep reflective accessories separate if they need independent highlights. The setting travels through parts.json into v1 without baking lighting into the PLY. A metal look paints soft reflection bands as a fallback and stores what gs-render needs to replace them with moving reflections, so do not add highlights by hand. See [gs-render](../gs-render/SKILL.md) for presets and overrides.
 
 ## 質感の指定
 

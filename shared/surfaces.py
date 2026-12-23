@@ -222,6 +222,9 @@ def finish(cfg, part, points, step, profile=None, frame=None, colors=None, load=
     return apply(kind,cfg,part,spec,points,step,profile,wrap(points,part,profile),colors,load)
 
 
+METAL_POLISH = .8
+
+
 def reflections(normal, polish):
     """Reflection bands as seen from the front, right, back and left, blended by where the surface faces.
 
@@ -247,7 +250,7 @@ def apply(kind, cfg, part, spec, points, step, profile, frame, colors, load):
     if kind=="texture":
         return texture(spec,points,step,frame,colors,load)
     if kind=="metal":
-        polish = float(spec.get("polish",.8))
+        polish = float(spec.get("polish",METAL_POLISH))
         if not 0<=polish<=1:
             raise ValueError("metal polish must be in 0..1")
         return reflections(normal,polish)

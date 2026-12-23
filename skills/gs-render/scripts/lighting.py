@@ -3,6 +3,7 @@ import re
 import numpy as np
 from PIL import Image
 from scipy.spatial import cKDTree
+from shared.surfaces import reflections
 
 # specular strength, roughness, edge reflection, opacity multiplier
 PRESETS = dict(matte=(0,1,0,1), cloth=(.035,.72,.025,1),
@@ -39,6 +40,32 @@ def unit(v):
     return v/np.maximum(np.linalg.norm(v,axis=-1,keepdims=True),1e-9)
 
 
+def studio(d):
+    """Brightness and tint around a metal object: sky, darker horizon, warm floor and soft lamps on every side.
+
+    Lamps stand all around so a turntable never loses its highlights. The key lamp is front left, like the bake.
+    """
+    x,y,z = d.T
+    up = np.interp(z,[-1,-.4,-.14,.05,.5,1],[.75,.72,.42,.8,1.12,1.25])
+    turn = np.degrees(np.arctan2(x,-y))
+    lamps = np.zeros(len(d))
+    # azimuth from the front, width, strength
+    for at,wide,power in ((-38,20,1.3),(62,13,.8),(150,20,1.1),(-125,13,.8)):
+        off = (turn-at+180)%360-180
+        lamps += power*np.exp(-(off/wide)**2)
+    lamps *= np.exp(-((z-.3)/.42)**2)
+    warm = np.clip(-z*2,0,1)[:,None]
+    tint = (1-warm)*np.array([.97,1,1.05])+warm*np.array([1.05,1,.94])
+    return ((up+lamps)[:,None]*tint).astype('f')
+
+
+def turned(quaternion, v):
+    """Rotate directions by the w, x, y, z rotation of each splat."""
+    q = unit(quaternion)
+    t = 2*np.cross(q[:,1:],v)
+    return v+q[:,:1]*t+np.cross(q[:,1:],t)
+
+
 class Surface:
     """Keep neighbors on one part. Refit tangent planes after deformation."""
     def __init__(self, points):
@@ -67,7 +94,8 @@ class Surface:
 
 
 class Lighting:
-    def __init__(self, xyz, parts, config, env=None):
+    def __init__(self, data, parts, config, env=None):
+        xyz = data[:,:3]
         if set(config)-{"light","intensity","parts","default"}:
             raise ValueError("Unknown lighting option")
         self.light = np.asarray(config.get("light",[-.55,-.8,.75]),'f')
@@ -80,6 +108,9 @@ class Lighting:
         if env:
             with Image.open(env) as im:
                 self.env = np.asarray(im.convert("RGB"),'f')/255
+            # Metal needs brightness relative to the room, not to the exposure of the photo.
+            rows = np.cos((np.arange(len(self.env))+.5)/len(self.env)*np.pi-np.pi/2)[:,None,None]
+            self.level = float((self.env*rows).mean()/rows.mean())
         parts = parts or {"model":dict(start=0,stop=len(xyz))}
         overrides = config.get("parts",{})
         if set(overrides)-set(parts):
@@ -88,31 +119,62 @@ class Lighting:
         for name,p in parts.items():
             sl = slice(p["start"],p["stop"])
             params = material(name,overrides.get(name,p.get("material",config.get("default",{}))))
-            surface = Surface(xyz[sl]) if len(xyz[sl])>=4 and (params[0] or params[2]) else None
-            self.groups.append((sl,params,surface))
+            shiny = len(xyz[sl])>=4 and (params[0] or params[2])
+            stored = data[sl,3:6].astype('f')
+            known = np.linalg.norm(stored,axis=1)>.5
+            surface = Surface(xyz[sl]) if shiny and not known.any() else None
+            metal = None
+            if shiny and known.any() and "baked_polish" in p:
+                # Take the painted reflections back out, or light would be counted twice.
+                n = stored*known[:,None]
+                gain = np.where(known,reflections(np.c_[n[:,0],-n[:,2],-n[:,1]],float(p["baked_polish"])),1)
+                metal = gain[:,None].astype('f'),float(p["baked_polish"])
+            # Keep directions relative to the resting splat, so a pose only has to apply its own rotation.
+            stored = turned(data[sl,13:17]*np.array([1,-1,-1,-1]),stored).astype('f')
+            self.groups.append((sl,params,surface,stored if shiny and known.any() else None,known,metal))
 
-    def shade(self, xyz, color, opacity, view, moving):
+    def around(self, d):
+        h,w = self.env.shape[:2]
+        x = ((np.arctan2(d[:,0],-d[:,1])/(2*np.pi)+.5)*w).astype(int)%w
+        y = (np.arccos(d[:,2].clip(-1,1))/np.pi*(h-1)).astype(int)
+        return self.env[y,x]
+
+    def shade(self, xyz, color, opacity, view, moving, rotation):
         rgb, alpha = color.copy(),opacity.copy()
         half = unit(self.light+view)
-        for sl,(strength,rough,edge,trans),surface in self.groups:
+        for sl,(strength,rough,edge,trans),surface,stored,known,metal in self.groups:
             alpha[sl] *= trans
-            if surface is None:
+            if surface is None and stored is None:
                 continue
-            n = surface.normals(xyz[sl],moving)
-            nv = (n*view).sum(1)
-            n[nv<0] *= -1
-            nv = abs(nv).clip(0,1)
+            if stored is None:
+                n = surface.normals(xyz[sl],moving).copy()
+                nv = (n*view).sum(1)
+                n[nv<0] *= -1
+                nv = abs(nv).clip(0,1)
+            else:
+                n = turned(rotation[sl],stored)
+                nv = (n*view).sum(1).clip(0,1)
             nl = (n*self.light).sum(1).clip(0,1)
             spec = strength*nl*(n*half).sum(1).clip(0,1)**(2/max(.01,rough**2))
             rim = edge*(1-nv)**4
             reflected = 2*nv[:,None]*n-view
+            if metal is not None:
+                gain,polish = metal
+                plain = rgb[sl]/gain
+                room = studio(reflected) if self.env is None else .8*self.around(reflected)/max(self.level,1e-3)
+                shape = .85+.35*(n*self.light).sum(1)[:,None]
+                lit = plain*((1-polish)*shape+polish*room)
+                # Grazing metal mirrors the room in its own color, a little paler.
+                lit += (self.power*rim*polish)[:,None].clip(0,1)*(255*room.clip(0,1)-lit)*.5
+                lit += (255-lit.clip(0,255))*(self.power*spec*.6)[:,None].clip(0,1)
+                rgb[sl] = np.where(known[:,None],lit,rgb[sl])
+                continue
+            if stored is not None:
+                rim,spec = rim*known,spec*known
             if self.env is None:
                 sky = np.array([.72,.86,1.],'f')*(.72+.28*reflected[:,2:3])
             else:
-                h,w = self.env.shape[:2]
-                x = ((np.arctan2(reflected[:,0],-reflected[:,1])/(2*np.pi)+.5)*w).astype(int)%w
-                y = (np.arccos(reflected[:,2].clip(-1,1))/np.pi*(h-1)).astype(int)
-                sky = self.env[y,x]
+                sky = self.around(reflected)
                 rim += .38*strength*(1-rough)
             base = rgb[sl]
             mix = (self.power*rim[:,None]).clip(0,1)
