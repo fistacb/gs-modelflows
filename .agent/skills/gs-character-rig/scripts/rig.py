@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 HERE = Path(__file__).resolve().parent
 SKILL = HERE.parent
@@ -119,9 +120,36 @@ def skin(data, parts, bones, settings):
     binds = settings.get("bindings", {})
     if set(binds)-parts.keys():
         raise ValueError("Binding names must be part IDs")
-    for key, p in parts.items():
+    # Parts that ride on another part need its weights first.
+    order,trail = [],[]
+    def visit(key):
+        if key in order:
+            return
+        if key in trail:
+            raise ValueError(f"Bindings ride on each other: {trail+[key]}")
+        trail.append(key)
+        host = binds.get(key,{}).get("on")
+        if host is not None:
+            if host not in parts:
+                raise ValueError(f"{key}: rides on {host}, which is not here")
+            visit(host)
+        trail.pop()
+        order.append(key)
+    for key in parts:
+        visit(key)
+    for key in order:
+        p = parts[key]
         sl = slice(p["start"],p["stop"])
         spec = binds.get(key, {})
+        if "on" in spec:
+            if set(spec)-{"on","stiff"}:
+                raise ValueError(f"{key}: on takes the place of bones, blend and follow. Only stiff can be added")
+            h = parts[spec["on"]]
+            near = cKDTree(data[h["start"]:h["stop"],:3]).query(data[sl,:3],k=min(8,h["stop"]-h["start"]))[1]
+            w = weights[h["start"]:h["stop"]][near.reshape(len(near),-1)].mean(1)
+            # One shared set of weights moves a buckle or badge with the cloth below it without bending it.
+            weights[sl] = w.mean(0) if spec.get("stiff") else w
+            continue
         chain = spec.get("bones", [p["bone"]])
         if not isinstance(chain,list) or not chain or len(set(chain))!=len(chain):
             raise ValueError("Bad bone list: "+key)

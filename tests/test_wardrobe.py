@@ -130,6 +130,59 @@ class Wardrobe(unittest.TestCase):
         self.assertTrue(any(p.startswith("squat") and ("sinks" in p or "shows" in p) for p in found),found)
         self.assertFalse(any(p.startswith("rest") for p in found),found)
 
+    def test_trim_on_bending_cloth_must_ride_on_it(self):
+        leg = tube("leg","thigh_L","base",(62,98),7)
+        self.put("base",dict(frame=[50,100,100],step=1.5,parts=BODY+[leg]))
+        cloth = tube("skirt","pelvis","outer",(56,84),12)
+        plate = dict(id="plate",kind="strand",bone="pelvis",layer="outer",color="909090",path=[[50,68,14.5],[50,75,14.5],[50,82,14.5]],
+                     width=12,thickness=2.5,face=[0,0,1])
+        def problems(name,**ride):
+            bind = {"skirt":dict(bones=["pelvis","thigh_L"],blend=.05,follow=.9),**ride}
+            item = dict(id="skirt",slots=["legs"],order=5,parts=[cloth,plate],covers={"skirt":["leg"]},
+                        ignore={"skirt":["arm","waist","torso"]},rig=dict(bindings=bind))
+            return [p for p in self.dress(name,item)["problems"] if "disappears" in p]
+        found = problems("fixed")
+        self.assertTrue(any(p.startswith("squat: plate disappears under skirt") for p in found),found)
+        self.assertEqual(problems("riding",plate=dict(on="skirt",stiff=True)),[])
+
+    def test_only_what_lies_outside_the_cloth_rides_on_it(self):
+        from types import SimpleNamespace
+        import numpy as np
+        def wall(half,z):
+            a,h = np.meshgrid(np.linspace(0,2*np.pi,90,endpoint=False),z)
+            way = np.stack([np.cos(a),np.sin(a),0*a],-1).reshape(-1,3)
+            return way*half+np.c_[np.zeros((a.size,2)),h.ravel()],way
+        z = np.linspace(0,30,31)
+        cloth,trim = wall(12,z),wall(13,z)
+        inner = [np.concatenate(v) for v in zip(wall(10,z[8:]),wall(13,z[:8]))]
+        for part,expected in ((trim,1),(inner,0)):
+            xyz,way = np.concatenate([cloth[0],part[0]]),np.concatenate([cloth[1],part[1]])
+            n = len(cloth[0])
+            weights = np.zeros((len(xyz),2))
+            weights[:n] = .5
+            weights[n:,0] = 1
+            info = {"cloth":dict(start=0,stop=n),"part":dict(start=n,stop=len(xyz))}
+            runtime = SimpleNamespace(rig=dict(parts=info),weights=weights)
+            self.assertEqual(len(wardrobe.resting(xyz,way,runtime,["cloth","part"],1.)),expected)
+
+    def test_riders_copy_or_average_the_cloth(self):
+        import numpy as np
+        import rig
+        bones = {"chest":dict(head=[0,0,1],tail=[0,0,2]),"thigh":dict(head=[0,0,1],tail=[0,0,0])}
+        data = np.zeros((120,17))
+        data[:60,2] = data[60:,2] = np.linspace(2,0,60)
+        parts = {"trim":dict(start=60,stop=120,bone="chest"),"coat":dict(start=0,stop=60,bone="chest")}
+        coat = {"bones":["chest","thigh"],"blend":.1}
+        w = rig.skin(data,parts,bones,{"bindings":{"coat":coat,"trim":dict(on="coat")}})
+        self.assertLess(abs(w[60:]-w[:60]).max(),.35)
+        self.assertGreater(np.ptp(w[60:,1]),.9)
+        w = rig.skin(data,parts,bones,{"bindings":{"coat":coat,"trim":dict(on="coat",stiff=True)}})
+        self.assertLess(np.ptp(w[60:],axis=0).max(),1e-6)
+        np.testing.assert_allclose(w.sum(1),1,atol=1e-5)
+        for bad in (dict(on="hat"),dict(on="trim"),dict(on="coat",blend=.1)):
+            with self.assertRaises(ValueError):
+                rig.skin(data,parts,bones,{"bindings":{"coat":coat,"trim":bad}})
+
     def test_hem_follows_partly(self):
         import numpy as np
         import rig

@@ -247,14 +247,14 @@ def poke(xyz, normal, work, step, hems=(), keep=None):
             trees[garment] = cKDTree(surface)
         p = xyz[under]
         # Requiring all neighbors to agree avoids calling the inner face of a lining the outside.
-        dist,near = trees[garment].query(p,k=6)
+        dist,near = trees[garment].query(p,k=6,workers=4)
         height = np.einsum("ijk,ijk->ij",p[:,None]-surface[near],out[near])
         beside = np.sqrt(np.maximum(dist**2-height**2,0)).min(1)<1.6*step
         outside = beside&(height.min(1)>step)
         sunk = 0
         if (garment,name) in hems:
             # The other way round: a knee that starts below the hem can still swallow the cloth when it bends.
-            dist,near = cKDTree(xyz[whole]).query(surface,k=6)
+            dist,near = cKDTree(xyz[whole]).query(surface,k=6,workers=4)
             inward = np.einsum("ijk,ijk->ij",surface[:,None]-xyz[whole][near],normal[whole][near])
             close = np.sqrt(np.maximum(dist**2-inward**2,0)).min(1)<1.6*step
             sunk = int((close&(inward.max(1)<-step)).sum())
@@ -267,11 +267,11 @@ def poke(xyz, normal, work, step, hems=(), keep=None):
 
 
 def seen(xyz, marked, step):
-    """How many marked points an onlooker can really see, from 24 directions, level and from above."""
+    """Which marked points an onlooker can really see, from 24 directions, level and from above."""
     marked = np.flatnonzero(marked)
     found = np.zeros(len(marked),bool)
     if not len(marked):
-        return 0
+        return marked
     cell = 1.5*step
     label = np.arange(len(xyz))
     for lift in (0.,.5):
@@ -284,7 +284,59 @@ def seen(xyz, marked, step):
             w,h = int(u.max())+3,int(v.max())+3
             x,y,_,_,front = ownership(u,v,depth,label,w,h)
             found |= depth[marked]>front[y[marked],x[marked]]-1.5*step
-    return int(found.sum())
+    return marked[found]
+
+
+def resting(rest, normal, runtime, worn, step, below=()):
+    """Worn parts that lie on cloth which bends differently: (cloth, part, cloth points, visible part points)."""
+    parts,weights = runtime.rig["parts"],runtime.weights
+    span = {n:slice(parts[n]["start"],parts[n]["stop"]) for n in worn}
+    bones = {n:weights[span[n]].max(0)>.05 for n in worn}
+    cloth = [n for n in worn if (weights[span[n]]>.05).sum(1).max()>1]
+    found = []
+    for c in cloth:
+        own = np.arange(span[c].start,span[c].stop)
+        tree = cKDTree(rest[own])
+        for n in worn:
+            # A sword or sleeve that swings past a skirt is held by other bones. It does not lie on the skirt.
+            # What the cloth covers lies under it, and covers already checks that pair.
+            if n==c or (c,n) in below or not (bones[n]&bones[c]).any():
+                continue
+            # A few thousand evenly spread points give the share as well as all of them.
+            stride = max(1,(span[n].stop-span[n].start)//4000)
+            ids = np.arange(span[n].start,span[n].stop,stride)
+            enough = max(20,60//stride)
+            near = tree.query(rest[ids],k=6,workers=4)[1]
+            # Moving with the cloth below is what a rider should do.
+            if abs(weights[ids]-weights[own[near[:,0]]]).max()<.02:
+                continue
+            height = np.einsum("ijk,ijk->ij",rest[ids][:,None]-rest[own][near],normal[own][near])
+            gap = np.linalg.norm(rest[ids]-rest[own][near[:,0]],axis=1)
+            beside = np.sqrt(np.maximum(gap**2-height[:,0]**2,0))<1.6*step
+            on = beside&(height.min(1)>0)
+            # Trousers that bulge out below a sweater are still under it: a rider has most of itself outside.
+            if on.sum()>=enough and on.sum()>(beside&(height.max(1)<0)).sum():
+                found.append((c,n,own,ids[on],enough))
+    if not found:
+        return found
+    mark = np.zeros(len(rest),bool)
+    for f in found:
+        mark[f[3]] = True
+    shown = np.zeros(len(rest),bool)
+    shown[seen(rest,mark,step)] = True
+    return [(c,n,own,ids[shown[ids]]) for c,n,own,ids,enough in found if shown[ids].sum()>=enough]
+
+
+def swallowed(xyz, normal, riders, step):
+    """Share of the visible points of each part that have sunk below the cloth they lay on."""
+    rows = []
+    for c,n,own,ids in riders:
+        near = cKDTree(xyz[own]).query(xyz[ids],k=6,workers=4)[1]
+        way = xyz[ids][:,None]-xyz[own][near]
+        height = np.einsum("ijk,ijk->ij",way,normal[own][near])
+        beside = np.sqrt(np.maximum((way**2).sum(2)-height**2,0)).min(1)<1.6*step
+        rows.append(dict(cloth=c,part=n,tested=len(ids),share=float((beside&(height.max(1)<-step)).mean())))
+    return rows
 
 
 def forgotten(xyz, normal, runtime, pairs, body, step):
@@ -295,13 +347,13 @@ def forgotten(xyz, normal, runtime, pairs, body, step):
     return [r for r in rows if r["tested"]>=60 and .03<r["outside"]<.9 and r["depth"]>1.5]
 
 
-def inspect(v1, pairs, step, body=(), limits=(.002,.06)):
+def inspect(v1, pairs, step, body=(), limits=(.002,.06), worn=()):
     """Check the rest pose and simple movements. A pair that measures nothing is a failure, not a pass."""
     runtime = rig.Runtime(v1)
     step = step/runtime.rig["frame"][2]
     rest = runtime.base
     normal = np.zeros((len(rest),3))
-    for name in {n for p in pairs for n in [p["garment"],*p["under"]]}|set(body):
+    for name in {n for p in pairs for n in [p["garment"],*p["under"]]}|set(body)|set(worn):
         p = runtime.rig["parts"][name]
         normal[p["start"]:p["stop"]] = outward(rest[p["start"]:p["stop"],:3].astype(float),bone_axis(runtime,p))
     work = coverage(rest[:,:3].astype(float),normal,runtime,pairs,step)
@@ -310,7 +362,10 @@ def inspect(v1, pairs, step, body=(), limits=(.002,.06)):
     hems = {(w[0],w[1]) for w in work if runtime.rig["parts"][w[0]]["bone"] in trunk
             and runtime.rig["parts"][w[1]]["bone"] not in trunk}
     # Only the points under test have to move.
-    used = np.unique(np.concatenate([np.r_[w[2],w[4]] for w in work])) if work else np.arange(0)
+    riders = resting(rest[:,:3].astype(float),normal,runtime,list(worn),step,
+                     {(p["garment"],u) for p in pairs for u in [*p["under"],*p["ignore"]]})
+    used = np.unique(np.concatenate([np.r_[w[2],w[4]] for w in work]+[np.r_[r[2],r[3]] for r in riders])) if work or riders else np.arange(0)
+    riders = [(c,n,np.searchsorted(used,a),np.searchsorted(used,b)) for c,n,a,b in riders]
     work = [(g,n,np.searchsorted(used,a),np.searchsorted(used,b),np.searchsorted(used,c)) for g,n,a,b,c in work]
     whole = rest,runtime.weights
     part_weights = runtime.weights[used]
@@ -318,7 +373,7 @@ def inspect(v1, pairs, step, body=(), limits=(.002,.06)):
     lifted = rest.copy()
     lifted[:,:3] += normal[used]*1e-3
     runtime.base = rest
-    report = {}
+    report,attached = {},{}
     problems = [f"unlisted: {r['under']} passes through {r['garment']} ({r['outside']:.1%}). Add it to covers, or to ignore after looking"
                 for r in missed]
     problems += sorted({f"unlisted: {p['garment']} bends with {u}, but nothing checks it. Add it to covers, or to ignore after looking"
@@ -344,18 +399,25 @@ def inspect(v1, pairs, step, body=(), limits=(.002,.06)):
             if any(r is d for d in doubt):
                 marked = np.zeros(len(whole[0]),bool)
                 marked[r["points"]] = True
-                r["visible"] = seen(full,marked,step)/max(r["tested"],1)
+                r["visible"] = len(seen(full,marked,step))/max(r["tested"],1)
         for r in report[pose]:
             del r["points"]
         problems += [f"{pose}: {r['under']} shows through {r['garment']} ({r['visible']:.1%})"
                      for r in report[pose] if r["visible"]>limits[pose!="rest"]]
         problems += [f"{pose}: {r['garment']} sinks into {r['under']} ({r['sunk']} points)"
                      for r in report[pose] if r["sunk"]>5]
+        if pose!="rest":
+            sunk = swallowed(xyz,out,riders,step)
+            attached[pose] = sunk
+            problems += [f"{pose}: {r['part']} disappears under {r['cloth']} ({r['share']:.0%}). Bind it on the cloth"
+                         for r in sunk if r["share"]>limits[1]]
     tested = {(r["garment"],r["under"]):r["tested"] for r in report["rest"]}
     for pair in pairs:
         empty = [u for u in pair["under"] if not tested.get((pair["garment"],u))]
         if empty or not pair["under"]:
             problems.append(f"unmeasured: {pair['garment']} covers {empty or pair['missing'] or 'nothing'}")
+    if riders:
+        report["riders"] = attached
     return report,problems
 
 
@@ -377,7 +439,8 @@ def dress(outfit, out, compare=None):
         cloud = np.stack([table[n] for n in table.dtype.names if not n.startswith("f_dc_")],1)
         body = {k:hashlib.sha256(cloud[info["parts"][k]["start"]:info["parts"][k]["stop"]].tobytes()).hexdigest() for k in body}
     result = dict(plan,body=body,skeleton=hashlib.sha256(json.dumps(bones,sort_keys=True).encode()).hexdigest())
-    result["check"],problems = inspect(v1,plan["pairs"],design["step"],plan["body"])
+    result["check"],problems = inspect(v1,plan["pairs"],design["step"],plan["body"],
+                                       worn=[n for n in info["parts"] if n not in plan["body"]])
     if compare:
         other = rig.read(compare/"wardrobe.json")
         if other["skeleton"]!=result["skeleton"]:

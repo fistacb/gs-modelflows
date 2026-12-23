@@ -45,6 +45,7 @@ plan.json は `{"アイテム名":{"slots":…,"order":…,"parts":["sweater","s
 
 - 袖は `["upper_arm_L","forearm_L"]`、長ズボンは `["thigh_L","shin_L"]` に bindings する。膝や肘で部品を分けると、曲げたときに割れる。
 - 鞄、金具、杖、鎧など硬い物は bindings を書かない。1本の骨について形を保って動く。曲げるのは布だけにする。
+- 曲がる布の上に載る物は、布に付ける。`"bindings":{"plate":{"on":"kilt","stiff":true},"tasset":{"on":"kilt"}}`。on は下の布と同じ動きになる指定で、bones・blend・follow の代わりに書く。stiff を足すと、形を保ったまま布の動きに付いていく（バックル、記章、鎧の板）。腰をぐるりと囲む板や帯には stiff を付けない。
 - 裾は `["chest","thigh_R","thigh_L"]` に follow 0.3〜0.4。1だと裾がめくれ、0だと膝が突き抜ける。太い脚に短い腰布が沿うときは、この範囲では太ももが抜けるので 0.9 前後まで要る。値を2〜3個同時に試し、合格した中で一番小さい値を使う。follow は先頭以外の骨に渡す割合。`{"thigh_R":0.25,"thigh_L":0.25}` のように骨ごとにも書ける。残りは書かなかった骨のうち近いものへ渡る。
 - タイツや手袋のように体に沿う服は、素体の腿とすねにも服と同じ bones と blend を base の rig.bindings で書く。同じ位置の点が同じように曲がるので、膝から肌が出ない。
 - 合格しても、step と squat を絵で見る。
@@ -55,6 +56,7 @@ plan.json は `{"アイテム名":{"slots":…,"order":…,"parts":["sweater","s
 | --- | --- |
 | rest: A shows through B | 静止時に A が B の外へ出て、外から見えている。B を広げるか A を細くする |
 | squat: A shows through B | そのポーズで突き抜ける。bindings、blend、follow を直す。足りなければ B を広げる |
+| squat: P disappears under B | 布 B に載っている飾りや板 P が、ポーズを取ると布の中へ沈む。P の bindings を `{"on":"B"}` にする |
 | squat: B sinks into A | 曲げた膝などが裾の布をのみ込んでいる。follow を 0.05 ずつ上げる |
 | unmeasured | 照合できていない。covers の部品名、y、位置を直す。未測定は合格にならない |
 | unlisted | covers に書き忘れた素体の部品が B を貫いている。covers に足すか、意図したものなら ignore |
