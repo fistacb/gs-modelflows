@@ -50,7 +50,7 @@ class Profile:
         share=(turn[[0,-1],1]-ends[:,3])/(ends[:,2]-ends[:,3])
         def depth(y):
             # Beyond the measured heights the head closes, so the line keeps its place between front and back.
-            y=np.asarray(y,float)
+            y=np.clip(np.asarray(y,float),self.lo,self.hi)
             _,_,front,back=self.fn(y).T
             out=back+(front-back)*np.where(y<turn[0,0],share[0],share[1])
             return np.where((y>=turn[0,0])&(y<=turn[-1,0]),line(np.clip(y,turn[0,0],turn[-1,0])),out)

@@ -155,8 +155,9 @@ def compose(outfit_path, out):
         attach(p,provides)
         for place in [p,p.get("around",{})]+[q.get("around",{}) for q in p.get("locks",[])]+list(p.get("locks",[])):
             host = place.get("host")
-            if host is not None and host not in ids:
-                raise ValueError(f"{p['id']}: host {host} is not worn. Use @surface to follow whatever is worn")
+            for one in host if isinstance(host,list) else [host]:
+                if one is not None and one not in ids:
+                    raise ValueError(f"{p['id']}: host {one} is not worn. Use @surface to follow whatever is worn")
     settings["bindings"] = {k:v for k,v in settings.get("bindings",{}).items() if k in ids}
     base["parts"] = parts
     if looks:
@@ -538,11 +539,16 @@ def attach(part, provides):
     found = False
     for place in [part,part.get("around",{})]+[q.get("around",{}) for q in part.get("locks",[])]+list(part.get("locks",[])):
         host = place.get("host")
-        if isinstance(host,str) and host.startswith("@"):
-            if host[1:] not in provides:
-                raise ValueError(f"{part['id']}: nothing worn provides {host}")
-            place["host"] = provides[host[1:]]
-            found = True
+        worn = []
+        for one in host if isinstance(host,list) else [host]:
+            if isinstance(one,str) and one.startswith("@"):
+                if one[1:] not in provides:
+                    raise ValueError(f"{part['id']}: nothing worn provides {one}")
+                one = provides[one[1:]]
+                found = True
+            worn.append(one)
+        if host is not None:
+            place["host"] = worn if isinstance(host,list) else worn[0]
     return found
 
 

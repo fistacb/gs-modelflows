@@ -357,6 +357,9 @@ def turned(item, items):
     spec,seen = item,set()
     while "rotate" not in spec:
         place = spec.get("host") or spec.get("around",{}).get("host") or spec.get("scalp",{}).get("host")
+        if isinstance(place,list):
+            # A strand over several surfaces turns with the first one.
+            place = place[0] if place else None
         if place not in items or place in seen:
             return None
         seen.add(place)

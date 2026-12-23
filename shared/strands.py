@@ -18,8 +18,21 @@ def spread(value, count, name):
     return v
 
 
+def drape(s, z, normal):
+    """Hair does not dip into a hollow: bridge it like a taut thread. Returns depths and directions."""
+    top = []
+    for i in range(len(s)):
+        while len(top)>1 and (z[top[-1]]-z[top[-2]])*(s[i]-s[top[-2]])<=(z[i]-z[top[-2]])*(s[top[-1]]-s[top[-2]]):
+            top.pop()
+        top.append(i)
+    return np.interp(s,s[top],z[top]),unit(np.stack([np.interp(s,s[top],normal[top,k]) for k in range(3)],1))
+
+
 def surface_path(path, host, lift, side):
-    """Lay [x, y] points on a profile. Returns dense 3D points and the outward direction."""
+    """Lay [x, y] points on a profile. Returns dense 3D points and the outward direction.
+
+    host: one profile, or several. Over several, the strand lies on whichever is outermost and bridges the hollows between them.
+    lift: one height over the surface, or one per path point."""
     p = np.asarray(path,float)
     if p.ndim!=2 or p.shape[1]!=2 or len(p)<2 or not np.isfinite(p).all():
         raise ValueError("A strand on a host needs [x, y] path points")
@@ -29,8 +42,26 @@ def surface_path(path, host, lift, side):
     if (np.diff(seg)<1e-8).any():
         raise ValueError("Repeated strand point")
     s = np.unique(np.r_[seg,np.linspace(0,seg[-1],25)])
+    several = isinstance(host,(list,tuple))
+    if several and len(host)==1:
+        host = host[0]
+        several = False
+    if several and side!="front":
+        raise ValueError("Several strand hosts work on the front only")
+    lift = np.asarray(lift,float)
+    if lift.shape not in ((),(len(p),)) or not np.isfinite(lift).all():
+        raise ValueError("lift: one number or one per path point")
+    lift = np.interp(s,seg,np.broadcast_to(lift,len(p)))[:,None]
     x,y = np.interp(s,seg,p[:,0]),np.interp(s,seg,p[:,1])
+    if several and len(p)>2:
+        # A lock is drawn as one curve through its points, without corners.
+        x,y = CubicSpline(seg,p,bc_type="natural")(s).T
     def depth(x,y):
+        if several:
+            # A host counts only where it exists. Between hosts, the nearest one goes on.
+            z = np.array([h.front(x,y,strict=False) for h in host])
+            off = np.array([np.maximum(np.maximum(h.lo-y,y-h.hi),0) for h in host])
+            return np.where(off<=off.min(0)+1e-9,z,-np.inf).max(0)
         z = host.front(x,y,strict=False)
         if side=="front":
             return z
@@ -41,8 +72,19 @@ def surface_path(path, host, lift, side):
         return m-behind*c
     d = .5
     sign = 1 if side=="front" else -1
-    normal = unit(np.c_[-(depth(x+d,y)-depth(x-d,y))/(2*d),-(depth(x,y+d)-depth(x,y-d))/(2*d),np.ones(len(x))]*sign)
-    return np.c_[x,y,depth(x,y)]+normal*lift,normal,s/seg[-1],seg/seg[-1]
+    def away(x,y):
+        return unit(np.c_[-(depth(x+d,y)-depth(x-d,y))/(2*d),-(depth(x,y+d)-depth(x,y-d))/(2*d),np.ones(len(x))]*sign)
+    if several:
+        # Lifting off a slope also moves sideways. Start beside the drawn point, so that the lock ends up on it.
+        u,v = x,y
+        for _ in range(8):
+            n = away(u,v)
+            u,v = (u+x-n[:,0]*lift[:,0])/2,(v+y-n[:,1]*lift[:,0])/2
+        z,normal = drape(s,depth(u,v)+n[:,2]*lift[:,0],n)
+        return np.c_[x,y,z],normal,s/seg[-1],seg/seg[-1]
+    normal = away(x,y)
+    z = depth(x,y)
+    return np.c_[x,y,z]+normal*lift,normal,s/seg[-1],seg/seg[-1]
 
 
 def around_path(spec, hosts, lift):
@@ -78,10 +120,13 @@ def lock(spec, step, rng, hosts):
         if "path" in spec or "host" in spec:
             raise ValueError("around replaces path and host")
         c,facing,t,knots = around_path(spec["around"],hosts,float(spec.get("lift",0)))
-    elif "host" in spec:
-        if spec["host"] not in hosts:
+    elif spec.get("host") is not None:
+        names = [spec["host"]] if isinstance(spec["host"],str) else list(spec["host"])
+        if not names or any(n not in hosts for n in names):
             raise ValueError("A strand host must be a profile or shell")
-        c,facing,t,knots = surface_path(spec["path"],hosts[spec["host"]],float(spec.get("lift",0)),spec.get("side","front"))
+        # Hair laid over several surfaces rests on them with its underside, unless the design lifts it.
+        rest = float(np.max(spec.get("thickness",np.max(spec["width"])*.45)))/2 if len(names)>1 else 0
+        c,facing,t,knots = surface_path(spec["path"],[hosts[n] for n in names],spec.get("lift",rest),spec.get("side","front"))
     else:
         c = np.asarray(spec["path"],float)
         if c.ndim!=2 or c.shape[1]!=3 or len(c)<2 or not np.isfinite(c).all():

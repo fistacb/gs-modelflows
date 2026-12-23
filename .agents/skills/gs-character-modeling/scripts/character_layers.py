@@ -27,6 +27,7 @@ from shared.character_projection import project
 from shared.closeup import fit
 from shared.strands import SPREAD
 from shared.size_report import board, measure as measure_size, portrait, quarter
+from shared.veil import veils
 from shared.yarn_units import yarn
 from shared.form import contact, sunken_eyes
 from shared.character_projection import normals
@@ -209,6 +210,22 @@ def centerline(item):
 
 
 
+def strand_locks(hair, items, bone):
+    """Every lock on this bone with its thickness, or None if its depth follows the head and was not typed."""
+    result = {}
+    for name,(q,index,_) in hair.items():
+        item = items[name]
+        if item["bone"]!=bone:
+            continue
+        specs = item.get("locks",[item])
+        for k in np.unique(index):
+            spec = {**item,**(specs[k] if k<len(specs) else {})}
+            typed = "scalp" not in item and "around" not in spec and spec.get("host") is None
+            thick = float(np.max(spec["thickness"] if "thickness" in spec else np.max(spec["width"])*.45))
+            result[f"{name}[{k}]" if index.max() else name] = q[index==k],thick if typed else None
+    return result
+
+
 def rest(cfg):
     """Lay decals without a lift flush in their host. What they cover sinks by two standard deviations of its splats.
 
@@ -243,7 +260,9 @@ def build(config, output, before=None, allow=(), theme=None):
 
     hosts, measured, masks, finishes, known, facing, under = {}, {}, [], {}, {}, [], []
     flush = rest(cfg)
+    spots, hair = {}, {}
     items = {i["id"]:i for i in cfg["parts"]}
+    eyed = {i["bone"] for i in cfg["parts"] if i.get("kind")=="decal"}
     for item in cfg["parts"]:
         if isinstance(item.get("gradient"),dict):
             item["gradient"] = drawn_gradient(item["gradient"],load)
@@ -279,6 +298,10 @@ def build(config, output, before=None, allow=(), theme=None):
         masks.append(writable)
         turn = turned(item,items)
         placed = q if turn is None else turn[0].apply(q-turn[1])+turn[1]
+        if item.get("kind")=="decal":
+            spots[name] = placed
+        elif item.get("kind")=="strand" and item["bone"] in eyed and frame is not None and "lock" in frame:
+            hair[name] = placed,frame["lock"],step
         if frame is not None and "exact" in frame and "unit" not in item:
             known[name] = frame["normal"] if turn is None else turn[0].apply(frame["normal"])
         if turn is not None or not len(rows):
@@ -443,7 +466,7 @@ def build(config, output, before=None, allow=(), theme=None):
 
 
     review["size"] = measure_size(cloud,cfg,parts,load)
-    review["sunken_eyes"],review["face_guessed"] = {},[]
+    review["sunken_eyes"],review["face_guessed"],review["veiled_eyes"] = {},[],{}
     review["quarter"] = {n:h.face_info for n,h in hosts.items() if h.face_info}
     for name in {i["host"] for i in cfg["parts"] if i.get("kind")=="decal"}:
         eyes = [i for i in cfg["parts"] if i.get("kind")=="decal" and i["host"]==name and i["bone"]=="head"]
@@ -454,6 +477,12 @@ def build(config, output, before=None, allow=(), theme=None):
             review["sunken_eyes"][name] = dict(depth=round(sink,2),angle=angle)
             if items[name].get("face") is None:
                 review["face_guessed"].append(name)
+            if turned(items[name],items) is None:
+                cover,reach = strand_locks(hair,items,a["bone"]),1.2*max([h[2] for h in hair.values()],default=1)
+                for eye in (a,b):
+                    found = veils(spots[eye["id"]],eye["center"],eye["radii"],cover,hosts[name],reach)
+                    if found:
+                        review["veiled_eyes"][eye["id"]] = found
     report = output / "audit.json"
     review["before"] = str(before) if before else None
     review["allow"] = list(allow)
@@ -483,6 +512,9 @@ def build(config, output, before=None, allow=(), theme=None):
         if found["depth"]>items[name].get("step",cfg["step"]):
             print(f"{name}: the outline sinks {found['depth']} units at the eyes, seen from {found['angle']} degrees. "
                   "Remove relief beside the eyes and cheeks, or smooth the rows")
+    for name,found in review["veiled_eyes"].items():
+        print(f"{name}: seen from {found['turn']} degrees, hair floating off the face hides {found['hidden']:.0%} of the middle of this eye. "
+              f"Laid on the skin it would hide {found['laid']:.0%}. Give these locks host: {', '.join(found['parts']) or 'all front locks'} (references/surfaces.md)")
     for name,end in review["flat_lids"]:
         print(f"{name}: the {end} is closed flat while its outline is still rounding. Use dome instead of close")
     for name in review["face_guessed"]:
