@@ -3,7 +3,8 @@
 python -B measure_parts.py STROKES.json OUT
 
 STROKES.json: {"sheet": "sheet.png", "front": {"crop": [l,t,r,b], "strokes": {"boot_R": [[[220,285],[220,312]]]}},
-"side": {"crop": [..], "origin": 494, "facing": -1, "strokes": {..}}, "back": {..}}
+"side": {"crop": [..], "origin": 494, "facing": -1, "strokes": {..}}, "back": {..},
+"leaning": {"hat_body": {"parts": ["hat","band","brim"], "along": "brim"}}}
 OUT gets parts.json (rows, colors, hidden edges) and one picture per view to check.
 """
 import argparse
@@ -15,7 +16,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from shared.drawing_parts import read, strangers
+from shared.drawing_parts import read, strangers, upright
 from shared.size_report import solid
 
 
@@ -32,6 +33,8 @@ def main():
         cfg["background"] = "%02x%02x%02x"%tuple(np.median(np.r_[image[0],image[-1]],axis=0)[:3].astype(int))
     views = {v:cfg[v] for v in ("front","side","back") if v in cfg}
     labels,parts = read(image,{v:solid(cfg,s,image) for v,s in views.items()},views,a.tolerance)
+    for name,spec in cfg.get("leaning",{}).items():
+        parts[name] = upright(labels,views,spec["parts"],spec["along"],a.tolerance)
     a.output.mkdir(parents=True,exist_ok=True)
     (a.output/"parts.json").write_text(json.dumps(parts,indent=1),encoding="utf8")
     for v,label in labels.items():

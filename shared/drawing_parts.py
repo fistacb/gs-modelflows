@@ -131,6 +131,49 @@ def seen(ys, value, beyond):
     return np.interp(ys,ys[free],value[free]) if free.sum()>=3 else value
 
 
+def upright(labels, views, names, along, tolerance=1.):
+    """Measure a leaning solid as if it stood straight: rows and the rotate that leans them back.
+
+    The lean is the slope of the part `along`, such as a brim, in the side view.
+    """
+    side = views["side"]
+    index = {v:list(views[v]["strokes"]) for v in ("front","side")}
+    def merged(v):
+        ids = [index[v].index(n)+1 for n in names if n in index[v]]
+        return np.where(np.isin(labels[v],ids),ids[0],labels[v]),ids[0]
+    y,x = np.nonzero(labels["side"]==index["side"].index(along)+1)
+    z = (x-side["origin"])*side["facing"]
+    way = np.linalg.eigh(np.cov(z,y))[1][:,-1]
+    slope = np.arctan2(-way[1]*np.sign(way[0]),abs(way[0]))
+    py,pz = y.mean(),z.mean()
+    label,n = merged("side")
+    h = int(np.hypot(*label.shape))
+    v,w = np.mgrid[-h:h+1,-h:h+1]
+    # Upright (v, w) goes back to the drawing by the same turn the model gets.
+    yy = np.round(py+v*np.cos(slope)-w*np.sin(slope)).astype(int)
+    xx = np.round(side["origin"]+side["facing"]*(pz+v*np.sin(slope)+w*np.cos(slope))).astype(int)
+    ok = (yy>=0)&(yy<label.shape[0])&(xx>=0)&(xx<label.shape[1])
+    turned = np.zeros(v.shape,int)
+    turned[ok] = label[yy[ok],xx[ok]]
+    found = spans(turned,n)
+    ys = np.array(sorted(found))
+    raw = np.array([found[q] for q in ys],float)
+    back,front = seen(ys,raw[:,0],raw[:,2])-h,seen(ys,raw[:,1]+1,raw[:,3])-h
+    ys = ys-h
+    # Each ring is widest at its middle depth, so the front view shows its width at that height.
+    label,n = merged("front")
+    found = spans(label,n)
+    fy = np.array(sorted(found))
+    raw = np.array([found[q] for q in fy],float)
+    middle = py+ys*np.cos(slope)-(back+front)/2*np.sin(slope)
+    left = np.interp(middle,fy,seen(fy,raw[:,0],raw[:,2]))
+    right = np.interp(middle,fy,seen(fy,raw[:,1]+1,raw[:,3]))
+    table = np.c_[ys+py,left,right,back+pz,front+pz]
+    center = (left[-1]+right[-1])/2
+    return dict(rows=np.round(table[simplify(table,tolerance)],1).tolist(),
+                rotate=dict(pivot=np.round([center,py,pz],1).tolist(),degrees=[round(float(np.degrees(slope)),1),0,0]))
+
+
 def read(image, solids, views, tolerance=1.):
     """views: {front: {strokes}, side: {strokes, origin, facing}}. Returns labels per view and measured parts."""
     labels = {v:divide(image,solids[v],spec["strokes"]) for v,spec in views.items()}

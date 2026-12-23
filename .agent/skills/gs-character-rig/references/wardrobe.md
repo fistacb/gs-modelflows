@@ -37,7 +37,7 @@ python scripts/wardrobe.py dress SET/rain.json OUT2 --compare OUT
 | covers | 服の部品ごとに、その下に隠れるはずの部品。`*` 可。一部の高さだけなら `{"parts":["head"],"y":[34,56]}`。何も覆わない小物は `{}` |
 | hides | 着たら外す素体の部品（帽子の下の髪など）。ある骨の部品を全部は外せない |
 | provides | 帯や紐が沿う面。帯の host を `@torso` と書くと、いま着ている一番外側の面に沿う。素体側にも同じ名前を base.json の provides に書く |
-| ignore | 貫通していてよい部品（帽子から出る髪など）。画像で見てから書く |
+| ignore | 服の部品ごとに、貫通していてよい部品（帽子から出る髪など）。どちらも `*` 可。画像で見てから書く |
 | look、looks | アイテム全体の質感。書き方は gs-character-modeling と同じ |
 | rig | bindings と physics だけ。骨は足せない |
 

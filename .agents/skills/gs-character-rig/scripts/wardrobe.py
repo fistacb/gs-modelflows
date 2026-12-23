@@ -157,7 +157,8 @@ def compose(outfit_path, out):
     skip = {}
     for _,item in items:
         for g,given in item.get("ignore",{}).items():
-            skip[g] = names(given,ids,"",strict=False)
+            for one in names([g],[p["id"] for p in item["parts"]],f"{item['id']} ignore"):
+                skip.setdefault(one,[]).extend(names(given,ids,"",strict=False))
     pairs = []
     for owner,garment,under in covers:
         if garment in drop:

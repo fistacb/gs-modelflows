@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from shared.drawing_parts import divide, read, strangers
+from shared.drawing_parts import divide, read, strangers, upright
 
 
 def drawing():
@@ -59,6 +59,25 @@ class DrawingParts(unittest.TestCase):
         self.assertEqual([f["part"] for f in found],["coat"])
         self.assertTrue(80<found[0]["at"][0]<110 and 40<found[0]["at"][1]<60)
         self.assertEqual(strangers(image,divide(image,solid,FRONT),FRONT),[])
+
+    def test_a_leaning_solid_is_measured_upright(self):
+        # A drum, 60 wide, 40 deep and 50 high with a brim along its lower end, leaning back by 30 degrees.
+        a = np.radians(30)
+        y,x = np.mgrid[:160,:160]
+        dy,dz = y-90,x-80
+        v,w = dy*np.cos(a)+dz*np.sin(a),-dy*np.sin(a)+dz*np.cos(a)
+        side = np.where((abs(w)<=20)&(v>=-40)&(v<=10),1+(v>4),0)
+        high = 90+np.array([-40,10])*np.cos(a)
+        front = np.where((abs(x-80)<=30)&(y>=high[0])&(y<=high[1]),1+(y>high[1]-5),0)
+        views = {k:dict(strokes=dict(drum=[],brim=[])) for k in ("front","side")}
+        views["side"].update(origin=80,facing=1)
+        out = upright(dict(front=front,side=side),views,["drum","brim"],"brim")
+        rows = np.array(out["rows"])
+        self.assertAlmostEqual(out["rotate"]["degrees"][0],30,delta=1.5)
+        self.assertAlmostEqual(np.ptp(rows[:,0]),50,delta=2)
+        middle = rows[(rows[:,0]>rows[0,0]+5)&(rows[:,0]<rows[-1,0]-5)] if len(rows)>3 else rows
+        self.assertTrue(np.allclose(middle[:,4]-middle[:,3],40,atol=2.5))
+        self.assertTrue(np.allclose(middle[:,2]-middle[:,1],60,atol=2))
 
     def test_a_stroke_off_the_figure_is_refused(self):
         image,solid = drawing()

@@ -81,6 +81,12 @@ class Wardrobe(unittest.TestCase):
         shirt = {k:v for k,v in SHIRT.items() if k!="ignore"}
         self.assertTrue(any(p.startswith("unlisted: arm") for p in self.dress("forgot",shirt)["problems"]))
 
+    def test_ignore_takes_patterns_for_garments_too(self):
+        plain = wardrobe.compose(self.wear(SHIRT),self.root/"x")[1]["pairs"]
+        self.assertEqual(wardrobe.compose(self.wear(dict(SHIRT,ignore={"sh*":["arm","waist"]})),self.root/"y")[1]["pairs"],plain)
+        with self.assertRaisesRegex(ValueError,"nothing matches coat"):
+            wardrobe.compose(self.wear(dict(SHIRT,ignore={"coat":["arm"]})),self.root/"z")
+
     def test_body_on_a_bound_bone_must_be_checked(self):
         bound = dict(SHIRT,ignore={"shirt":["arm"]},rig=dict(bindings=dict(shirt=dict(bones=["chest","pelvis"],blend=.03))))
         found = lambda item,name: [p for p in self.dress(name,item)["problems"] if "shirt bends with waist" in p]
