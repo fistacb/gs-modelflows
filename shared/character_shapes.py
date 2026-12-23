@@ -152,6 +152,41 @@ def tube_x(it, step, rng):
     return q, cols, front, len(nrm), fr
 
 
+def facing_out(host, x, y, g):
+    """Direction the host's front faces at x, y, from its slope over g."""
+    side = lambda dx, dy: (host.front(x + dx, y + dy, False) - host.front(x - dx, y - dy, False)) / 2 / (dx + dy)
+    out = np.c_[-side(g / 2, 0), -side(0, g / 2), np.ones(len(x))]
+    return out / np.linalg.norm(out, axis=1)[:, None]
+
+
+def cover(it, x, y, clear):
+    """1 where a decal hides what lies below it, falling to 0 at its rim over twice the clearance."""
+    (cx, cy), (rx, ry) = it["center"], it["radii"]
+    k = ((1 - np.hypot((x - cx) / rx, (y - cy) / ry)) * min(rx, ry) / (2 * clear)).clip(0, 1)
+    return k * k * (3 - 2 * k)
+
+
+def lower(q, name, host, above, clear):
+    """Lower a surface under the decals that lie flush in it, so that they hide it without standing out.
+
+    above lists (decal, its own clearance) from bottom to top. clear is the clearance this surface needs."""
+    def depth(x, y, below, need):
+        d = np.zeros(len(x))
+        for i, (it, own) in enumerate(above[below:], below):
+            w = cover(it, x, y, need)
+            if (w > 0).any():
+                d = np.maximum(d, w * (need + depth(x, y, i + 1, own)))
+        return d
+    ids = [it["id"] for it, _ in above]
+    x, y = q[:, 0], q[:, 1]
+    d = depth(x, y, ids.index(name) + 1 if name in ids else 0, clear)
+    k = d > 0
+    if k.any():
+        q = q.copy()
+        q[k] -= d[k, None] * facing_out(host, x[k], y[k], clear)
+    return q
+
+
 def decal(it, step, rng, hosts):
     if it["host"] not in hosts:
         raise ValueError("A decal needs a profile or shell host")
@@ -162,7 +197,7 @@ def decal(it, step, rng, hosts):
     m = ((xs - cx) / rx) ** 2 + ((ys - cy) / ry) ** 2 <= 1
     x, y = xs[m] + rng.random(m.sum()) * g * .3, ys[m]
     # The grid is even as seen from the front. Where the host turns away, fill the stretched gaps between its points.
-    side = lambda dx, dy: abs(host.front(x + dx, y + dy, False) - host.front(x - dx, y - dy, False)) / 2 / (abs(dx) + abs(dy))
+    side = lambda dx, dy: (host.front(x + dx, y + dy, False) - host.front(x - dx, y - dy, False)) / 2 / (dx + dy)
     nx, ny = (np.rint(np.hypot(1, side(*d))).astype(int) for d in ((g / 2, 0), (0, g / 2)))
     more = []
     for i, j in {(int(i), int(j)) for i, j in zip(nx, ny)} - {(1, 1)}:
@@ -172,9 +207,8 @@ def decal(it, step, rng, hosts):
         more = np.concatenate(more)
         more = more[((more[:, 0] - cx) / rx) ** 2 + ((more[:, 1] - cy) / ry) ** 2 <= 1]
         x, y = np.r_[x, more[:, 0]], np.r_[y, more[:, 1]]
-    # Lift is the distance from the skin, so a patch on a slope needs more of it along the view.
-    z = host.front(x, y) + it["lift"] * np.sqrt(1 + side(g / 2, 0) ** 2 + side(0, g / 2) ** 2)
-    q = np.c_[x, y, z]
+    # Lift follows the direction the skin faces. Moving points only toward the viewer makes a bump where the host turns away.
+    q = np.c_[x, y, host.front(x, y)] + it["lift"] * facing_out(host, x, y, g)
     return q, np.tile(rgb(it["color"]), (len(q), 1)), np.ones(len(q), bool)
 
 

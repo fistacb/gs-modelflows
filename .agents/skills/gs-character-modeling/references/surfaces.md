@@ -28,7 +28,7 @@
 - profile / shell は [y,左x,右x,後端深度,前端深度] が昇順で3行以上。close は ["top","bottom"] のうち必要なものだけ。省略時は両端を開く。端面はその行の内側で張り、cap_color または基本色を使う。丸い頂部は先に2〜3行で絞る。靴底は床の影や白地より上に置く。
 - shell の cut は正面の [x,y] 多角形。最終点と先頭も接続する。裾まで開く場合は下辺を裾の外に出す。前側だけを抜き、表 color、裏 inner_color、縁 rim_color を指定する。通常は厚みを step の2倍以上にし、最も薄い行では各半径を min(外半径,max(0.75,外半径−厚み)) に制限する。頂点で裏返らず、幅が足りない場所では厚みが減る。裏と縁には外の絵を投影しない。
 - torus は center=[x,y,深度]、R>r>0。tube は path=[[x,y,深度],…]。閉じる場合は始点を最後に再掲。急な折り返しは別部品に分ける。開いた path の端は開放。tube_x は X 軸、円断面。ends は x の順に open / flat / spiral。渦は spiral_color と pitch（既定8）。paint_ends=true のときは面が見える側の絵で上書きできる。
-- decal は profile または shell の外側を host にする。親と同じ骨で貼り、親の relief と exponent を含む前面の深度を再評価する。開口には貼らない。lift を省くと、下の面の粒に隠れない高さが自動で決まる。正面投影では mask_pad（既定1）だけ楕円を広げて親への焼き付きを避ける。可動眼に交換する場合は静的な目を重複させない。
+- decal は profile または shell の外側を host にする。親と同じ骨で貼り、親の relief と exponent を含む前面の深度を再評価する。開口には貼らない。lift を省くと面と同じ高さに埋め込まれ、下の面が見えない分だけ沈む。ボタンやバッジなど、本当に浮かせる物だけに書く。正面投影では mask_pad（既定1）だけ楕円を広げて親への焼き付きを避ける。可動眼に交換する場合は静的な目を重複させない。
 - strand は同じ色・骨・層の束を locks にまとめ、共通の値は部品側に書く。width と thickness は1つの値か path の点ごとの値。thickness の省略時は width の45%。face は平たい面の外向き（1方向か点ごと）で、束の進行方向と平行にしない。path は指定点を滑らかに通る。grooves は長さ方向の溝の本数（髪は2〜4）、groove_depth は溝の深さ。ends は round / point / flat。
 - 体や服に沿う strand は host に断面部品、path に正面の [x,y] だけ、lift に浮かせる量を書く。深度は host の表面から決まる。背面は "side":"back"。
 - hand は wrist・direction・up（手の甲）・thumb（親指側）を [x,y,深度]、length・width を設計座標で書く。curl は0が伸ばした指、1が握りこぶし。1つの値か [人差し指,中指,薬指,小指,親指]。spread は指の開き。指は hand の骨にまとめて付くので、指ごとの動きには対応しない。

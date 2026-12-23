@@ -22,7 +22,7 @@ else:
 from shared.geometry import Profile
 from shared.surfaces import finish, wrap
 from shared.themes import apply_looks
-from shared.character_shapes import SECTIONS, generate, domed, turned
+from shared.character_shapes import lower, SECTIONS, generate, domed, turned
 from shared.character_projection import project
 from shared.size_report import board, measure as measure_size, portrait, quarter
 from shared.yarn_units import yarn
@@ -161,6 +161,12 @@ def feather(cloud, cfg, parts):
         part,host = parts[item["id"]],parts[item["host"]]
         block,below = cloud[part["start"]:part["stop"]],cloud[host["start"]:host["stop"]]
         x,y = block[:,0]*unit+cx,floor-block[:,2]*unit
+        if "front" in item:
+            # The drawing's skin is rarely the exact skin color of the model. Its rim shows the difference; shift all of it.
+            rim = np.hypot((x-item["center"][0])/item["radii"][0],(y-item["center"][1])/item["radii"][1])>1-width/2
+            own = np.median(block[rim,6:9],axis=0)
+            skin = 1-((np.linalg.norm(block[:,6:9]-own,axis=1)*.28209479-.05)/.07).clip(0,1)
+            block[:,6:9] += (np.median(below[cKDTree(below[:,:3]).query(block[rim,:3])[1],6:9],axis=0)-own)*skin[:,None]
         away = np.hypot((x-item["center"][0])/item["radii"][0],(y-item["center"][1])/item["radii"][1])
         k = ((away-1+width)/width).clip(0,1)
         near = cKDTree(below[:,:3]).query(block[:,:3],k=8)[1]
@@ -192,19 +198,15 @@ SPREAD = .77  # radius (one standard deviation) of a splat, in sampling steps
 
 
 def rest(cfg):
-    """Lay decals without a lift just clear of the splats below them: two standard deviations, on slopes too."""
-    step = lambda i: i.get("step",cfg["step"])
-    items = {i["id"]:i for i in cfg["parts"]}
-    below = []
+    """Lay decals without a lift flush in their host. What they cover sinks by two standard deviations of its splats.
+
+    Returns {host: [(decal, its own clearance), ..]} from bottom to top."""
+    flush = {}
     for item in cfg["parts"]:
-        if item.get("kind")!="decal":
-            continue
-        if "lift" not in item and item["host"] in items:
-            over = [o["lift"]+2*SPREAD*step(o) for o in below if o["host"]==item["host"] and
-                    all(abs(a-b)<r+s for a,b,r,s in zip(o["center"],item["center"],o["radii"],item["radii"]))]
-            item["lift"] = max([2*SPREAD*step(items[item["host"]])]+over)
-        if "lift" in item:
-            below.append(item)
+        if item.get("kind")=="decal" and "lift" not in item:
+            item["lift"] = 0.
+            flush.setdefault(item["host"],[]).append((item,2*SPREAD*item.get("step",cfg["step"])))
+    return flush
 
 
 def build(config, output, before=None, allow=(), theme=None):
@@ -228,7 +230,7 @@ def build(config, output, before=None, allow=(), theme=None):
             return np.array(im.convert(mode))
 
     hosts, measured, masks, finishes, known, facing, under = {}, {}, [], {}, {}, [], []
-    rest(cfg)
+    flush = rest(cfg)
     items = {i["id"]:i for i in cfg["parts"]}
     for item in cfg["parts"]:
         if isinstance(item.get("gradient"),dict):
@@ -256,6 +258,11 @@ def build(config, output, before=None, allow=(), theme=None):
             q, colors, front, writable, frame = generate(item,rows,step,rng,hosts,sections)
         except (ValueError, KeyError) as exc:
             raise ValueError(f"{name}: {exc}") from exc
+        base = item["host"] if item.get("kind")=="decal" else name
+        if base in flush:
+            q = np.asarray(q,float)
+            some = np.asarray(front,bool)&np.asarray(writable,bool)
+            q[some] = lower(q[some],name,hosts[base],flush[base],2*SPREAD*step)
         masks.append(writable)
         turn = turned(item,items)
         placed = q if turn is None else turn[0].apply(q-turn[1])+turn[1]

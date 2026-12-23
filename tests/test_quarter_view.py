@@ -3,8 +3,10 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from shared.character_shapes import decal, lower
 from shared.geometry import Profile
 from shared.quarter_view import face_entry, outward, project
 
@@ -46,6 +48,27 @@ class QuarterView(unittest.TestCase):
         for y in np.unique(q[:,1]):
             ring = q[q[:,1]==y]
             self.assertLess(np.linalg.norm(ring-np.roll(ring,1,axis=0),axis=1).max(),1.05)
+
+    def test_patches_stay_in_the_outline(self):
+        plain = section()
+        host = section(dict(angle=40,outline=[[y,reach(plain,y,40)+3] for y in (125,145,165)],turn=TURN))
+        skin = host.rings(.25,np.random.default_rng(0))[0]
+        eye = dict(id="eye",host="head",center=[121,130],radii=[9,8],color="000000",lift=0.)
+        cheek = dict(eye,id="cheek",center=[124,140],radii=[7,5])
+        above,none = [(eye,.7),(cheek,.7)],np.random.default_rng(0)
+        for it in (eye,cheek):
+            for lift in (0.,2.):
+                far = cKDTree(skin).query(decal(dict(it,lift=lift),.6,none,dict(head=host))[0])[0]
+                self.assertLess(abs(far-lift).max(),.2)       # the same distance on the turning cheek
+        q = skin[skin[:,2]>30]
+        low = lower(q,"head",host,above,1.)
+        moved = np.linalg.norm(low-q,axis=1)
+        inside = np.hypot((q[:,0]-121)/9,(q[:,1]-130)/8)<.5
+        self.assertGreater(moved[inside].min(),.99)           # hidden skin gives way
+        both = inside&(np.hypot((q[:,0]-124)/7,(q[:,1]-140)/5)<.4)
+        self.assertFalse(both.any() and moved[both].min()<1.6)
+        outside = (np.hypot((q[:,0]-121)/9,(q[:,1]-130)/8)>1)&(np.hypot((q[:,0]-124)/7,(q[:,1]-140)/5)>1)
+        self.assertEqual(moved[outside].max(),0)              # the rest does not move
 
     def test_impossible_line_is_refused(self):
         with self.assertRaisesRegex(ValueError,"does not fit"):
