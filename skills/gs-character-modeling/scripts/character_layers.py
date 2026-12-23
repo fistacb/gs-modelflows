@@ -24,6 +24,8 @@ from shared.surfaces import finish, METAL_POLISH, reflections, wrap
 from shared.themes import apply_looks
 from shared.character_shapes import lower, SECTIONS, generate, domed, flat_lids, turned
 from shared.character_projection import project
+from shared.closeup import fit
+from shared.strands import SPREAD
 from shared.size_report import board, measure as measure_size, portrait, quarter
 from shared.yarn_units import yarn
 from shared.form import contact, sunken_eyes
@@ -205,7 +207,6 @@ def centerline(item):
     return None
 
 
-SPREAD = .77  # radius (one standard deviation) of a splat, in sampling steps
 
 
 def rest(cfg):
@@ -290,11 +291,21 @@ def build(config, output, before=None, allow=(), theme=None):
         for key, mask, u in (("front", front, x), ("back", ~front, 2*cx-x)):
             if key in item:
                 threshold = item.get("white_threshold", cfg.get("white_threshold"))
-                img = prepare_texture(load(item[key], "RGBA"), threshold)
+                spec = item[key] if isinstance(item[key],dict) else {"image":item[key]}
+                if set(spec)-{"image","match"} or "image" not in spec:
+                    raise ValueError(f"{name}: {key} is an image, or image and match")
+                img = prepare_texture(load(spec["image"], "RGBA"), threshold)
+                u,v = np.asarray(u,float),y
+                if "match" in spec:
+                    # An enlarged drawing of this area holds more detail than the full figure.
+                    k,move,off = fit(spec["match"])
+                    if off.max()>1.5:
+                        review["deviations"].append(f"{name}: {key} match points disagree by up to {off.max():.1f} px")
+                    u,v = u*k+move[0],v*k+move[1]
                 review["textures"][name + "." + key] = dict(white_threshold=threshold,
                     transparent_pixels=int((img[:,:,3]==0).sum()))
-                tex = sample(img, u, y)
-                valid = writable & mask & (u >= 0) & (u < img.shape[1]) & (y >= 0) & (y < len(img))
+                tex = sample(img, u, v)
+                valid = writable & mask & (u >= 0) & (u < img.shape[1]) & (v >= 0) & (v < len(img))
                 alpha = (tex[:, 3] / 255 * valid)[:, None]
                 colors += (tex[:, :3] - colors) * alpha
         if item.get("kind","profile")=="profile":
@@ -344,7 +355,11 @@ def build(config, output, before=None, allow=(), theme=None):
                 if item.get("kind")=="decal":
                     way *= np.where(way[:,2]<0,-1,1)[:,None]
             smooth = q.copy()
-        size = SPREAD*step
+        # overlap: splats this many times wider than their spacing asks for, so that a stretched strip stays closed.
+        overlap = float(item.get("overlap",1))
+        if not 1<=overlap<=4:
+            raise ValueError(f"{name}: overlap must be 1..4")
+        size = SPREAD*overlap*(frame["pitch"] if frame is not None and "pitch" in frame else step)
         if "unit" in item:
             if frame is None:
                 host = hosts.get(name)
@@ -355,7 +370,7 @@ def build(config, output, before=None, allow=(), theme=None):
             if gain is not None:
                 colors,gain = colors*gain.reshape(len(q),-1),None
                 del finishes[name]
-            if "projection" in cfg:
+            if "projection" in cfg and item.get("paint",{}).get("views")!=[]:
                 raise ValueError("Yarn units take their color from color, zones, gradient or front, not from a projection: "+name)
             q, colors, size = yarn(item,q,colors,frame,step,rng)
             masks[-1] = np.zeros(len(q),bool)
@@ -454,11 +469,15 @@ def build(config, output, before=None, allow=(), theme=None):
 
     # Drawing takes most of the time, so both pictures are made at once.
     with ThreadPoolExecutor(3) as pool:
-        for job in [pool.submit(preview,cloud,output/"preview.png"),pool.submit(board,cloud,cfg,parts,load,output/"compare.png"),
-                    pool.submit(portrait,cloud,cfg,parts,load,output/"face.png")]+[
+        face = pool.submit(portrait,cloud,cfg,parts,load,output/"face.png")
+        for job in [pool.submit(preview,cloud,output/"preview.png"),pool.submit(board,cloud,cfg,parts,load,output/"compare.png")]+[
                     pool.submit(quarter,cloud,cfg,parts,hosts[n],items[n],load(items[n]["face"]["quarter"]["image"],"RGB"),output/f"quarter_{n}.png")
                     for n in review["quarter"] if "image" in items[n]["face"]["quarter"]]:
             job.result()
+        faint = face.result()
+    if faint:
+        print("face: drawn details without a counterpart in the model, circled in face.png. Name each one, then add it or say why not: "
+              +", ".join(f"{n} at {at}" for n,at in enumerate(faint,1)))
     for name,found in review["sunken_eyes"].items():
         # A dent smaller than the sampling step cannot be seen.
         if found["depth"]>items[name].get("step",cfg["step"]):
@@ -471,6 +490,9 @@ def build(config, output, before=None, allow=(), theme=None):
               "Measure a three-quarter drawing into face (references/face.md), or write \"face\": false for a snout or a simple head")
     for name,info in review["quarter"].items():
         off = {k:v for k,v in info["landmark_miss"].items() if v>2*items[name].get("step",cfg["step"])}
+        if max(abs(info["pitch"]),abs(info["roll"]))>10:
+            print(f"{name}: the head in the quarter view comes out tilted by {info['pitch']} and {info['roll']} degrees. "
+                  "If the drawing is level, add landmarks that both views show, or read them again")
         print(f"{name}: quarter view solved at {info['angle']} degrees"+(f". These landmarks do not fit it, in design units: {off}" if off else ""))
     for name,view in (review["size"] or {}).items():
         far = ", ".join(f"y{r['y']} {r['left']}/{r['right']}" for r in view["check"])

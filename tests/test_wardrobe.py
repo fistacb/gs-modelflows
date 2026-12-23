@@ -60,6 +60,14 @@ class Wardrobe(unittest.TestCase):
         self.assertEqual(bare["body"],worn["body"])
         self.assertEqual(bare["skeleton"],worn["skeleton"])
 
+    def test_narrow_belt_is_measured(self):
+        for width in (3,4,8):
+            belt = dict(BELT,parts=[dict(BELT["parts"][0],width=width)])
+            worn = self.dress(f"belt{width}",SHIRT,belt)
+            self.assertEqual(worn["problems"],[])
+            tested = [r["tested"] for r in worn["check"]["rest"] if r["garment"]=="belt"]
+            self.assertGreater(tested[0],20)
+
     def test_contact_shadow_changes_color_only(self):
         self.put("base",dict(frame=[50,100,100],step=1.5,parts=BODY,provides={"torso":"torso"},contact=dict(strength=.6,reach=20)))
         bare = self.dress("bare")
@@ -86,6 +94,13 @@ class Wardrobe(unittest.TestCase):
         self.assertEqual(wardrobe.compose(self.wear(dict(SHIRT,ignore={"sh*":["arm","waist"]})),self.root/"y")[1]["pairs"],plain)
         with self.assertRaisesRegex(ValueError,"nothing matches coat"):
             wardrobe.compose(self.wear(dict(SHIRT,ignore={"coat":["arm"]})),self.root/"z")
+
+    def test_covers_takes_patterns_for_garments_too(self):
+        self.put("one",dict(SHIRT,covers={"sh*":["torso"]},ignore={"shirt":["arm","waist"]}))
+        self.assertEqual(wardrobe.load_item(self.root/"one.json")["covers"],{"shirt":["torso"]})
+        self.put("two",dict(SHIRT,covers={"sh*":["torso"],"shirt":["waist"]}))
+        with self.assertRaisesRegex(ValueError,"twice"):
+            wardrobe.load_item(self.root/"two.json")
 
     def test_body_on_a_bound_bone_must_be_checked(self):
         bound = dict(SHIRT,ignore={"shirt":["arm"]},rig=dict(bindings=dict(shirt=dict(bones=["chest","pelvis"],blend=.03))))

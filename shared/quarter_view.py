@@ -7,6 +7,8 @@ import numpy as np
 from scipy.optimize import least_squares, lsq_linear
 from .geometry import Profile
 
+TILT = np.radians(20)  # A tilt this large counts like one design unit of reading error.
+
 
 def project(cam, x, y, z):
     """Design units (x from the turning axis, y down, z to the viewer) to drawing pixels."""
@@ -43,7 +45,8 @@ def solve_camera(marks, center):
     scale = np.ptp(Q[:,1])/np.ptp(P[:,1])
     start = np.r_[scale,.6,0,0,Q.mean(0),np.full(len(free),known[slot<0].mean() if (slot<0).any() else np.ptp(P[:,0])/2)]
     # A drawing is not a photo. One landmark drawn by convention, often the nose, must not pull the angle: soft loss in design units.
-    fit = least_squares(lambda v:miss(v).ravel()/scale,start,loss="soft_l1",x_scale=np.maximum(abs(start),.1))
+    # Few landmarks cannot tell a tilted head from other depths. Such drawings are made level, so of two answers take the level one.
+    fit = least_squares(lambda v:np.r_[miss(v).ravel()/scale,v[2:4]/TILT],start,loss="soft_l1",x_scale=np.maximum(abs(start),.1))
     v = fit.x
     off = np.linalg.norm(miss(v),axis=1)/v[0]
     return v[:6],mid,{n:float(off[[w==n for w in where]].max()) for n in marks},dict(zip(free,v[6:].tolist()))

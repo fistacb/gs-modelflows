@@ -47,6 +47,8 @@ def relocate(part, src, dst):
     for key in ("front","back","baked"):
         if isinstance(part.get(key),str):
             part[key] = move(part[key])
+        elif isinstance(part.get(key),dict) and "image" in part[key]:
+            part[key] = dict(part[key],image=move(part[key]["image"]))
     if isinstance(part.get("gradient"),dict):
         part["gradient"]["image"] = move(part["gradient"]["image"])
     quarter = part["face"].get("quarter",{}) if isinstance(part.get("face"),dict) else {}
@@ -68,7 +70,13 @@ def load_item(path):
     if not isinstance(item["slots"],list) or not item["slots"] or not item["parts"] or not isinstance(item["covers"],dict):
         raise ValueError(f"{path.name}: slots is a list, parts is not empty, covers maps a garment part to the parts under it")
     own = [p["id"] for p in item["parts"]]
-    names(item["covers"],own,f"{item['id']} covers")
+    full = {}
+    for g,under in item["covers"].items():
+        for part in names([g],own,f"{item['id']} covers"):
+            if part in full:
+                raise ValueError(f"{path.name}: covers names {part} twice. Write one list for it")
+            full[part] = copy.deepcopy(under)
+    item["covers"] = full
     names((item.get("provides") or {}).values(),own,f"{item['id']} provides")
     return item
 
@@ -229,7 +237,9 @@ def coverage(rest, normal, runtime, pairs, step):
         for name in pair["under"]:
             under = np.arange(parts[name]["start"],parts[name]["stop"])
             t = rest[under]@axis
-            keep = (t>along.min()+step)&(t<along.max()-step)
+            # Leave out the rims, but never the whole of a narrow belt.
+            rim = min(step,np.ptp(along)/4)
+            keep = (t>along.min()+rim)&(t<along.max()-rim)
             if pair["y"]:
                 y = floor-rest[under,2]*unit
                 keep &= (y>=pair["y"][0])&(y<=pair["y"][1])
@@ -339,6 +349,35 @@ def swallowed(xyz, normal, riders, step):
     return rows
 
 
+def threads(rest, runtime, worn):
+    """Neighbors on cloth that several bones bend: (part, points, their neighbors, distance at which a gap opens)."""
+    found = []
+    for n in worn:
+        p = runtime.rig["parts"][n]
+        own = np.arange(p["start"],p["stop"])
+        if len(own)<200 or (runtime.weights[own]>.05).sum(1).max()<2:
+            continue
+        # A few thousand evenly spread points give the share as well as all of them.
+        some = own[::max(1,len(own)//6000)]
+        gap,near = cKDTree(rest[own]).query(rest[some],k=7,workers=4)
+        # Splats three spreads apart no longer meet. The size is the real one, so closely set splats may move further.
+        reach = 3*np.exp(runtime.base[some,10:13].max(1))
+        found.append((n,some,own[near[:,1:]],reach))
+    return found
+
+
+def opened(xyz, cloth):
+    """Share of points beside a gap: halfway to a neighbor there is no splat near enough to cover the cloth."""
+    result = {}
+    for n,some,near,reach in cloth:
+        p,q = xyz[some][:,None],xyz[near]
+        halfway = (p+q)/2
+        around = np.concatenate([p,q],1)
+        clear = np.linalg.norm(halfway[:,:,None]-around[:,None],axis=3).min(2)
+        result[n] = float((clear.max(1)>reach/2).mean())
+    return result
+
+
 def forgotten(xyz, normal, runtime, pairs, body, step):
     """Body parts that pass through a garment although no covers mention them."""
     known = {u for p in pairs for u in p["under"]}
@@ -364,7 +403,10 @@ def inspect(v1, pairs, step, body=(), limits=(.002,.06), worn=()):
     # Only the points under test have to move.
     riders = resting(rest[:,:3].astype(float),normal,runtime,list(worn),step,
                      {(p["garment"],u) for p in pairs for u in [*p["under"],*p["ignore"]]})
-    used = np.unique(np.concatenate([np.r_[w[2],w[4]] for w in work]+[np.r_[r[2],r[3]] for r in riders])) if work or riders else np.arange(0)
+    cloth = threads(rest[:,:3].astype(float),runtime,worn)
+    used = [np.r_[w[2],w[4]] for w in work]+[np.r_[r[2],r[3]] for r in riders]+[np.r_[c[1],c[2].ravel()] for c in cloth]
+    used = np.unique(np.concatenate(used)) if used else np.arange(0)
+    cloth = [(n,np.searchsorted(used,a),np.searchsorted(used,b),gap) for n,a,b,gap in cloth]
     riders = [(c,n,np.searchsorted(used,a),np.searchsorted(used,b)) for c,n,a,b in riders]
     work = [(g,n,np.searchsorted(used,a),np.searchsorted(used,b),np.searchsorted(used,c)) for g,n,a,b,c in work]
     whole = rest,runtime.weights
@@ -373,7 +415,7 @@ def inspect(v1, pairs, step, body=(), limits=(.002,.06), worn=()):
     lifted = rest.copy()
     lifted[:,:3] += normal[used]*1e-3
     runtime.base = rest
-    report,attached = {},{}
+    report,attached,torn = {},{},{}
     problems = [f"unlisted: {r['under']} passes through {r['garment']} ({r['outside']:.1%}). Add it to covers, or to ignore after looking"
                 for r in missed]
     problems += sorted({f"unlisted: {p['garment']} bends with {u}, but nothing checks it. Add it to covers, or to ignore after looking"
@@ -409,6 +451,8 @@ def inspect(v1, pairs, step, body=(), limits=(.002,.06), worn=()):
         if pose!="rest":
             sunk = swallowed(xyz,out,riders,step)
             attached[pose] = sunk
+            torn[pose] = opened(xyz,cloth)
+            problems += [f"{pose}: {n} is pulled apart ({v:.1%}). Raise its blend, or set dense there" for n,v in torn[pose].items() if v>.02]
             problems += [f"{pose}: {r['part']} disappears under {r['cloth']} ({r['share']:.0%}). Bind it on the cloth"
                          for r in sunk if r["share"]>limits[1]]
     tested = {(r["garment"],r["under"]):r["tested"] for r in report["rest"]}
@@ -418,6 +462,8 @@ def inspect(v1, pairs, step, body=(), limits=(.002,.06), worn=()):
             problems.append(f"unmeasured: {pair['garment']} covers {empty or pair['missing'] or 'nothing'}")
     if riders:
         report["riders"] = attached
+    if cloth:
+        report["pulled_apart"] = torn
     return report,problems
 
 
@@ -460,12 +506,15 @@ def bake(design, source, plan, out):
         worn.update(spec.get("provides",{}))
     solid = copy.deepcopy(design)
     solid.pop("provides",None)
+    solid.pop("reference",None)
     follows = {p["id"] for p in solid["parts"] if attach(p,worn)}
     with tempfile.TemporaryDirectory(dir=source.parent) as folder:
         flat = Path(folder)/"design.json"
         for p in solid["parts"]:
             relocate(p,source.parent,flat.parent)
-        solid["projection"]["sheet"] = Path(os.path.relpath((source.parent/solid["projection"]["sheet"]).resolve(),flat.parent.resolve())).as_posix()
+        drawn = solid["projection"]
+        for owner,key in [(drawn,"sheet")]+[(v,"image") for v in drawn.values() if isinstance(v,dict) and "image" in v]:
+            owner[key] = Path(os.path.relpath((source.parent/owner[key]).resolve(),flat.parent.resolve())).as_posix()
         rig.write(flat,solid)
         rig.character_layers.build(flat,Path(folder)/"static")
         parts = rig.read(Path(folder)/"static/parts.json")["parts"]

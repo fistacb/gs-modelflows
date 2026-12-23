@@ -8,7 +8,7 @@ from scipy.spatial import cKDTree
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from shared.character_shapes import decal, lower
 from shared.geometry import Profile
-from shared.quarter_view import face_entry, outward, project
+from shared.quarter_view import face_entry, outward, project, solve_camera
 
 ROWS = [[100,70,130,-30,34],[120,66,134,-30,40],[140,66,134,-26,42],[160,72,128,-18,42],[175,84,116,2,38],[182,94,106,14,34]]
 TURN = [[110,2],[150,2],[182,24]]
@@ -95,6 +95,15 @@ class QuarterView(unittest.TestCase):
         host = section(entry)
         for y in (130,145,160):
             self.assertAlmostEqual(reach(host,y,38),reach(true,y,38),delta=.6)
+
+    def test_few_landmarks_do_not_tilt_the_head(self):
+        # Read by hand: two pairs and a chin also fit a head tilted by 22 degrees.
+        marks = dict(pupil=dict(front=[[343,104.3],[371.2,104.3]],quarter=[[326.7,592.3],[486.7,586]]),
+                     mouth=dict(front=[[349.1,131.2],[365.2,131.4]],quarter=[[344,763.3],[436.7,771.3]]),
+                     chin=dict(front=[[357,146.2]],quarter=[[387.3,872.7]],depth=46))
+        cam = solve_camera(marks,356.6)[0]
+        self.assertLess(abs(np.degrees(cam[2:4])).max(),8)
+        self.assertAlmostEqual(np.degrees(cam[1]),32,delta=3)
 
     def test_line_is_smoothed_outward_only(self):
         y = np.arange(8.)

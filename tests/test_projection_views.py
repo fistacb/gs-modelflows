@@ -1,0 +1,100 @@
+import unittest
+
+import numpy as np
+
+from shared.character_projection import project
+
+W,H = 40,40
+
+
+def wall(view):
+    """A flat 40 x 40 sheet of splats that faces the view. Returns the cloud and its horizontal design coordinate."""
+    a,y = (v.ravel().astype(float) for v in np.meshgrid(np.arange(W),np.arange(H)))
+    cloud = np.zeros((len(a),17))
+    if view=="front":
+        cloud[:,:3] = np.c_[a,-5+.001*np.sin(a),H-y]
+    else:
+        side = 5 if view=="right" else -5
+        cloud[:,:3] = np.c_[side+.001*np.sin(a),-a,H-y]
+    return cloud,a,y
+
+
+def paint(view, plan, image, ids=("wall",), **extra):
+    cloud,a,y = wall(view)
+    # A second sheet behind the first gives the normals an outside.
+    back = cloud.copy()
+    back[:,1 if view=="front" else 0] *= -1
+    both = np.vstack([cloud,back])
+    cfg = dict(frame=[0,H,1],parts=[dict(id=ids[0])],projection=dict(sheet="sheet",**{view:plan},**extra))
+    parts = {ids[0]:dict(start=0,stop=len(both),index=0)}
+    project(both,cfg,parts,np.ones(len(both),bool),lambda name,_:image[name])
+    return ((both[:len(a),6:9]*.28209479+.5)*255).round(),a,y
+
+
+def blank(h=H, w=W, color=(10,20,30)):
+    im = np.full((h,w,4),255,np.uint8)
+    im[:,:,:3] = color
+    return im
+
+
+class TestProjectionViews(unittest.TestCase):
+    def test_larger_drawing_is_placed_by_design_points(self):
+        big = blank(120,120)
+        big[:,60:,:3] = 200
+        rgb,x,y = paint("front",dict(image="big",match=[[[0,0],[0,0]],[[39,39],[117,117]]]),dict(sheet=blank(),big=big))
+        mid = (y>5)&(y<34)
+        self.assertTrue((rgb[mid&(x>21)&(x<35),0]==200).all())
+        self.assertTrue((rgb[mid&(x<19)&(x>4),0]==10).all())
+
+    def test_flip_uses_one_side_for_the_other(self):
+        im = blank()
+        im[:,30:,:3] = 200                                       # the drawn front of the body
+        plain,z,y = paint("left",dict(origin=0),dict(sheet=im))
+        other,z,y = paint("right",dict(origin=0,flip=True),dict(sheet=im))
+        mid = (y>5)&(y<34)&(z>3)&(z<36)
+        np.testing.assert_array_equal(plain[mid],other[mid])
+        self.assertTrue((other[mid&(z>32),0]==200).all())
+
+    def test_reserved_area_colors_only_the_named_part(self):
+        im = blank()
+        im[10:30,10:30,:3] = 200
+        plan = dict(origin=0,exclude=[dict(poly=[[9,9],[31,9],[31,31],[9,31]],keep=["tag*"])])
+        inside = lambda r: (r[1]>12)&(r[1]<28)&(r[2]>12)&(r[2]<28)
+        r = paint("front",plan,dict(sheet=im),("cloth",))
+        self.assertLess(r[0][inside(r),0].max(),60)
+        r = paint("front",plan,dict(sheet=im),("tag_1",))
+        self.assertEqual(r[0][inside(r),0].min(),200)
+
+    def test_background_mixed_into_the_rim_is_not_used(self):
+        im = blank(color=(255,255,255))
+        im[6:34,6:34,:3] = 180                                   # the blurred rim
+        im[7:33,7:33,:3] = 10
+        rgb,x,y = paint("front",dict(origin=0),dict(sheet=im),background="ffffff")
+        self.assertLess(rgb[:,0].max(),130)
+
+    def test_avoided_color_stays_out(self):
+        im = blank()
+        im[10:30,10:30,:3] = (250,200,170)
+        cfg_paint = dict(avoid=[["fac8aa",60]],fill=0)
+        cloud,a,y = wall("front")
+        back = cloud.copy(); back[:,1] *= -1
+        both = np.vstack([cloud,back])
+        cfg = dict(frame=[0,H,1],parts=[dict(id="hair",paint=cfg_paint)],projection=dict(sheet="s",front=dict(origin=0)))
+        project(both,cfg,dict(hair=dict(start=0,stop=len(both),index=0)),np.ones(len(both),bool),lambda *_:im)
+        red = (both[:len(a),6]*.28209479+.5)*255
+        self.assertLess(red.max(),140)
+        self.assertAlmostEqual(red[(a==5)&(y==20)][0],10,delta=1)
+
+    def test_avoid_may_not_reach_the_own_color(self):
+        cloud,a,y = wall("front")
+        cfg = dict(frame=[0,H,1],parts=[dict(id="skirt",color="4f4643",paint=dict(avoid=[["b84c2b",170]]))],projection=dict(sheet="s",front=dict(origin=0)))
+        with self.assertRaisesRegex(ValueError,"own color"):
+            project(cloud,cfg,dict(skirt=dict(start=0,stop=len(a),index=0)),np.ones(len(a),bool),lambda *_:blank())
+
+    def test_wrong_match_is_refused(self):
+        with self.assertRaisesRegex(ValueError,"colors nothing"):
+            paint("front",dict(image="big",match=[[[900,0],[0,0]],[[939,39],[39,39]]]),dict(sheet=blank(),big=blank()))
+
+
+if __name__=="__main__":
+    unittest.main()

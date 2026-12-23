@@ -4,6 +4,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 from shared.character_shapes import domed, generate
 from shared.geometry import Profile
+from shared.strands import SPREAD
 
 
 def sections(rows):
@@ -24,13 +25,39 @@ class Strands(unittest.TestCase):
         q,frame = build(dict(kind="strand",path=[[0,0,0],[0,40,0],[0,80,0]],width=[10,20,4],thickness=6,
                              ends=["round","point"]))
         at = lambda y: np.ptp(q[abs(q[:,1]-y)<1.5][:,0])
-        self.assertAlmostEqual(at(40),20,delta=1)
+        # What is seen reaches one splat radius past the outermost points on both sides.
+        self.assertAlmostEqual(at(40)+2*SPREAD,20,delta=.5)
         self.assertLess(at(78),4)
         self.assertLess(np.ptp(q[:,2]),6.5)
         np.testing.assert_allclose(np.linalg.norm(frame["normal"],axis=1),1,atol=1e-6)
         # No holes wider than the splats can cover, including the closed ends.
         self.assertLess(cKDTree(q).query(q,k=4)[0][:,-1].max(),2.2)
         self.assertLess(abs(q[:,1].min()),.6)
+
+    def test_fine_tip(self):
+        item = dict(kind="strand",path=[[0,0,0],[0,40,0],[0,80,0]],width=[10,12,.6],thickness=4,ends=["round","point"])
+        q,frame = build(item,step=2)
+        size = frame["pitch"]
+        self.assertAlmostEqual(size[abs(q[:,1]-30)<3].min(),2)       # full size where the strand is wide
+        self.assertAlmostEqual(size[q[:,1]>78].max(),.5,delta=.15)     # a quarter at the tip, so it stays sharp
+        self.assertLess(cKDTree(q[q[:,1]>70]).query(q[q[:,1]>70],k=3)[0][:,-1].max(),2)
+        # A dark edge needs a splat on both sides of every ring.
+        q,frame = build(dict(item,edge=.6),step=2)
+        middle = abs(q[:,1]-30)<8
+        ring = np.unique(np.round(frame["along"][middle],4))
+        on_edge = middle&(abs(np.cos(frame["angle"]))>.9999)
+        self.assertEqual(on_edge.sum(),2*len(ring))
+
+    def test_ridge(self):
+        item = dict(kind="strand",path=[[0,0,0],[0,40,0],[0,80,0]],width=20,thickness=8,ends=["flat","flat"])
+        round_,_ = build(item)
+        ridge,frame = build(dict(item,section="ridge"))
+        half = lambda q: q[(abs(abs(q[:,0])-5)<.6)&(q[:,2]>0)][:,2].mean()
+        self.assertAlmostEqual(ridge[:,2].max(),round_[:,2].max(),delta=.3)   # same crest
+        self.assertLess(half(ridge),half(round_)-.8)                          # flatter sides
+        self.assertTrue(np.isfinite(frame["normal"]).all())
+        with self.assertRaises(ValueError):
+            build(dict(item,section="square"))
 
     def test_host_follows_surface(self):
         rows = [[0,-30,30,-20,20],[50,-40,40,-30,30],[100,-30,30,-20,20]]
@@ -93,7 +120,7 @@ class Strands(unittest.TestCase):
         host = Profile(dict(id="b",sections=sections(self.ROWS)))
         band = dict(kind="strand",width=4,thickness=2,lift=1,around=dict(host="b",y=[40,70]))
         q,_ = build(band,{"b":host})
-        self.assertAlmostEqual(q[q[:,2]>30][:,1].mean(),40,delta=2)
+        self.assertAlmostEqual(q[q[:,2]>29][:,1].mean(),40,delta=2)
         self.assertAlmostEqual(q[q[:,2]<-28][:,1].mean(),70,delta=3)
         turn = np.sort(np.degrees(host.angle(*q.T)))
         self.assertLess(np.diff(turn).max(),6)      # closed at the back

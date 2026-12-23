@@ -3,7 +3,7 @@ import numpy as np
 from scipy.interpolate import PchipInterpolator
 from .texture_sampling import rgb
 
-KEYS = {"opening","flutes","hem","roll","trim","thickness","inner_color","rim_color"}
+KEYS = {"facing","dense","opening","flutes","hem","roll","trim","thickness","inner_color","rim_color"}
 
 
 def curve(value, name, lo, hi):
@@ -39,11 +39,19 @@ class Sheet:
     def __init__(self, item, profile):
         self.p = profile
         self.lo,self.hi = profile.lo,profile.hi
+        # Which way the opening and the start of the hem look: 0 front, 90 the model's +x side, -90 the other.
+        self.facing = float(item.get("facing",0))
+        if not -180<=self.facing<=180:
+            raise ValueError("facing: degrees, -180..180")
         self.gap = curve(item.get("opening",0),"opening",self.lo,self.hi)
         gaps = self.gap(np.linspace(self.lo,self.hi,65))
         if gaps.min()<0 or gaps.max()>=175:
             raise ValueError("opening: half angle in degrees, 0..175")
         self.closed = gaps.max()==0
+        # Where two legs pull the cloth apart, rows of splats stand closer together: [[angle, times], ...].
+        self.dense = curve(item.get("dense",1),"dense",0,180)
+        if self.dense(np.linspace(0,180,181)).min()<1:
+            raise ValueError("dense: 1 or more")
         self.drop = curve(item.get("hem",0),"hem",0,180)
         self.flutes = settings(item,"flutes",{"count","depth"},dict(start=0.,vary=.15,power=1.5,sharp=1.))
         self.roll = settings(item,"roll",{"radius"},dict(width=.2,start=.8,turn=145))
@@ -58,8 +66,12 @@ class Sheet:
         section = np.broadcast_to(self.lo+v*(self.hi-self.lo),(m,n))
         gap = np.radians(self.gap(section))
         s = (np.arange(n)+.5)/n if self.closed else np.linspace(0,1,n)
+        whole = np.linspace(0,1,2001)
+        many = self.dense(np.degrees(np.pi-abs(2*np.pi*whole-np.pi)))
+        total = np.r_[0,np.cumsum((many[1:]+many[:-1])/2)]
+        s = np.interp(s*total[-1],total,whole)
         t = gap+(2*np.pi-2*gap)*s
-        q = self.p.place(t.ravel(),section.ravel()).reshape(m,n,3)
+        q = self.p.place((t+np.radians(self.facing)).ravel(),section.ravel()).reshape(m,n,3)
         turn = np.degrees(np.pi-abs(t-np.pi))
         # The sections give the width. The hem line then moves each strip of cloth up or down.
         q[...,1] = self.lo+v*(self.hi+self.drop(turn)-self.lo)
@@ -103,6 +115,7 @@ def cloth(item, profile, step):
     loop = np.concatenate([rough,rough[:,:1]],1) if sheet.closed else rough
     m = max(8,int(np.ceil(np.linalg.norm(np.diff(rough,axis=0),axis=2).sum(0).max()/step))+1)
     n = max(12,int(np.ceil(np.linalg.norm(np.diff(loop,axis=1),axis=2).sum(1).max()/step))+1)
+    n = int(np.ceil(n*sheet.dense(np.linspace(0,180,361)).mean()))
     if m*n>4_000_000:
         raise ValueError(f"{item['id']}: step is too small for this cloth")
     q,valley,t,v = sheet.at(m,n)

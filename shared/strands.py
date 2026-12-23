@@ -3,6 +3,7 @@ import numpy as np
 from scipy.interpolate import CubicSpline, PchipInterpolator
 
 ENDS = ("round","point","flat")
+SPREAD = .77  # radius (one standard deviation) of a splat, in sampling steps
 
 
 def unit(v):
@@ -70,7 +71,7 @@ def around_path(spec, hosts, lift):
 
 def lock(spec, step, rng, hosts):
     """One strand. Returns points, normals, distance along, angle and local radius."""
-    unknown = set(spec)-{"path","width","thickness","face","ends","grooves","groove_depth","edge","host","lift","side","around"}
+    unknown = set(spec)-{"path","width","thickness","face","ends","grooves","groove_depth","edge","section","host","lift","side","around"}
     if unknown:
         raise ValueError(f"Unknown strand fields: {sorted(unknown)}")
     if "around" in spec:
@@ -114,8 +115,12 @@ def lock(spec, step, rng, hosts):
         k = np.clip(dist/reach,0,1)
         k = np.sqrt(1-(1-k)**2) if end=="round" else k**.8
         a,b = a*k,b*k
-    skin = np.r_[0,np.cumsum(np.hypot(np.diff(s),np.maximum(abs(np.diff(a)),abs(np.diff(b)))))]
-    count = max(3,int(np.ceil(skin[-1]/step))+1)
+    # Splats as wide as elsewhere would end a fine tip in a blob, so they shrink to half of the local half width.
+    fine = np.clip(a/(2*SPREAD),step/4,step)
+    # Splats reach past the points they sit on. Move the sides in, so the visible width is the given one.
+    a = np.maximum(a-SPREAD*fine,a/2)
+    skin = np.r_[0,np.cumsum(np.hypot(np.diff(s),np.maximum(abs(np.diff(a)),abs(np.diff(b))))/((fine[1:]+fine[:-1])/2))]
+    count = max(3,int(np.ceil(skin[-1]))+1)
     pick = np.interp(np.linspace(0,skin[-1],count),skin,np.arange(len(u)))
     at = lambda v: np.stack([np.interp(pick,np.arange(len(u)),k) for k in np.atleast_2d(v.T)],-1).squeeze()
     tangent = unit(np.gradient(line,axis=0))
@@ -125,7 +130,7 @@ def lock(spec, step, rng, hosts):
     across = unit(across)
     up = np.cross(across,tangent)
     da,db = np.gradient(a,np.maximum(s,0)),np.gradient(b,s)
-    pos,tan,wid,nor,a,b,da,db,s = map(at,(line,tangent,across,up,a,b,da,db,s))
+    pos,tan,wid,nor,a,b,da,db,s,fine = map(at,(line,tangent,across,up,a,b,da,db,s,fine))
     wid,nor,tan = unit(wid),unit(nor),unit(tan)
     grooves = spec.get("grooves",0)
     depth = float(spec.get("groove_depth",.18))
@@ -134,23 +139,45 @@ def lock(spec, step, rng, hosts):
     edge = float(spec.get("edge",0))
     if not 0<=edge<=1:
         raise ValueError("edge: 0..1, how dark the line along both sides of a strand is")
+    section = spec.get("section","round")
+    if section not in ("round","ridge"):
+        raise ValueError("section: round, or ridge for a flat lock with a crest along its middle")
     dense = np.linspace(0,2*np.pi,181)
-    pts,nrm,along,angle,radius,crease = [],[],[],[],[],[]
+    pts,nrm,along,angle,radius,crease,pitch = [],[],[],[],[],[],[]
+
+    def across_at(co, si, i):
+        """Height of the section over its flat middle, and its outward direction, both for a unit of half width."""
+        if section=="round":
+            return b[i]*si,np.stack([co*max(b[i],1e-6),si*max(a[i],1e-6)],1)
+        # The crest is slightly rounded, so that light does not jump there.
+        soft = np.sqrt(co**2+.03)
+        top = np.sqrt(1.03)
+        return b[i]*np.sign(si)*(top-soft)/(top-.03**.5),np.stack([co/soft/(top-.03**.5)*max(b[i],1e-6),np.sign(si)*max(a[i],1e-6)],1)
+
     for i in range(count):
         ring = np.r_[0,np.cumsum(np.hypot(np.diff(a[i]*np.cos(dense)),np.diff(b[i]*np.sin(dense))))]
-        m = max(4,int(np.ceil(ring[-1]/step)))
-        th = np.interp((np.arange(m)+rng.random())/m*ring[-1],ring,dense)
+        m = max(4,int(np.ceil(ring[-1]/fine[i])))
+        if edge:
+            # Every ring gets a splat exactly on both edges, or the dark line breaks into dots.
+            m += m%2
+        shift = 0 if edge else rng.random()
+        th = np.interp((np.arange(m)+shift)/m*ring[-1],ring,dense)
         co,si = np.cos(th),np.sin(th)
-        cut = .5-.5*np.cos(grooves*np.pi*(co+1)) if grooves else np.ones(m)
+        # Dark lines can be narrower than a splat. Average them over its share of the ring, or they break into dots.
+        part = np.interp(((np.arange(m)+shift)[:,None]+np.linspace(-.5,.5,7))/m*ring[-1]%ring[-1],ring,dense) if m>4 else th[:,None]
+        co_,si_ = np.cos(part),np.sin(part)
+        cut = .5-.5*np.cos(grooves*np.pi*(co_+1)) if grooves else np.ones(co_.shape)
         # Grooves run lengthwise and fade out at the edges, where the strand is thin.
-        cut = 1-(1-cut)*abs(si) if grooves else cut
-        line_at = ((abs(co)-.82)/.13).clip(0,1)
-        off = np.outer(a[i]*co,wid[i])+np.outer(b[i]*si*(1-depth*(1-cut)),nor[i])
-        g = np.outer(co*max(b[i],1e-6),wid[i])+np.outer(si*max(a[i],1e-6),nor[i])
+        cut = (1-(1-cut)*abs(si_) if grooves else cut).mean(1)
+        line_at = ((abs(co_)-.82)/.13).clip(0,1)
+        line_at = (line_at**2*(3-2*line_at)).mean(1)
+        high,way = across_at(co,si,i)
+        off = np.outer(a[i]*co,wid[i])+np.outer(high*(1-depth*(1-cut)),nor[i])
+        g = np.outer(way[:,0],wid[i])+np.outer(way[:,1],nor[i])
         slope = da[i]*co**2+db[i]*si**2
         pts.append(pos[i]+off)
         nrm.append(unit(unit(g)-slope[:,None]*tan[i]))
-        along.append(np.full(m,s[i])); angle.append(th); radius.append(np.full(m,ring[-1]/(2*np.pi))); crease.append(cut-1.7*edge*line_at**2*(3-2*line_at))
+        along.append(np.full(m,s[i])); angle.append(th); radius.append(np.full(m,ring[-1]/(2*np.pi))); crease.append(cut-1.7*edge*line_at); pitch.append(np.full(m,fine[i]))
     for end,i,sign in ((ends[0],0,-1),(ends[1],-1,1)):
         if end=="flat" and min(a[i],b[i])>0:
             x,y = np.meshgrid(np.arange(-a[i],a[i]+step,step*.8),np.arange(-b[i],b[i]+step,step*.8))
@@ -159,13 +186,13 @@ def lock(spec, step, rng, hosts):
             pts.append(pos[i]+np.outer(x[keep],wid[i])+np.outer(y[keep],nor[i]))
             nrm.append(np.tile(sign*tan[i],(m,1)))
             along.append(np.full(m,s[i])); angle.append(np.arctan2(y[keep],x[keep]))
-            radius.append(np.full(m,(a[i]+b[i])/2)); crease.append(np.ones(m))
-    return [np.concatenate(v) for v in (pts,nrm,along,angle,radius,crease)]
+            radius.append(np.full(m,(a[i]+b[i])/2)); crease.append(np.ones(m)); pitch.append(np.full(m,step))
+    return [np.concatenate(v) for v in (pts,nrm,along,angle,radius,crease,pitch)]
 
 
 def strands(item, step, rng, hosts):
     """Several locks in one part share a color, a bone and a layer."""
-    keys = ("width","thickness","face","ends","grooves","groove_depth","edge","host","lift","side")
+    keys = ("width","thickness","face","ends","grooves","groove_depth","edge","section","host","lift","side")
     common = {k:item[k] for k in keys if k in item}
     given = [k for k in ("path","locks","around") if k in item]
     if len(given)!=1:
@@ -174,9 +201,9 @@ def strands(item, step, rng, hosts):
     if not specs:
         raise ValueError("strand: empty locks")
     parts = [lock({**common,**spec},step,rng,hosts) for spec in specs]
-    q,n,along,angle,radius,crease = [np.concatenate(v) for v in zip(*parts)]
+    q,n,along,angle,radius,crease,pitch = [np.concatenate(v) for v in zip(*parts)]
     typical = float(np.percentile(radius,75))
-    frame = dict(along=along,angle=angle,radius=radius,normal=n,active=np.ones(len(q),bool),
+    frame = dict(pitch=pitch,along=along,angle=angle,radius=radius,normal=n,active=np.ones(len(q),bool),
                  lock=np.repeat(np.arange(len(parts)),[len(v[0]) for v in parts]),
                  radius_at=lambda v: np.full(np.shape(v),typical))
     return q,crease,frame

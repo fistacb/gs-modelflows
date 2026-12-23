@@ -209,8 +209,11 @@ class Form(unittest.TestCase):
         lock = dict(path=[[0,0,0],[0,40,0]],width=20,thickness=4,face=[0,0,1],ends=["flat","flat"])
         q,tone,_ = strands(dict(lock,edge=1),1,np.random.default_rng(0),{})
         middle = (q[:,1]>5)&(q[:,1]<35)
-        self.assertLess(tone[middle&(abs(q[:,0])>9.6)].max(),0)
-        self.assertEqual(tone[middle&(abs(q[:,0])<8)].min(),1)
+        # width is the visible width, so the outermost splat centers sit inside it by their own spread.
+        rim = abs(q[middle,0]).max()
+        self.assertTrue(8.5<rim<10)
+        self.assertLess(tone[middle&(abs(q[:,0])>rim-.3)].max(),0)
+        self.assertEqual(tone[middle&(abs(q[:,0])<rim-2)].min(),1)
         with self.assertRaises(ValueError):
             strands(dict(lock,edge=2),1,np.random.default_rng(0),{})
 

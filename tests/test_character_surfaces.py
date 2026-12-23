@@ -51,7 +51,7 @@ class TestSurfaces(unittest.TestCase):
         image=np.full((12,12,4),255,np.uint8)
         image[4,4]=[255,0,0,255]
         cfg=dict(frame=[0,12,1],parts=[dict(id=str(i),kind="decal",host="0",center=[1,1],radii=[.5,.5]) for i in range(3)],
-                 projection=dict(sheet="sheet",background="ffffff",front=dict(origin=0)))
+                 projection=dict(sheet="sheet",background="ffffff",margin=0,front=dict(origin=0)))
         parts={str(i):dict(start=i,stop=i+1,index=i) for i in range(3)}
         cloud=np.zeros((3,17))
         cloud[:,:3]=np.array([[4,-1,8],[4,-3,8],[8,-1,4]])

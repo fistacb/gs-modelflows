@@ -1,8 +1,11 @@
 """Visibility-tested four-view color projection in source pixels."""
+from fnmatch import fnmatchcase
+
 import numpy as np
 from scipy import ndimage as nd
 from scipy.spatial import cKDTree
 from .character_shapes import inpoly
+from .closeup import fit
 from .texture_sampling import rgb
 
 
@@ -44,9 +47,12 @@ def project(cloud, cfg, parts, paint, load, known=None):
         raise ValueError("projection requires one or more views")
     img = load(spec["sheet"],"RGBA")
     h,w = img.shape[:2]
-    raw = img[:,:,3]>127
-    if "background" in spec:
-        raw &= np.abs(img[:,:,:3].astype(float)-rgb(spec["background"])).sum(2)>spec.get("threshold",40)
+    def figure(picture, source):
+        inside = picture[:,:,3]>127
+        if "background" in source:
+            inside &= np.abs(picture[:,:,:3].astype(float)-rgb(source["background"])).sum(2)>source.get("threshold",40)
+        return inside
+    raw = figure(img,spec)
     cx,floor,unit = cfg["frame"]
     q = cloud[:,:3].astype(float)*unit
     q = np.column_stack((q[:,0]+cx,floor-q[:,2],-q[:,1]))
@@ -68,6 +74,10 @@ def project(cloud, cfg, parts, paint, load, known=None):
         opt = item.get("paint",{})
         if set(opt.get("views",[]))-{"front","back","right","left"} or opt.get("fill",0)<0:
             raise ValueError("Invalid paint views or fill for "+item["id"])
+        for color,reach in opt.get("avoid",[]):
+            apart = float(np.abs(rgb(color).astype(float)-rgb(item["color"]).astype(float)).sum()) if "color" in item else np.inf
+            if apart<=reach:
+                raise ValueError(f"{item['id']}: avoid {color} reaches the part's own color. Use less than {apart:.0f}")
         options.append(opt)
     base = (cloud[:,6:9]*.28209479+.5)*255
     # Optional material sample for unobserved surfaces. Never copy another
@@ -100,18 +110,42 @@ def project(cloud, cfg, parts, paint, load, known=None):
         if view not in spec: continue
         plan = spec[view]
         dx,dep,face = axes[view]
-        scale = plan.get("scale",1)
-        if scale<=0 or plan.get("scale_y",1)<=0: raise ValueError("Invalid projection scale")
-        u = plan["origin"]+dx*scale
-        v = y*plan.get("scale_y",1)+plan.get("offset_y",0)
-        ix,iy,valid,owner,best = ownership(u,v,dep,labels,w,h)
+        if plan.get("flip"):
+            # One drawn side serves both: read it mirrored.
+            dx = -dx
+        if "image" in plan:
+            # A larger drawing of this side. Parts hide each other on the design's own grid, because on the larger
+            # one the gaps between splats would let the parts behind show through.
+            view_img = load(plan["image"],"RGBA")
+            view_raw = figure(view_img,plan)
+            # Points are given as in the design: x and y from the front or back, depth and y from a side.
+            side = {"front":(1,-cx),"back":(-1,cx),"right":(-1,0),"left":(1,0)}[view]
+            turn = -1 if plan.get("flip") else 1
+            k,move,off = fit([[[turn*(side[0]*a[0]+side[1]),a[1]],b] for a,b in plan["match"]])
+            if off.max()>3:
+                raise ValueError(f"{view}: match points disagree by {off.max():.1f} px")
+            u,v = dx*k+move[0],y*k+move[1]
+            gx,gy,valid,owner,best = ownership(dx-dx.min(),y-y.min(),dep,labels,int(np.ptp(dx))+2,int(np.ptp(y))+2)
+            vh,vw = view_raw.shape
+            valid &= (u>=0)&(u<=vw-1)&(v>=0)&(v<=vh-1)
+            ix,iy = np.rint(u).astype(int).clip(0,vw-1),np.rint(v).astype(int).clip(0,vh-1)
+        else:
+            view_img,view_raw = img,raw
+            scale = plan.get("scale",1)
+            if scale<=0 or plan.get("scale_y",1)<=0: raise ValueError("Invalid projection scale")
+            u = plan["origin"]+dx*scale
+            v = y*plan.get("scale_y",1)+plan.get("offset_y",0)
+            ix,iy,valid,owner,best = ownership(u,v,dep,labels,w,h)
+            gx,gy = ix,iy
         if "crop" in plan:
             l,t,r,b = plan["crop"]
             valid &= (u>=l)&(u<r)&(v>=t)&(v<b)
-        for poly in plan.get("exclude",[]):
-            valid &= ~inpoly(poly,u,v)
+        for area in plan.get("exclude",[]):
+            keep = area.get("keep",[]) if isinstance(area,dict) else []
+            spared = np.array([any(fnmatchcase(p["id"],k) for k in keep) for p in cfg["parts"]],bool)[labels]
+            valid &= spared | ~inpoly(area["poly"] if isinstance(area,dict) else area,u,v)
         allowed = np.array([view in o.get("views",axes) for o in options])
-        valid &= raw[iy,ix] & (owner[iy,ix]==labels) & paint & allowed[labels]
+        valid &= view_raw[iy,ix] & (owner[gy,gx]==labels) & paint & allowed[labels]
         if view=="front":
             for patch in cfg["parts"]:
                 if patch.get("kind")!="decal": continue
@@ -122,19 +156,31 @@ def project(cloud, cfg, parts, paint, load, known=None):
                 valid &= ~(host & (((x-px)/(rx+pad))**2+((y-py)/(ry+pad))**2<=1))
         margin = int(spec.get("margin",4))
         if margin<0: raise ValueError("Negative margin")
+        # The rim of the drawn figure is mixed with the background: skip it, and never spread it to hidden sides.
+        rim = nd.distance_transform_edt(view_raw)[iy,ix]
+        pixel = k if "image" in plan else plan.get("scale",1)
+        valid &= rim>min(margin,2)*pixel
         size = 2*margin+1
-        inner = (nd.minimum_filter(owner,size)[iy,ix]==labels)&(nd.maximum_filter(owner,size)[iy,ix]==labels)
+        inner = (nd.minimum_filter(owner,size)[gy,gx]==labels)&(nd.maximum_filter(owner,size)[gy,gx]==labels)
         if view in ("front","back"):
             copy = valid & inner & mirror & ~fallback
-            base[copy] = img[iy[copy],ix[copy],:3]
+            base[copy] = view_img[iy[copy],ix[copy],:3]
             fallback |= copy
         else:
             valid &= ~mirror | inner
-        valid &= (face>.3)&(n[:,1]<=.8)&(dep>=best[iy,ix]-spec.get("tolerance",2.5))
+        valid &= (face>.3)&(n[:,1]<=.8)&(dep>=best[gy,gx]-spec.get("tolerance",2.5))
+        for i,opt in enumerate(options):
+            # Colors that belong to a neighbor, such as skin beside a lock of hair.
+            for color,reach in opt.get("avoid",[]):
+                own = np.flatnonzero(valid&(labels==i))
+                near = np.abs(view_img[iy[own],ix[own],:3].astype(float)-rgb(color)).sum(1)<reach
+                valid[own[near]] = False
+        if not valid.any():
+            raise ValueError(f"projection {view} colors nothing: check origin, crop, exclude or match")
         weight = face[valid]**3
-        colors[valid] += weight[:,None]*img[iy[valid],ix[valid],:3]
+        colors[valid] += weight[:,None]*view_img[iy[valid],ix[valid],:3]
         total[valid] += weight
-        core |= valid & inner & (face>.6)
+        core |= valid & inner & (face>.6) & (rim>margin*pixel)
         stats[view] = int(valid.sum())
     direct = total>0
     base[direct] = colors[direct]/total[direct,None]

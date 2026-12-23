@@ -97,9 +97,9 @@ def install_global(target: str, force: bool = False, names=SKILL_NAMES) -> None:
                 package = dst / "shared"
                 package.mkdir(exist_ok=True)
                 modules = ["__init__.py", "texture_sampling.py", "ply_io.py"]
-                modules += ["primitives.py", "materials.py"] if name == "gs-prop-modeling" else ["geometry.py", "surfaces.py", "themes.py", "textures.py", "texture_recipes.json"]
+                modules += ["primitives.py", "materials.py"] if name == "gs-prop-modeling" else ["geometry.py", "quarter_view.py", "surfaces.py", "themes.py", "textures.py", "texture_recipes.json"]
                 if name in ("gs-character-modeling", "gs-character-rig", "gs-render"):
-                    modules.extend(["gaussian_preview.py","character_shapes.py","strands.py","character_projection.py","cloth.py","hair.py","yarn_units.py","size_report.py","form.py"])
+                    modules.extend(["gaussian_preview.py","character_shapes.py","strands.py","character_projection.py","cloth.py","hair.py","yarn_units.py","size_report.py","form.py","closeup.py","drawing_parts.py"])
                 if name == "gs-render":
                     for helper in ("rig.py", "solver.js"):
                         shutil.copy2(SKILLS_SRC / "gs-character-rig" / "scripts" / helper,

@@ -6,6 +6,7 @@ import fnmatch
 import numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage as nd
+from .closeup import fit, missing
 from .gaussian_preview import preview
 from .texture_sampling import rgb
 
@@ -22,7 +23,8 @@ def views(cfg):
             spec["side"] = cfg["projection"]["right"]
     else:
         return None,{}
-    return spec,{k:spec[k] for k in ANGLE if k in spec}
+    # A side colored from a larger drawing alone has no place on the sheet to compare with.
+    return spec,{k:spec[k] for k in ANGLE if k in spec and "origin" in spec[k]}
 
 
 def solid(spec, view, image):
@@ -125,7 +127,7 @@ def portrait(cloud, cfg, parts, load, path, size=520):
     """
     spec,used = views(cfg)
     if "face" not in (spec or {}) or "front" not in used:
-        return
+        return []
     l,t,r,b = spec["face"]
     view = used["front"]
     if r<=l or b<=t:
@@ -160,15 +162,36 @@ def portrait(cloud, cfg, parts, load, path, size=520):
     scale = .47*full/max(wide,reach)
     window = int(2*half*scale)
     sheet = Image.new("RGB",(4*size,size),"white")
-    drawing = Image.fromarray(load(spec["sheet"],"RGBA"))
+    image = load(spec["sheet"],"RGBA")
     x,y = (l+r-side)//2,(t+b-side)//2
-    cut = drawing.crop((x,y,x+side,y+side)).resize((size,size),Image.LANCZOS)
+    window_ = (x,y,x+side,y+side)
+    inside = np.array(Image.fromarray(solid(spec,view,image)).crop(window_).resize((size,size)))
+    cut = Image.fromarray(image).crop(window_).resize((size,size),Image.LANCZOS)
+    if "closeup" in spec:
+        # The same area in the enlarged drawing: sheet pixels to design pixels to close-up pixels.
+        big = Image.fromarray(load(spec["closeup"]["image"],"RGBA"))
+        s,move,_ = fit(spec["closeup"]["match"])
+        u = ((x-view["origin"])/k+cx)*s+move[0]
+        v = (y-view.get("offset_y",0))/ky*s+move[1]
+        cut = big.transform((size,size),Image.AFFINE,(side/k*s/size,0,u,0,side/ky*s/size,v),Image.BICUBIC)
+    plain = Image.new("RGBA",(size,size),"white")
+    plain.alpha_composite(cut)
+    cut = plain
     sheet.paste(cut,(0,0),cut)
     for i in range(3):
         a = i*full+(full-window)//2
         c = (full-window)//2
         sheet.paste(model.crop((a,c,a+window,c+window)).resize((size,size),Image.LANCZOS),((i+1)*size,0))
+    drawn,front = np.array(cut.convert("RGB")),np.array(sheet.crop((size,0,2*size,size)))
+    found = missing(drawn,front,inside)
+    pen = ImageDraw.Draw(sheet)
+    for n,(px,py) in enumerate(found,1):
+        for shift in (0,size):
+            pen.ellipse([px+shift-15,py-15,px+shift+15,py+15],outline="yellow" if shift else "blue",width=2)
+            pen.text((px+shift+17,py-7),str(n),fill="yellow" if shift else "blue",font_size=15)
     sheet.save(path)
+    # Say where to look in design pixels, the unit that parts are written in.
+    return [[round((x+px*side/size-view["origin"])/k+cx,1),round((y+py*side/size-view.get("offset_y",0))/ky,1)] for px,py in found]
 
 
 def quarter(cloud, cfg, parts, host, item, image, path, size=640):

@@ -1,6 +1,7 @@
 """Exercise installed skills away from the checkout and each other."""
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,16 @@ class TestStandaloneModeling(unittest.TestCase):
             install_skills.install_global("codex", names=(name,))
         self.assertEqual(list(root.iterdir()), [root / name])
         return root / name
+
+    def test_every_shared_import_is_installed(self):
+        for name in ("gs-character-modeling","gs-character-rig","gs-render","gs-mascot-modeling","gs-prop-modeling"):
+            skill = self.install(name)
+            have = {p.stem for p in (skill/"shared").glob("*.py")}
+            for source in [*(skill/"scripts").glob("*.py"),*(skill/"shared").glob("*.py")]:
+                text = source.read_text(encoding="utf8")
+                pattern = r"^\s*from shared\.(\w+) import" + (r"|^\s*from \.(\w+) import" if source.parent.name=="shared" else "")
+                for found in re.finditer(pattern,text,re.M):
+                    self.assertIn(next(g for g in found.groups() if g),have,f"{name}: {source.name}")
 
     def test_character_only(self):
         skill = self.install("gs-character-modeling")
