@@ -1,6 +1,7 @@
 """Orthographic CPU renderer for isotropic DC character splats."""
 import math
-from concurrent.futures import ProcessPoolExecutor
+import sys
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import numpy as np
 from PIL import Image
 
@@ -56,7 +57,15 @@ def _numpy(acc, trans, order, u, v, sigma, color, opacity):
         order = order[12000:]
 
 
-_composite = njit(_fast) if njit else _numpy
+# Without the interpreter lock, several views can be drawn in threads at once.
+_composite = njit(nogil=True)(_fast) if njit else _numpy
+
+
+def slow_notice(count):
+    """The fallback gives the same picture, but takes many times longer. Say so instead of just being slow."""
+    if njit is None and count>200000:
+        print("numba is not installed, so drawing uses the slow fallback. The picture is the same. "
+              "Speed it up with: pip install numba",file=sys.stderr,flush=True)
 
 
 def _tile(job):
@@ -94,7 +103,11 @@ def preview(data, path, angles=(0,45,90,180), size=(540,790)):
         v = h/2-z*scale
         order = np.argsort(y*c-x*s,kind="stable")
         jobs.append((w,h,order,u,v,sigma,color,alpha))
-    if njit or len(data)<60000:
+    slow_notice(len(data))
+    if njit:
+        with ThreadPoolExecutor(min(4,len(jobs))) as pool:
+            tiles = list(pool.map(_tile,jobs))
+    elif len(data)<60000:
         tiles = map(_tile,jobs)
     else:
         with ProcessPoolExecutor(min(4,len(jobs))) as pool:

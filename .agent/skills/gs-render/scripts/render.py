@@ -19,7 +19,7 @@ for root in (HERE.parent, HERE.parents[2], HERE.parents[3]):
     if (root/"shared/gaussian_preview.py").is_file():
         sys.path.insert(0, str(root))
         break
-from shared.gaussian_preview import _composite
+from shared.gaussian_preview import _composite, slow_notice
 from shared.ply_io import read_ply
 
 
@@ -244,6 +244,7 @@ def main():
     times = [i/args.fps for i in range(count)]
     channels = motion_keys(spec,runtime) if args.motion else {}
     moving = any(group!="camera" for group,_ in channels)
+    slow_notice(len(still_data))
     camera = Camera(still_data,args.size,bg)
     camera.lighting = None
     camera.moving = moving or bool(args.physics)
