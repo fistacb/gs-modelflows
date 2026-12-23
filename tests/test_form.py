@@ -9,12 +9,12 @@ from PIL import Image
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"skills/gs-character-modeling/scripts"))
 from scipy.spatial import cKDTree
 from shared import size_report
-from shared.character_shapes import generate, turned
+from shared.character_shapes import flat_lids, generate, turned
 from shared.form import contact, sunken_eyes
 from character_layers import feather
 from shared.geometry import Profile
 from shared.yarn_units import yarn
-from shared.surfaces import finish, wrap
+from shared.surfaces import finish, reflections, wrap
 from tests.test_strands import build, sections
 
 ROWS = [[0,-20,20,-20,20],[40,-30,30,-30,30],[80,-40,40,-40,40]]
@@ -213,6 +213,33 @@ class Form(unittest.TestCase):
         self.assertEqual(tone[middle&(abs(q[:,0])<8)].min(),1)
         with self.assertRaises(ValueError):
             strands(dict(lock,edge=2),1,np.random.default_rng(0),{})
+
+    def test_flat_lids(self):
+        # A crown that is still curving in when it is cut off, and a body with a straight wall.
+        head = [[56,-34,34,-62,18],[62,-48,48,-74,30],[75,-66,66,-92,44],[112,-99,99,-117,70]]
+        wall = [[0,-20,20,-20,20],[40,-21,21,-21,21],[80,-22,22,-22,22]]
+        def found(ground=np.inf,flip=False,**parts):
+            items = [dict(id=k,**v) for k,v in parts.items()]
+            rows = {i["id"]:(i["rows"],"") for i in items}
+            hosts = {k:Profile(dict(id=k,sections=sections(v[0]))) for k,v in rows.items()}
+            return flat_lids(items,rows,hosts,ground)
+        self.assertEqual(found(head=dict(rows=head,close=["top"])),[("head","top")])
+        self.assertEqual(found(head=dict(rows=head,dome=dict(top=7))),[])
+        self.assertEqual(found(body=dict(rows=wall,close=["top","bottom"])),[])
+        hat = [[20,-60,60,-90,60],[60,-60,60,-90,60],[90,-60,60,-90,60]]
+        self.assertEqual(found(head=dict(rows=head,close=["top"]),hat=dict(rows=hat)),[])
+        sole = [[-y,l,r,b,f] for y,l,r,b,f in head[::-1]]
+        self.assertEqual(found(sole=dict(rows=sole,close=["bottom"])),[("sole","bottom")])
+        self.assertEqual(found(ground=-57,sole=dict(rows=sole,close=["bottom"])),[])
+
+    def test_metal_shines_from_every_side(self):
+        # The same curved plate, turned to each side, must look the same from there.
+        a,b = np.meshgrid(np.linspace(-1.2,1.2,41),np.linspace(-1,1,31))
+        n = np.stack([np.sin(a)*np.cos(b),np.sin(b),np.cos(a)*np.cos(b)],-1).reshape(-1,3)
+        front = reflections(n,.8)
+        for turned_ in (n*[-1,1,-1],n[:,[2,1,0]]*[1,1,-1],n[:,[2,1,0]]*[-1,1,1]):
+            np.testing.assert_allclose(reflections(turned_,.8),front,atol=1e-9)
+        self.assertGreater(front.std(),.1)
 
     def test_size_report(self):
         sheet = np.full((120,100,3),255,np.uint8)

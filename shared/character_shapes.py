@@ -238,6 +238,35 @@ def domed(item, rows):
     return rows
 
 
+def flat_lids(items, measured, hosts, ground=np.inf):
+    """Ends closed flat although the outline is still curving in. A rounded head or shoulder needs a dome.
+
+    Soles end flat on the ground."""
+    found = []
+    for item in items:
+        rows = measured.get(item["id"],([],))[0]
+        for end in item.get("close",[]):
+            if len(rows)<3 or end in item.get("dome",{}):
+                continue
+            last,near = (rows[0],rows[1]) if end=="top" else (rows[-1],rows[-2])
+            y,l,r,b,f = map(float,last)
+            if end=="bottom" and y>=ground:
+                continue
+            height = abs(y-near[0])
+            # Past 45 degrees in both views the outline is closer to a dome than to a wall.
+            if min((near[2]-near[1])-(r-l),(near[4]-near[3])-(f-b))/2<=height or min(r-l,f-b)<=0:
+                continue
+            x,z = (l+r)/2,(b+f)/2
+            inside = False
+            for name,host in hosts.items():
+                if name!=item["id"] and host.lo<y<host.hi:
+                    cx,half,near_z,far_z = host.fn(y)
+                    inside |= abs(x-cx)<half and far_z<z<near_z
+            if not inside:
+                found.append((item["id"],end))
+    return found
+
+
 def caps(item, rows, step):
     ends = item.get("close", [])
     if not isinstance(ends,list) or set(ends)-{"top","bottom"}:

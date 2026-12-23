@@ -222,6 +222,23 @@ def finish(cfg, part, points, step, profile=None, frame=None, colors=None, load=
     return apply(kind,cfg,part,spec,points,step,profile,wrap(points,part,profile),colors,load)
 
 
+def reflections(normal, polish):
+    """Reflection bands as seen from the front, right, back and left, blended by where the surface faces.
+
+    A reflection moves with the viewer. Baked for the front only, every side and back would be dark.
+    """
+    x,y,z = normal.T
+    total = np.zeros(len(normal))
+    weight = np.zeros(len(normal))
+    for right,toward in ((x,z),(-z,x),(-x,-z),(z,-x)):
+        light = -.45*right-.7*y+.555*toward
+        # A small floor lets level surfaces average all four views.
+        w = np.maximum(toward,0)**2+1e-6
+        total += w*(.85+.35*light*(1-polish)+(np.interp(light,*METAL.T)-.85)*polish)
+        weight += w
+    return total/weight
+
+
 def apply(kind, cfg, part, spec, points, step, profile, frame, colors, load):
     normal = frame["normal"]
     if kind=="gem":
@@ -233,8 +250,7 @@ def apply(kind, cfg, part, spec, points, step, profile, frame, colors, load):
         polish = float(spec.get("polish",.8))
         if not 0<=polish<=1:
             raise ValueError("metal polish must be in 0..1")
-        light = normal@np.array([-.45,-.7,.555])
-        return .85+.35*light*(1-polish)+(np.interp(light,*METAL.T)-.85)*polish
+        return reflections(normal,polish)
     light = normal@np.array([-.42,-.68,.6])
     if kind=="anime":
         if "shade_color" in part:

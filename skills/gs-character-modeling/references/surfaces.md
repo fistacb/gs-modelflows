@@ -32,9 +32,9 @@
 - strand は同じ色・骨・層の束を locks にまとめ、共通の値は部品側に書く。width と thickness は1つの値か path の点ごとの値。thickness の省略時は width の45%。face は平たい面の外向き（1方向か点ごと）で、束の進行方向と平行にしない。path は指定点を滑らかに通る。grooves は長さ方向の溝の本数（髪は2〜4）、groove_depth は溝の深さ。ends は round / point / flat。
 - 体や服に沿う strand は host に断面部品、path に正面の [x,y] だけ、lift に浮かせる量を書く。深度は host の表面から決まる。背面は "side":"back"。
 - hand は wrist・direction・up（手の甲）・thumb（親指側）を [x,y,深度]、length・width を設計座標で書く。curl は0が伸ばした指、1が握りこぶし。1つの値か [人差し指,中指,薬指,小指,親指]。spread は指の開き。指は hand の骨にまとめて付くので、指ごとの動きには対応しない。
-- profile の端を丸く閉じるときは close の代わりに "dome":{"top":5,"bottom":3}。値は元の端からさらに伸びる高さ。
+- profile の端を丸く閉じるときは close の代わりに "dome":{"top":5,"bottom":3}。値は元の端からさらに伸びる高さ。頭頂や肩のように輪郭がまだ丸まっている途中の端を close で切ると、平らなふたが見える。その場合は生成時に「closed flat」と出るので dome に変える。高さは、絵の頂点の y と一番端の行の y の差。
 - 服のひだと裾の波は profile / shell に "folds":{"count":15,"depth":5,"from":188,"to":228,"hem":2.5} を書く。山は測った輪郭のまま残り、谷が内側へ depth だけ沈む。from から to にかけて深くなる。hem は裾の上下の波で、下端を閉じた部品には使えない。vary（0〜1、既定0.3）は間隔の不ぞろい、phase は位置。編みの畝や毛のもこもこは from を書かず vary を小さくする。
-- 部品の中の塗り分けは "zones":[{"color":"446793","y":[221,229]}]。y の範囲、正面から見た輪郭 poly（side で front / back / both）、angles（度。0が正面、90が画像の右）で指定し、重なれば後が勝つ。縞や裾の帯のために別部品を重ねない。
+- 部品の中の塗り分けは "zones":[{"color":"446793","y":[221,229]}]。y の範囲、正面から見た輪郭 poly（side で front / back / both）、angles（度。0が正面、90が画像の右）で指定し、重なれば後が勝つ。縞や裾の帯のために別部品を重ねない。頭のように横や背面へ回り込む丸い部品の縞や模様は、front で絵を写さず zones で塗る。写すと、耳や背景の色が側面に筋になって残る。
 - ベルト、帽子の縁、裾の縁取り、靴の帯は strand の path の代わりに "around":{"host":"hat_body","y":[45,109],"angles":[-180,180]}。y は1つの高さか [正面,背面]（傾いた帯）。angles を省くと1周する。
 - stitches の mark は x（交差）、dash（線に沿う）、bar（線を横切る）。size は [線方向,横方向]、width は糸の太さ。path か around か host 上の path に沿って等間隔に並べ、host があれば表面に沿わせる。靴ひもは host を靴、path を足の中心線、mark を x にする。1つだけの印は count を省き、短い線の中央に置く。
 - 絵を外しても誰だか分かるかを、投影なし・"look":"anime" で一度確認する。色の切り替えは zones、留め具とひもは strand と stitches、瞳は大きさの違う decal の重ね（虹彩、瞳孔、光）と strand のまつ毛で作る。

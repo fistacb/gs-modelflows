@@ -22,7 +22,7 @@ else:
 from shared.geometry import Profile
 from shared.surfaces import finish, wrap
 from shared.themes import apply_looks
-from shared.character_shapes import lower, SECTIONS, generate, domed, turned
+from shared.character_shapes import lower, SECTIONS, generate, domed, flat_lids, turned
 from shared.character_projection import project
 from shared.size_report import board, measure as measure_size, portrait, quarter
 from shared.yarn_units import yarn
@@ -214,7 +214,7 @@ def build(config, output, before=None, allow=(), theme=None):
     if allow and not before:
         raise ValueError("--allow requires --before")
     baseline = audit.read(before) if before else None
-    review = {"depth": {}, "front_without_back": [], "textures": {}, "deviations": []}
+    review = {"depth": {}, "front_without_back": [], "textures": {}, "deviations": [], "flat_lids": []}
     cfg = json.loads(config.read_text(encoding="utf-8-sig"))
     if theme:
         from shared.themes import apply_theme
@@ -239,6 +239,7 @@ def build(config, output, before=None, allow=(), theme=None):
             rows, source = part_rows(item,load)
             measured[item["id"]] = rows,source
             hosts[item["id"]] = Profile(dict(item,sections=sections(domed(item,rows))))
+    review["flat_lids"] = flat_lids(cfg["parts"],measured,hosts,floor-cfg["step"])
     for item in cfg["parts"]:
         name = item["id"]
         if not name or name in parts:
@@ -428,6 +429,8 @@ def build(config, output, before=None, allow=(), theme=None):
         if found["depth"]>items[name].get("step",cfg["step"]):
             print(f"{name}: the outline sinks {found['depth']} units at the eyes, seen from {found['angle']} degrees. "
                   "Remove relief beside the eyes and cheeks, or smooth the rows")
+    for name,end in review["flat_lids"]:
+        print(f"{name}: the {end} is closed flat while its outline is still rounding. Use dome instead of close")
     for name in review["face_guessed"]:
         print(f"{name}: front and side views leave the roundness of this face open, and nothing decides it. "
               "Measure a three-quarter drawing into face (references/face.md), or write \"face\": false for a snout or a simple head")
