@@ -52,6 +52,9 @@ description: 人型のイラストや三面図・四面図から、正面の見�
 
 ## 計測と監査をビルドに含める
 
+rows と色は目で読まず、`python -B scripts/measure_parts.py STROKES.json OUT` で測る。やり方は [絵から部品を測る](references/measure.md)。
+
+
 新規の部品は原画から部品別に白い前景・黒い背景の L マスクを作る。部品の意味や隠れた輪郭は原画と照合する。設計の parts 内では rows の代わりに次の形式を使える。
 
 ```json

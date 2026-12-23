@@ -119,6 +119,11 @@ class Form(unittest.TestCase):
         self.assertTrue(np.allclose(cloud[n+200,6:9],before[n+200,6:9]))        # middle is untouched
         self.assertTrue(np.allclose(cloud[n+5,6:9],before[n+5,6:9]))            # the lash stays
 
+    def test_a_later_zone_is_not_darkened_by_an_earlier_one(self):
+        q,c,*_ = full(dict(color="efe5d4",zones=[dict(color="102040",y=[20,60]),dict(color="efe5d4",y=[20,60])]))
+        band = (q[:,1]>25)&(q[:,1]<55)
+        np.testing.assert_allclose(c[band].max(0),[0xef,0xe5,0xd4],atol=1)
+
     def test_planes_and_creases(self):
         a = full(dict())[0]
         q,_,_,_,frame = full(dict(planes=dict(corners=[0,90,180,270],strength=1)))

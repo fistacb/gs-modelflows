@@ -269,7 +269,8 @@ def extend(frame, count):
 
 def zones(item, q, c, allowed, host):
     """Recolor areas by height, by a drawn outline or by angle. Later zones win."""
-    base = rgb(item["color"])
+    # Keep the shading already baked into grooves and folds. Read it once: a zone painted earlier is not a shadow.
+    light = c.sum(1)/max(rgb(item["color"]).sum(),1)
     for zone in item["zones"]:
         if not isinstance(zone,dict) or set(zone)-{"color","y","poly","side","angles"} or "color" not in zone \
            or not {"y","poly","angles"}&set(zone):
@@ -295,9 +296,7 @@ def zones(item, q, c, allowed, host):
             if "angles" in zone:
                 a,b = np.radians(zone["angles"])
                 hit &= (t-a)%(2*np.pi)<=b-a
-        # Keep the shading already baked into grooves and folds.
-        light = c[hit].sum(1)/max(base.sum(),1)
-        c[hit] = rgb(zone["color"])*light[:,None]
+        c[hit] = rgb(zone["color"])*light[hit,None]
     return c
 
 
