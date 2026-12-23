@@ -4,7 +4,7 @@ This advises. It never rejects a model, because the views of a drawing disagree 
 """
 import fnmatch
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 from scipy import ndimage as nd
 from .gaussian_preview import preview
 from .texture_sampling import rgb
@@ -168,4 +168,50 @@ def portrait(cloud, cfg, parts, load, path, size=520):
         a = i*full+(full-window)//2
         c = (full-window)//2
         sheet.paste(model.crop((a,c,a+window,c+window)).resize((size,size),Image.LANCZOS),((i+1)*size,0))
+    sheet.save(path)
+
+
+def quarter(cloud, cfg, parts, host, item, image, path, size=640):
+    """The three-quarter drawing, the model through the solved camera, and its bare head with the drawn cheek line."""
+    from .quarter_view import project
+    info,spec = host.face_info,item["face"]["quarter"]
+    cam = np.array(info["camera"])
+    seen = np.vstack([np.asarray(m["quarter"],float) for m in spec["marks"].values()]+[np.asarray(spec["cheek"],float)])
+    mid,half = (seen.max(0)+seen.min(0))/2,.75*np.ptp(seen,axis=0).max()
+    cx,floor,unit = cfg["frame"]
+    x,y,z = cloud[:,0]*unit+cx-info["center"],floor-cloud[:,2]*unit-info["mid"],-cloud[:,1]*unit
+    flat = cloud.copy()
+    p = project(cam,x,y,z)-mid
+    depth = (x*np.sin(cam[1])+z*np.cos(cam[1]))*np.cos(cam[2])-y*np.sin(cam[2])
+    flat[:,0],flat[:,1],flat[:,2] = p[:,0]/half,-depth*cam[0]/half,-p[:,1]/half
+    flat[:,10:13] += np.log(unit*cam[0]/half)
+    bare = {i["id"] for i in cfg["parts"] if i["id"]==item["id"] or i.get("host")==item["id"]
+            or (i["bone"]==item["bone"] and i["layer"]==item["layer"] and i.get("kind","profile")=="profile")}
+    sheet = Image.new("RGB",(3*size,size),"white")
+    box = [int(v) for v in np.r_[mid-half,mid+half]]
+    sheet.paste(Image.fromarray(image).convert("RGB").crop(box).resize((size,size),Image.LANCZOS),(0,0))
+    for k,names in ((1,None),(2,bare)):
+        use = np.ones(len(flat),bool)
+        if names:
+            use[:] = False
+            for n in names:
+                use[parts[n]["start"]:parts[n]["stop"]] = True
+        near = flat[use&(abs(flat[:,[0,2]])<1).all(1)]
+        corner = np.repeat(near[:1],2,0)
+        corner[:,:3] = [[-1.05,0,-1.05],[1.05,0,1.05]]
+        corner[:,9],corner[:,10:13] = -60,np.log(1e-6)
+        temp = path.with_name(f"_{k}_{path.name}")
+        full = int(size*1.2)
+        preview(np.vstack([near,corner]),temp,angles=(0,),size=(full,full))
+        with Image.open(temp) as im:
+            model = im.convert("RGB")
+        temp.unlink()
+        wide = max(1.05,(abs(near[:,0])+3.2*np.exp(near[:,10])).max())
+        w = int(.94*full/wide)
+        a = (full-w)//2
+        model = model.crop((a,a,a+w,a+w)).resize((size,size),Image.LANCZOS)
+        if names:
+            line = [tuple((np.asarray(v,float)-mid+half)*size/2/half) for v in spec["cheek"]]
+            ImageDraw.Draw(model).line(line,fill=(40,220,120),width=2)
+        sheet.paste(model,(k*size,0))
     sheet.save(path)

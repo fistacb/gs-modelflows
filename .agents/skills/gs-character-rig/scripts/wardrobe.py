@@ -49,6 +49,9 @@ def relocate(part, src, dst):
             part[key] = move(part[key])
     if isinstance(part.get("gradient"),dict):
         part["gradient"]["image"] = move(part["gradient"]["image"])
+    quarter = part["face"].get("quarter",{}) if isinstance(part.get("face"),dict) else {}
+    if "image" in quarter:
+        part["face"] = dict(part["face"],quarter=dict(quarter,image=move(quarter["image"])))
     if "masks" in part:
         part["masks"] = [move(v) for v in part["masks"]]
     surface = part.get("surface")

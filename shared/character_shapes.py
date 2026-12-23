@@ -161,7 +161,19 @@ def decal(it, step, rng, hosts):
     xs, ys = np.meshgrid(np.arange(cx - rx, cx + rx + g, g), np.arange(cy - ry, cy + ry + g, g))
     m = ((xs - cx) / rx) ** 2 + ((ys - cy) / ry) ** 2 <= 1
     x, y = xs[m] + rng.random(m.sum()) * g * .3, ys[m]
-    z = host.front(x, y) + it["lift"]          # re-evaluate the host surface (workflow: 顔)
+    # The grid is even as seen from the front. Where the host turns away, fill the stretched gaps between its points.
+    side = lambda dx, dy: abs(host.front(x + dx, y + dy, False) - host.front(x - dx, y - dy, False)) / 2 / (abs(dx) + abs(dy))
+    nx, ny = (np.rint(np.hypot(1, side(*d))).astype(int) for d in ((g / 2, 0), (0, g / 2)))
+    more = []
+    for i, j in {(int(i), int(j)) for i, j in zip(nx, ny)} - {(1, 1)}:
+        k = (nx == i) & (ny == j)
+        more += [np.c_[x[k] + g * u / i, y[k] + g * v / j] for u in range(i) for v in range(j) if u or v]
+    if more:
+        more = np.concatenate(more)
+        more = more[((more[:, 0] - cx) / rx) ** 2 + ((more[:, 1] - cy) / ry) ** 2 <= 1]
+        x, y = np.r_[x, more[:, 0]], np.r_[y, more[:, 1]]
+    # Lift is the distance from the skin, so a patch on a slope needs more of it along the view.
+    z = host.front(x, y) + it["lift"] * np.sqrt(1 + side(g / 2, 0) ** 2 + side(0, g / 2) ** 2)
     q = np.c_[x, y, z]
     return q, np.tile(rgb(it["color"]), (len(q), 1)), np.ones(len(q), bool)
 
@@ -347,7 +359,7 @@ def shape(item, rows, step, rng, hosts, sections):
         for r in item["radii"]: positive(r)
         if item.get("mask_pad",0)<0: raise ValueError("Negative mask_pad")
         if item.get("lift",0)<0: raise ValueError("Negative decal lift")
-        q,c,fr = decal(dict({"lift":.8},**item),step,rng,hosts)
+        q,c,fr = decal(item if "lift" in item else dict(item,lift=.8),step,rng,hosts)
     elif kind in ("strand","hand","stitches"):
         spec = item
         if "scalp" in item:

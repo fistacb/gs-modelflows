@@ -35,8 +35,9 @@ def surface_path(path, host, lift, side):
             return z
         # Relief exists on the front only. Mirror the plain section about its middle.
         cx,r,f,b = host.fn(np.clip(y,host.lo,host.hi)).T
-        c = np.maximum(0,1-(abs(x-cx)/np.maximum(r,1e-6)).clip(0,1)**(2/host.power))**(host.power/2)
-        return (f+b)/2-(f-b)/2*c
+        m,_,behind,_,power = host.halves(np.clip(y,host.lo,host.hi),r,f,b)
+        c = np.maximum(0,1-(abs(x-cx)/np.maximum(r,1e-6)).clip(0,1)**(2/power))**(power/2)
+        return m-behind*c
     d = .5
     sign = 1 if side=="front" else -1
     normal = unit(np.c_[-(depth(x+d,y)-depth(x-d,y))/(2*d),-(depth(x,y+d)-depth(x,y-d))/(2*d),np.ones(len(x))]*sign)

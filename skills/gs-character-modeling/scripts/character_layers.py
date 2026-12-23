@@ -24,7 +24,7 @@ from shared.surfaces import finish, wrap
 from shared.themes import apply_looks
 from shared.character_shapes import SECTIONS, generate, domed, turned
 from shared.character_projection import project
-from shared.size_report import board, measure as measure_size, portrait
+from shared.size_report import board, measure as measure_size, portrait, quarter
 from shared.yarn_units import yarn
 from shared.form import contact, sunken_eyes
 from shared.character_projection import normals
@@ -188,6 +188,25 @@ def centerline(item):
     return None
 
 
+SPREAD = .77  # radius (one standard deviation) of a splat, in sampling steps
+
+
+def rest(cfg):
+    """Lay decals without a lift just clear of the splats below them: two standard deviations, on slopes too."""
+    step = lambda i: i.get("step",cfg["step"])
+    items = {i["id"]:i for i in cfg["parts"]}
+    below = []
+    for item in cfg["parts"]:
+        if item.get("kind")!="decal":
+            continue
+        if "lift" not in item and item["host"] in items:
+            over = [o["lift"]+2*SPREAD*step(o) for o in below if o["host"]==item["host"] and
+                    all(abs(a-b)<r+s for a,b,r,s in zip(o["center"],item["center"],o["radii"],item["radii"]))]
+            item["lift"] = max([2*SPREAD*step(items[item["host"]])]+over)
+        if "lift" in item:
+            below.append(item)
+
+
 def build(config, output, before=None, allow=(), theme=None):
     import character_audit as audit
     if allow and not before:
@@ -209,6 +228,7 @@ def build(config, output, before=None, allow=(), theme=None):
             return np.array(im.convert(mode))
 
     hosts, measured, masks, finishes, known, facing, under = {}, {}, [], {}, {}, [], []
+    rest(cfg)
     items = {i["id"]:i for i in cfg["parts"]}
     for item in cfg["parts"]:
         if isinstance(item.get("gradient"),dict):
@@ -285,7 +305,7 @@ def build(config, output, before=None, allow=(), theme=None):
                 if item.get("kind")=="decal":
                     way *= np.where(way[:,2]<0,-1,1)[:,None]
             smooth = q.copy()
-        size = .77*step
+        size = SPREAD*step
         if "unit" in item:
             if frame is None:
                 host = hosts.get(name)
@@ -365,14 +385,17 @@ def build(config, output, before=None, allow=(), theme=None):
 
 
     review["size"] = measure_size(cloud,cfg,parts,load)
-    review["sunken_eyes"] = {}
+    review["sunken_eyes"],review["face_guessed"] = {},[]
+    review["quarter"] = {n:h.face_info for n,h in hosts.items() if h.face_info}
     for name in {i["host"] for i in cfg["parts"] if i.get("kind")=="decal"}:
         eyes = [i for i in cfg["parts"] if i.get("kind")=="decal" and i["host"]==name and i["bone"]=="head"]
         # Two patches at one height on both sides of the middle are a pair of eyes.
         pair = [(a,b) for a in eyes for b in eyes if a["center"][0]<b["center"][0] and abs(a["center"][1]-b["center"][1])<.3*a["radii"][1]]
         for a,b in pair[:1]:
             sink,angle = sunken_eyes(hosts[name],a["center"][1]-a["radii"][1],a["center"][1]+a["radii"][1])
-            review["sunken_eyes"][name] = dict(share=round(sink,4),angle=angle)
+            review["sunken_eyes"][name] = dict(depth=round(sink,2),angle=angle)
+            if items[name].get("face") is None:
+                review["face_guessed"].append(name)
     report = output / "audit.json"
     review["before"] = str(before) if before else None
     review["allow"] = list(allow)
@@ -389,12 +412,21 @@ def build(config, output, before=None, allow=(), theme=None):
     # Drawing takes most of the time, so both pictures are made at once.
     with ThreadPoolExecutor(3) as pool:
         for job in [pool.submit(preview,cloud,output/"preview.png"),pool.submit(board,cloud,cfg,parts,load,output/"compare.png"),
-                    pool.submit(portrait,cloud,cfg,parts,load,output/"face.png")]:
+                    pool.submit(portrait,cloud,cfg,parts,load,output/"face.png")]+[
+                    pool.submit(quarter,cloud,cfg,parts,hosts[n],items[n],load(items[n]["face"]["quarter"]["image"],"RGB"),output/f"quarter_{n}.png")
+                    for n in review["quarter"] if "image" in items[n]["face"]["quarter"]]:
             job.result()
     for name,found in review["sunken_eyes"].items():
-        if found["share"]>.015:
-            print(f"{name}: the outline sinks {found['share']:.1%} of the face width at the eyes, seen from {found['angle']} degrees. "
+        # A dent smaller than the sampling step cannot be seen.
+        if found["depth"]>items[name].get("step",cfg["step"]):
+            print(f"{name}: the outline sinks {found['depth']} units at the eyes, seen from {found['angle']} degrees. "
                   "Remove relief beside the eyes and cheeks, or smooth the rows")
+    for name in review["face_guessed"]:
+        print(f"{name}: front and side views leave the roundness of this face open, and nothing decides it. "
+              "Measure a three-quarter drawing into face (references/face.md), or write \"face\": false for a snout or a simple head")
+    for name,info in review["quarter"].items():
+        off = {k:v for k,v in info["landmark_miss"].items() if v>2*items[name].get("step",cfg["step"])}
+        print(f"{name}: quarter view solved at {info['angle']} degrees"+(f". These landmarks do not fit it, in design units: {off}" if off else ""))
     for name,view in (review["size"] or {}).items():
         far = ", ".join(f"y{r['y']} {r['left']}/{r['right']}" for r in view["check"])
         print(f"{name}: overlap {view['overlap']:.3f}. Left/right gaps above {view['limit']}px: {far or 'none'}")

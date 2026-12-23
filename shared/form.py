@@ -9,7 +9,7 @@ def unit(v):
 
 
 def sunken_eyes(host, top, bottom, angles=(45,60)):
-    """How far the far side of a face sinks between brow and cheek, seen at an angle: (share of its width, angle).
+    """How far the far side of a face sinks between brow and cheek, seen at an angle: (design units, angle).
 
     Drawn faces run smoothly there. A socket or a swollen cheek shows as a kink that no front or side view reveals.
     """
@@ -28,7 +28,7 @@ def sunken_eyes(host, top, bottom, angles=(45,60)):
             if len(above) and len(below):
                 k = (y[i]-y[above])[:,None]/(y[below][None]-y[above][:,None])
                 bridge = (edge[above][:,None]*(1-k)+edge[below][None]*k).max()
-                worst = max(worst,((bridge-edge[i])/np.ptp(q[i,:,0]),angle))
+                worst = max(worst,(bridge-edge[i],angle))
     return float(worst[0]),worst[1]
 
 
