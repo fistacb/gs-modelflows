@@ -33,8 +33,13 @@ def spin(path, normal, radius, color, rng, turns, tuck=0):
     ply = (.5+.5*np.cos(3*(a[None,None,:]-phase)))**.6
     n = side[:,:,None]*np.cos(a)[None,None,:,None]+up[:,:,None]*np.sin(a)[None,None,:,None]
     x = p[:,:,None]+n*(rad[:,:,None]*(.80+.20*ply))[...,None]
-    shade = (.84+.24*(n@LIGHT))*(.72+.28*np.clip(np.sin(a)+.25,0,1))[None,None,:]*(.84+.16*ply)
-    shade = shade*np.clip(.84+.26*(n@LIGHT),.72,1.1)/.98
+    # Yarn shades its own roundness only, as if every spot faced the viewer. The surface finish lights the body
+    # as a whole. Lighting it here as well would leave the back twice as dark as the front.
+    right = unit(np.cross([0.,1.,0.],up))
+    here = right*LIGHT[0]+np.cross(up,right)*LIGHT[1]+up*LIGHT[2]
+    light = (n*here[:,:,None]).sum(-1)
+    shade = (.84+.24*light)*(.72+.28*np.clip(np.sin(a)+.25,0,1))[None,None,:]*(.84+.16*ply)
+    shade = shade*np.clip(.84+.26*light,.72,1.1)/.98
     if np.any(tuck):
         t = np.linspace(-1,1,ns)[None,:,None]
         shade = shade*(1-np.reshape(tuck,(-1,1,1))*np.where(t<0,.45,1)*abs(t)**2.5)
@@ -134,7 +139,7 @@ def fur(chart, width, length, q, colors, frame, rng):
     p[:,1:] += unit(p[:,1:]-p[:,:1])*over[:,1:,None]
     p += n*(width*(-.75+.7*t**.8+rng.uniform(-.2,.05,(m,1))))[...,None]
     radius = np.broadcast_to(width*(.40*(1-t)**.7+.08),(m,k))
-    shade = (.80+.24*t)[None]*(.90+.16*np.clip(n@LIGHT,-.6,1))*(1+rng.normal(0,.05,(m,1)))
+    shade = (.80+.24*t)[None]*(.90+.16*LIGHT[2])*(1+rng.normal(0,.05,(m,1)))
     return p.reshape(-1,3),(colors[root][:,None]*shade[...,None]).reshape(-1,3),radius.ravel()
 
 

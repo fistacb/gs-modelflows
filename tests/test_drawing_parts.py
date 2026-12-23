@@ -44,6 +44,9 @@ class DrawingParts(unittest.TestCase):
             half = 20+(y-20)//4
             self.assertAlmostEqual(np.interp(y,rows[:,0],rows[:,1]),60-half,delta=2)
             self.assertAlmostEqual(np.interp(y,rows[:,0],rows[:,2]),60+half,delta=2)
+        tone = {k:sum(bytes.fromhex(parts["coat"][k]["front"])) for k in ("color","lit")}
+        self.assertGreater(tone["lit"],tone["color"])
+        self.assertLess(tone["lit"],tone["color"]+20)
         self.assertTrue(any(h["by"]=="bag" and h["side"]=="right" for h in parts["coat"]["hidden"]["front"]))
 
     def test_side_view_gives_depth(self):

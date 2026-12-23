@@ -119,6 +119,15 @@ class Form(unittest.TestCase):
         self.assertTrue(np.allclose(cloud[n+200,6:9],before[n+200,6:9]))        # middle is untouched
         self.assertTrue(np.allclose(cloud[n+5,6:9],before[n+5,6:9]))            # the lash stays
 
+    def test_yarn_leaves_the_light_on_the_body_to_the_surface(self):
+        q,c,_,_,frame = full(dict(color="808080"))
+        frame = wrap(q,dict(id="x"),host()["x"])
+        frame["active"] = np.ones(len(q),bool)
+        for spec in (dict(type="knit",width=8),dict(type="cord",width=6),dict(type="fur",width=4,length=16)):
+            p,tone,_ = yarn(dict(id="x",unit=spec),q,np.asarray(c,float),frame,1.5,np.random.default_rng(2))
+            light = tone.mean(1)
+            self.assertAlmostEqual(light[p[:,2]<-10].mean()/light[p[:,2]>10].mean(),1,delta=.04,msg=spec["type"])
+
     def test_a_later_zone_is_not_darkened_by_an_earlier_one(self):
         q,c,*_ = full(dict(color="efe5d4",zones=[dict(color="102040",y=[20,60]),dict(color="efe5d4",y=[20,60])]))
         band = (q[:,1]>25)&(q[:,1]<55)

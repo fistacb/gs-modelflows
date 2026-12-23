@@ -187,7 +187,11 @@ def read(image, solids, views, tolerance=1.):
             names = list(spec["strokes"])
             mask = nd.binary_erosion(labels[v]==names.index(name)+1)
             if mask.any():
-                entry.setdefault("color",{})[v] = "%02x%02x%02x"%tuple(np.median(np.asarray(image)[mask][:,:3],axis=0).astype(int))
+                own = np.asarray(image)[mask][:,:3].astype(float)
+                tone = own.mean(1)
+                # The brighter half is the material without the shadows the model adds by itself.
+                for key,some in (("color",own),("lit",own[tone>=np.median(tone)])):
+                    entry.setdefault(key,{})[v] = "%02x%02x%02x"%tuple(np.median(some,axis=0).astype(int))
             hidden = edges(found[v][name],names)
             if hidden:
                 entry.setdefault("hidden",{})[v] = hidden
