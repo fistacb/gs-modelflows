@@ -594,7 +594,11 @@ def build(config, output, before=None, allow=(), theme=None):
               +", ".join(f"{f['part']} {f['shows']}" for f in view["blank"][:12]) if view["blank"] else ""))
     for name,view in review["outline"].items():
         if view["places"]:
-            print(f"{name} outline, places thicker than {view['limit']}px: "+", ".join(f"{f['part']} {f['kind']} at {f['at']}" for f in view["places"][:12])+". See outline.png")
+            print(f"{name} outline, places thicker than {view['limit']}px. Numbers as in rows, model > drawing. See outline.png")
+            for n,f in enumerate(view["places"][:12],1):
+                e = f["edges"]
+                ends = ", ".join(f"{'at' if e['edge']=='y' else 'y'} {v:g}: {e['edge']} {p:g} > {q:g}" for v,p,q in e["rows"])
+                print(f"  {n} {f['part']} {f['kind']}: {ends or f['at']}")
     for name,found in review["masses"].items():
         for view,m in found.items():
             print(f"{name} {view}: overlap {m['overlap']} with the drawn mass"+(". " if m["places"] else "")

@@ -29,6 +29,18 @@ class TestClothDirection(unittest.TestCase):
             middle = 50 if axis==0 else 0
             self.assertTrue(((low[:,axis]-middle)*sign<0).all(),facing)
 
+    def test_each_side_can_have_its_own_hem(self):
+        q = hang(hem=[[-180,0],[-90,0],[0,0],[90,60],[180,0]])
+        self.assertGreater(q[q[:,0]>65,1].max(),95)
+        self.assertLess(q[q[:,0]<35,1].max(),50)
+        # The same numbers on both sides reach the same depth on both, as with 0..180.
+        for hem in ([[-180,9],[-90,30],[0,0],[90,30],[180,9]],[[0,0],[90,30],[180,9]]):
+            q = hang(hem=hem)
+            for side in (q[q[:,0]>69],q[q[:,0]<31]):
+                self.assertAlmostEqual(side[:,1].max(),70,delta=.5)
+        with self.assertRaises(ValueError):
+            hang(hem=[[-180,0],[0,0],[180,5]])
+
     def test_dense_adds_columns_only_where_asked(self):
         even,dense = hang(),hang(dense=[[0,4],[20,4],[40,1],[180,1]])
         front = lambda q: (np.abs(np.degrees(np.arctan2(q[:,0]-50,q[:,2])))<15).sum()

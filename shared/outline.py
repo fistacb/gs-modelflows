@@ -9,6 +9,31 @@ from .fidelity import drawn, owner, placed
 from .size_report import kept, solid, views
 
 
+def edges(mask, inside, blob):
+    """Where the two shapes end along rows, or along columns if the area lies above or below: (across, at, model, drawing).
+
+    inside is the smaller of the two shapes: the run starts at its edge and ends at the edge of the larger one."""
+    for turned in (False,True):
+        m,i,b = (a.T if turned else a for a in (mask,inside,blob))
+        found = []
+        lines = np.flatnonzero(b.any(1))
+        for v in np.unique(np.quantile(lines,[.1,.5,.9]).astype(int)):
+            u = np.flatnonzero(b[v])
+            if not len(u):
+                continue
+            a = z = int(np.median(u))
+            if not m[v,a]:
+                continue
+            while a>0 and m[v,a-1]: a -= 1
+            while z<m.shape[1]-1 and m[v,z+1]: z += 1
+            low,high = a>0 and i[v,a-1], z<m.shape[1]-1 and i[v,z+1]
+            if low!=high:
+                found.append((int(v),a if low else z,z if low else a))
+        if found:
+            return turned,found
+    return False,[]
+
+
 def places(want, have, front, names, limit):
     """Areas at least limit pixels thick that only one of the two shapes covers, largest first, with the part they belong to."""
     r = max(1,int(limit/2))
@@ -25,9 +50,25 @@ def places(want, have, front, names, limit):
             own = front[near[0][v,u],near[1][v,u]]
             own = own[own>=0]
             part = names[np.bincount(own).argmax()] if len(own) else None
-            found.append(dict(part=part,kind=kind,at=[int(np.median(u)),int(np.median(v))],box=[int(u.min()),int(v.min()),int(u.max()),int(v.max())],
+            turned,ends = edges(mask,have if kind=="short" else want,blobs==i)
+            # The inner end belongs to the model where it falls short, and to the drawing where the model is too much.
+            ends = [(v,p,q) if kind=="short" else (v,q,p) for v,p,q in ends]
+            found.append(dict(part=part,kind=kind,edges=dict(across="column" if turned else "row",ends=ends),at=[int(np.median(u)),int(np.median(v))],box=[int(u.min()),int(v.min()),int(u.max()),int(v.max())],
                               share=round(len(v)/max(1,int(want.sum())),4)))
     return sorted(found,key=lambda f:-f["share"])
+
+
+def in_design(ends, cfg, name, view, corner):
+    """Edges in the numbers that rows use: x and y, or depth and y from the side. [height or place, model, drawing]"""
+    k,(l,t) = view.get("scale",1),corner
+    def across(u):
+        d = (u+l-view["origin"])/k
+        return round(float({"front":cfg["frame"][0]+d,"back":cfg["frame"][0]-d,"side":d*(1 if view.get("facing",-1)==1 else -1)}[name]),1)
+    def down(v):
+        return round(float((v+t-view.get("offset_y",0))/view.get("scale_y",k)),1)
+    if ends["across"]=="row":
+        return dict(edge="depth" if name=="side" else "x",rows=[[down(v),across(p),across(q)] for v,p,q in ends["ends"]])
+    return dict(edge="y",rows=[[across(v),down(p),down(q)] for v,p,q in ends["ends"]])
 
 
 def seen_from_behind(front, view, back, shape, corner):
@@ -73,6 +114,7 @@ def outline(cloud, cfg, parts, load, path=None):
             full = np.where(want==turned,full,want)
         found = places(want,full,front,list(parts),limit)
         for f in found:
+            f["edges"] = in_design(f["edges"],cfg,name,view,(l,t))
             f["at"] = [f["at"][0]+l,f["at"][1]+t]
             f["box"] = [f["box"][0]+l,f["box"][1]+t,f["box"][2]+l,f["box"][3]+t]
         result[name] = dict(limit=round(float(limit),1),places=found)

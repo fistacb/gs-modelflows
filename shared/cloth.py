@@ -52,7 +52,12 @@ class Sheet:
         self.dense = curve(item.get("dense",1),"dense",0,180)
         if self.dense(np.linspace(0,180,181)).min()<1:
             raise ValueError("dense: 1 or more")
-        self.drop = curve(item.get("hem",0),"hem",0,180)
+        # Angles 0..180 give both sides the same hem. With angles below 0 the model's -x side has its own.
+        hem = np.asarray(item.get("hem",0),float)
+        self.uneven = hem.ndim==2 and hem.shape[1]==2 and hem[:,0].min()<0
+        self.drop = curve(item.get("hem",0),"hem",-180 if self.uneven else 0,180)
+        if self.uneven and abs(self.drop(-180.)-self.drop(180.))>1e-6:
+            raise ValueError("hem: -180 and 180 are the same place at the back and need the same value")
         self.flutes = settings(item,"flutes",{"count","depth"},dict(start=0.,vary=.15,power=1.5,sharp=1.))
         self.roll = settings(item,"roll",{"radius"},dict(width=.2,start=.8,turn=145))
         if self.flutes and (type(self.flutes["count"])!=int or not 2<=self.flutes["count"]<=60 or self.flutes["depth"]<0
@@ -74,7 +79,7 @@ class Sheet:
         q = self.p.place((t+np.radians(self.facing)).ravel(),section.ravel()).reshape(m,n,3)
         turn = np.degrees(np.pi-abs(t-np.pi))
         # The sections give the width. The hem line then moves each strip of cloth up or down.
-        q[...,1] = self.lo+v*(self.hi+self.drop(turn)-self.lo)
+        q[...,1] = self.lo+v*(self.hi+self.drop(np.where(t>np.pi,-turn,turn) if self.uneven else turn)-self.lo)
         valley = np.zeros((m,n))
         if self.flutes:
             f = self.flutes

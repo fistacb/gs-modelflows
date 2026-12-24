@@ -37,6 +37,12 @@ class Outline(unittest.TestCase):
         q,parts = wall(dict(body=(15,10,70,110),hem=(70,60,76,110)))
         found = outline(q,self.cfg,parts,self.load)["front"]["places"]
         self.assertEqual({(f["part"],f["kind"]) for f in found},{("body","too much"),("hem","short")})
+        ends = {f["part"]:f["edges"] for f in found}
+        # The hem ends at 76 and is drawn to 90, in the numbers of the design.
+        self.assertEqual(ends["hem"]["edge"],"x")
+        for y,model,drawing in ends["hem"]["rows"]:
+            self.assertAlmostEqual(model,76,delta=2)
+            self.assertAlmostEqual(drawing,90,delta=2)
         steps = {s["step"]:s["why"] for s in unfinished(self.cfg,dict(outline=dict(front=dict(limit=4,places=found))))}
         self.assertIn("too much",steps["body"])
         self.assertIn("short",steps["hem"])
