@@ -70,7 +70,7 @@ If you want IDOL to infer the initial shape from a front image, `gs-modeling-v3`
 export GS_IDOL_PYTHON="/path/to/idol-venv/bin/python"
 
 # PowerShell
-$env:GS_IDOL_PYTHON = "D:\tools\idol-venv\Scripts\python.exe"
+$env:GS_IDOL_PYTHON = "C:\path\to\idol-venv\Scripts\python.exe"
 ```
 
 4. Run `python check_env.py` and confirm `"legacy_flow_readiness": { "gs-modeling-v3": true, "gs-rig-v3": true }`.
