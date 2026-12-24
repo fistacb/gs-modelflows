@@ -271,7 +271,7 @@ def apply(kind, cfg, part, spec, points, step, profile, frame, colors, load):
         if not 0<=polish<=1:
             raise ValueError("metal polish must be in 0..1")
         return reflections(normal,polish)
-    light = normal@np.array([-.42,-.68,.6])
+    light = frame.get("light",normal)@np.array([-.42,-.68,.6])
     if kind=="anime":
         if "shade_color" in part:
             # Painted shadows have their own hue. Skin turns pink there, not grey.

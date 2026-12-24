@@ -20,6 +20,50 @@ def build(item, hosts=None, step=1):
 HAND = dict(kind="hand",wrist=[0,0,0],direction=[1,0,0],up=[0,-1,0],thumb=[0,0,1],length=40,width=20)
 
 
+def colored(item):
+    item = dict(dict(id="x",color="e0e0e0",kind="strand",face=[0,0,1],thickness=4),**item)
+    q,c,_,_,frame = generate(item,None,1,np.random.default_rng(1),{},sections)
+    return q,np.asarray(c),frame
+
+
+class DrawnHair(unittest.TestCase):
+    PAIR = dict(locks=[dict(path=[[0,0,0],[0,60,0]],width=30),dict(path=[[50,0,0],[50,60,0]],width=14)],edge=1)
+
+    def test_drawn_line_is_equally_wide_on_every_lock(self):
+        q,c,frame = colored(dict(self.PAIR,line_color="4040c0",line_width=2))
+        for center,half in ((0,15),(50,7)):
+            on = (abs(q[:,0]-center)<=half)&(abs(q[:,1]-30)<8)
+            off = abs(q[on,0]-center)
+            blue = c[on,0]<100
+            self.assertGreater(off[blue].min(),half-4)
+            # Only the line changes color. The rest keeps the exact hair color.
+            np.testing.assert_allclose(c[on][off<half-4.5],224)
+        plain = colored(self.PAIR)[1]
+        np.testing.assert_allclose(np.ptp(plain,axis=1),0,atol=1e-9)
+
+    def test_locks_lit_as_one_surface(self):
+        q,_,frame = colored(self.PAIR)
+        self.assertNotIn("light",frame)
+        q,_,frame = colored(dict(self.PAIR,mass=1))
+        outer = frame["normal"][:,2]>.3
+        np.testing.assert_allclose(frame["light"][outer],np.tile([0,0,1],(outer.sum(),1)),atol=1e-6)
+        under = frame["normal"][:,2]<-.3
+        np.testing.assert_allclose(frame["light"][under],frame["normal"][under],atol=1e-6)
+        with self.assertRaises(ValueError):
+            colored(dict(self.PAIR,mass=2))
+
+    def test_light_band_breaks_at_every_lock(self):
+        q,c,frame = colored(dict(self.PAIR,shine=dict(y=[20,40],tooth=6,color="ffffff")))
+        lit = c.min(1)>254
+        self.assertTrue(lit.any())
+        self.assertTrue(((q[lit,1]>17)&(q[lit,1]<43)).all())
+        self.assertGreater(frame["normal"][lit,2].min(),-1e-6)
+        self.assertEqual(set(frame["lock"][lit]),{0,1})
+        self.assertLess((abs(frame["across"][lit])/frame["half"][lit]).max(),1)
+        with self.assertRaises(ValueError):
+            colored(dict(self.PAIR,shine=dict(y=[40,20],tooth=6,color="ffffff")))
+
+
 class Strands(unittest.TestCase):
     def test_taper_and_cover(self):
         q,frame = build(dict(kind="strand",path=[[0,0,0],[0,40,0],[0,80,0]],width=[10,20,4],thickness=6,

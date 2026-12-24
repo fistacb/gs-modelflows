@@ -6,7 +6,7 @@ from .cloth import cloth
 from .form import creases, planes
 from .hair import scalp
 from .surfaces import wrap
-from .strands import hand, stitches, strands
+from .strands import as_mass, hand, shine, stitches, strands
 from .texture_sampling import rgb
 
 
@@ -389,6 +389,13 @@ def generate(item, rows, step, rng, hosts, sections):
         c[paint] *= 1-.3*host.wave(t,q[paint][:,1])[:,None]**1.5
     if "zones" in item:
         c = zones(item,q,c,paint,host)
+    if "shine" in item:
+        if frame is None or "mass" not in frame:
+            raise ValueError(item["id"]+": shine is for strands")
+        c = shine(item["shine"],q,np.asarray(c,float),frame)
+    if frame is not None and "line_color" in item:
+        # Drawn lines have a color of their own, whatever the hair color around them. Gray lines look heavy on light hair.
+        c = c+(np.asarray(rgb(item["line_color"]),float)-c)*frame["line"][:,None]
     if "planes" in item or "creases" in item:
         if frame is None:
             if host is None:
@@ -441,7 +448,13 @@ def shape(item, rows, step, rng, hosts, sections):
             spec = {k:v for k,v in item.items() if k in ("id","color")}
             spec["locks"] = hand(item) if kind=="hand" else stitches(item,hosts)
         q,crease,frame = strands(spec,step,rng,hosts)
-        c = rgb(item["color"])*(.72+.28*crease[:,None])
+        base = np.asarray(rgb(item["color"]),float)
+        if "line_color" in item:
+            c = np.tile(base,(len(q),1))
+        else:
+            c = base*(.72+.28*crease[:,None])
+        if item.get("mass"):
+            frame["light"] = as_mass(frame,item["mass"])
         fr = frame["normal"][:,2]>0
         frame["exact"] = frame["active"]
     else:

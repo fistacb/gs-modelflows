@@ -1,6 +1,7 @@
 """Tapered flat strands: hair locks, fringe, straps, laces and fingers. Image x, y and forward depth."""
 import numpy as np
 from scipy.interpolate import CubicSpline, PchipInterpolator
+from .texture_sampling import rgb
 
 ENDS = ("round","point","flat")
 SPREAD = .77  # radius (one standard deviation) of a splat, in sampling steps
@@ -113,7 +114,7 @@ def around_path(spec, hosts, lift):
 
 def lock(spec, step, rng, hosts):
     """One strand. Returns points, normals, distance along, angle and local radius."""
-    unknown = set(spec)-{"path","width","thickness","face","ends","grooves","groove_depth","edge","section","host","lift","side","around","outline","cup"}
+    unknown = set(spec)-{"path","width","thickness","face","ends","grooves","groove_depth","edge","section","host","lift","side","around","outline","cup","line_width"}
     if unknown:
         raise ValueError(f"Unknown strand fields: {sorted(unknown)}")
     if "around" in spec:
@@ -197,6 +198,9 @@ def lock(spec, step, rng, hosts):
     edge = float(spec.get("edge",0))
     if not 0<=edge<=1:
         raise ValueError("edge: 0..1, how dark the line along both sides of a strand is")
+    line_width = spec.get("line_width")
+    if line_width is not None and not float(line_width)>0:
+        raise ValueError("line_width: width of the drawn line along each side, in design units")
     section = spec.get("section","round")
     if section not in ("round","ridge"):
         raise ValueError("section: round, or ridge for a flat lock with a crest along its middle")
@@ -204,7 +208,7 @@ def lock(spec, step, rng, hosts):
     if not -1<=cup<=1:
         raise ValueError("cup: -1..1, how far both sides rise toward face as a share of the half width")
     dense = np.linspace(0,2*np.pi,181)
-    pts,nrm,along,angle,radius,crease,pitch = [],[],[],[],[],[],[]
+    pts,nrm,along,angle,radius,crease,pitch,mass,lines,side,half = [],[],[],[],[],[],[],[],[],[],[]
 
     def across_at(co, si, i):
         """Height of the section over its flat middle, and its outward direction, both for a unit of half width."""
@@ -230,7 +234,9 @@ def lock(spec, step, rng, hosts):
         cut = .5-.5*np.cos(grooves*np.pi*(co_+1)) if grooves else np.ones(co_.shape)
         # Grooves run lengthwise and fade out at the edges, where the strand is thin.
         cut = (1-(1-cut)*abs(si_) if grooves else cut).mean(1)
-        line_at = ((abs(co_)-.82)/.13).clip(0,1)
+        # A drawn line is equally wide on wide and narrow locks. On a tip it leaves the middle free.
+        rim = .18 if line_width is None else min(float(line_width)/max(a[i],1e-6),.5)
+        line_at = ((abs(co_)-1+rim)/(rim*.13/.18)).clip(0,1)
         line_at = (line_at**2*(3-2*line_at)).mean(1)
         high,way = across_at(co,si,i)
         off = np.outer(a[i]*co,wid[i])+np.outer(high*(1-depth*(1-cut))+cup*a[i]*co**2,nor[i])
@@ -239,7 +245,7 @@ def lock(spec, step, rng, hosts):
         slope = da[i]*co**2+db[i]*si**2
         pts.append(pos[i]+off)
         nrm.append(unit(unit(g)-slope[:,None]*tan[i]))
-        along.append(np.full(m,s[i])); angle.append(th); radius.append(np.full(m,ring[-1]/(2*np.pi))); crease.append(cut-1.7*edge*line_at); pitch.append(np.full(m,fine[i]))
+        along.append(np.full(m,s[i])); angle.append(th); radius.append(np.full(m,ring[-1]/(2*np.pi))); crease.append(cut-1.7*edge*line_at); pitch.append(np.full(m,fine[i])); mass.append(np.tile(nor[i],(m,1))); lines.append(edge*line_at); side.append(a[i]*co); half.append(np.full(m,a[i]))
     for end,i,sign in ((ends[0],0,-1),(ends[1],-1,1)):
         if end=="flat" and min(a[i],b[i])>0:
             x,y = np.meshgrid(np.arange(-a[i],a[i]+step,step*.8),np.arange(-b[i],b[i]+step,step*.8))
@@ -248,13 +254,54 @@ def lock(spec, step, rng, hosts):
             pts.append(pos[i]+np.outer(x[keep],wid[i])+np.outer(y[keep],nor[i]))
             nrm.append(np.tile(sign*tan[i],(m,1)))
             along.append(np.full(m,s[i])); angle.append(np.arctan2(y[keep],x[keep]))
-            radius.append(np.full(m,(a[i]+b[i])/2)); crease.append(np.ones(m)); pitch.append(np.full(m,step))
-    return [np.concatenate(v) for v in (pts,nrm,along,angle,radius,crease,pitch)]
+            radius.append(np.full(m,(a[i]+b[i])/2)); crease.append(np.ones(m)); pitch.append(np.full(m,step)); mass.append(np.tile(nor[i],(m,1))); lines.append(np.zeros(m)); side.append(x[keep]); half.append(np.full(m,a[i]))
+    return [np.concatenate(v) for v in (pts,nrm,along,angle,radius,crease,pitch,mass,lines,side,half)]
+
+
+def as_mass(frame, share):
+    """Directions for light when many locks are painted as one surface: they follow the surface below, not each lock.
+
+    share: 0 lights every lock as a round form, 1 lights them all as one. Undersides keep their own direction."""
+    share = float(share)
+    if not 0<=share<=1:
+        raise ValueError("mass: 0..1, how far the locks are lit as one surface")
+    way = frame["mass"]
+    outer = ((np.sum(frame["normal"]*way,1)+.2)/.4).clip(0,1)*share
+    return unit(frame["normal"]*(1-outer[:,None])+way*outer[:,None])
+
+
+def shine(spec, q, c, frame):
+    """The band of light that a drawing puts around the hair. Every lock carries its own piece with jagged ends.
+
+    y: [top, bottom] of the band at the front, tooth: width of one tooth, both measured in the drawing.
+    drop: how much lower the band lies at the sides of the head. depth: share of the band that the teeth cut away."""
+    if not isinstance(spec,dict) or set(spec)-{"y","tooth","color","depth","drop"} or not {"y","tooth","color"}<=set(spec):
+        raise ValueError("shine: y [top, bottom], tooth, color and optional depth and drop")
+    y0,y1 = map(float,spec["y"])
+    tooth,depth,drop = float(spec["tooth"]),float(spec.get("depth",.6)),float(spec.get("drop",0))
+    if not y1>y0 or not tooth>0 or not 0<=depth<=1 or not np.isfinite(drop):
+        raise ValueError("shine: y from top to bottom, tooth above 0, depth 0..1")
+    way = frame["mass"]
+    flat = np.maximum(np.hypot(way[:,0],way[:,2]),1e-6)
+    high = (q[:,1]-y0-drop*(1-(way[:,2]/flat).clip(0,1)))/(y1-y0)
+    # Neighboring locks start their teeth at different places, always the same ones for the same design.
+    u = frame["across"]/tooth+frame["lock"]*.618
+    k = np.floor(u).astype(int)
+    peak = 1-abs(2*(u-k)-1)
+    # The piece on a lock is widest along its middle and closes toward both sides, so the band breaks at every lock.
+    room = np.sqrt(np.maximum(1-(frame["across"]/np.maximum(frame["half"],1e-6))**2,0))
+    def reach(seed):
+        # Teeth differ in length, or the band looks like a saw.
+        return .5*room*(1-depth*(1-peak*(.35+.65*np.sin((k+frame["lock"]*3)*seed+1)**2)))
+    shift = .5+.12*np.sin(frame["lock"]*2.4)
+    hit = (np.sum(frame["normal"]*way,1)>0)&(high>shift-reach(2.4))&(high<shift+reach(1.7))
+    c[hit] = np.asarray(rgb(spec["color"]),float)
+    return c
 
 
 def strands(item, step, rng, hosts):
     """Several locks in one part share a color, a bone and a layer."""
-    keys = ("width","thickness","face","ends","grooves","groove_depth","edge","section","host","lift","side","outline","cup")
+    keys = ("width","thickness","face","ends","grooves","groove_depth","edge","section","host","lift","side","outline","cup","line_width")
     common = {k:item[k] for k in keys if k in item}
     given = [k for k in ("path","locks","around") if k in item]
     if len(given)!=1:
@@ -263,9 +310,9 @@ def strands(item, step, rng, hosts):
     if not specs:
         raise ValueError("strand: empty locks")
     parts = [lock({**common,**spec},step,rng,hosts) for spec in specs]
-    q,n,along,angle,radius,crease,pitch = [np.concatenate(v) for v in zip(*parts)]
+    q,n,along,angle,radius,crease,pitch,mass,line,side,half = [np.concatenate(v) for v in zip(*parts)]
     typical = float(np.percentile(radius,75))
-    frame = dict(pitch=pitch,along=along,angle=angle,radius=radius,normal=n,active=np.ones(len(q),bool),
+    frame = dict(mass=mass,line=line,across=side,half=half,pitch=pitch,along=along,angle=angle,radius=radius,normal=n,active=np.ones(len(q),bool),
                  lock=np.repeat(np.arange(len(parts)),[len(v[0]) for v in parts]),
                  radius_at=lambda v: np.full(np.shape(v),typical))
     return q,crease,frame
