@@ -22,7 +22,7 @@ else:
 from shared.geometry import Profile
 from shared.surfaces import dull_faces, finish, METAL_POLISH, reflections, shade_ratio, wrap
 from shared.themes import apply_looks
-from shared.character_shapes import copied_locks, lower, SECTIONS, generate, domed, flat_lids, grey_shadows, turned
+from shared.character_shapes import copied_locks, lower, tuck, SECTIONS, generate, domed, flat_lids, grey_shadows, turned
 from shared.character_projection import project
 from shared.closeup import fit
 from shared.strands import SPREAD
@@ -266,6 +266,7 @@ def build(config, output, before=None, allow=(), theme=None):
             return np.array(im.convert(mode))
 
     hosts, measured, masks, finishes, known, facing, under = {}, {}, [], {}, {}, [], []
+    tuck(cfg)
     flush = rest(cfg)
     spots, hair, later = {}, {}, {}
     items = {i["id"]:i for i in cfg["parts"]}
@@ -302,7 +303,7 @@ def build(config, output, before=None, allow=(), theme=None):
         seed = hashlib.sha256(json.dumps([cfg.get("seed", 0), name]).encode()).digest()
         rng = np.random.default_rng(int.from_bytes(seed[:8], "big"))
         try:
-            q, colors, front, writable, frame = generate(item,rows,step,rng,hosts,sections)
+            q, colors, front, writable, frame = generate(item,rows,step,rng,hosts,sections,load=load,cx=cx)
         except (ValueError, KeyError) as exc:
             raise ValueError(f"{name}: {exc}") from exc
         base = item["host"] if item.get("kind")=="decal" else name
@@ -318,7 +319,10 @@ def build(config, output, before=None, allow=(), theme=None):
         elif item.get("kind")=="strand" and item["bone"] in eyed and frame is not None and "lock" in frame:
             hair[name] = placed,frame["lock"],step
         if frame is not None and "exact" in frame and "unit" not in item:
-            known[name] = frame["normal"] if turn is None else turn[0].apply(frame["normal"])
+            # Locks of hair are drawn as one mass: the drawing that colors them follows where the mass faces, not each lock.
+            many = item.get("kind")=="strand" and (len(item.get("locks",[]))>1 or {"scalp","braid"}&set(item))
+            way = frame["mass"] if many else frame["normal"]
+            known[name] = way if turn is None else turn[0].apply(way)
         if turn is not None or not len(rows):
             # Joint fitting needs three rows even for non-profile surfaces.
             bands = np.array_split(placed[np.argsort(placed[:,1])],3)

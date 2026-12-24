@@ -37,7 +37,43 @@ def blank(h=H, w=W, color=(10,20,30)):
     return im
 
 
+def hanging(locks):
+    """Two sheets of hair, one behind the other, seen from the front. Returns the colors of the rear one."""
+    a,y = (v.ravel().astype(float) for v in np.meshgrid(np.arange(W),np.arange(H)))
+    cloud = np.zeros((2*len(a),17))
+    cloud[:len(a),:3] = np.c_[a,-5+.001*np.sin(a),H-y]
+    cloud[len(a):,:3] = np.c_[a,5+.001*np.sin(a),H-y]
+    item = dict(id="hair",layer="hair",kind="strand",locks=[{}]*locks)
+    known = {"hair":np.tile([0.,0.,1.],(len(cloud),1))}
+    image = blank()
+    image[:,::4,:3] = 0
+    cfg = dict(frame=[0,H,1],parts=[item],projection=dict(sheet="sheet",front=dict(origin=0),margin=0))
+    project(cloud,cfg,{"hair":dict(start=0,stop=len(cloud),index=0)},np.ones(len(cloud),bool),lambda n,_:image,known)
+    return ((cloud[:len(a),6:9]*.28209479+.5)*255).round(),a,y,image
+
+
 class TestProjectionViews(unittest.TestCase):
+    def test_a_visible_lock_keeps_the_drawn_pixel(self):
+        rgb,x,y,image = hanging(2)
+        mid = (x>3)&(x<36)&(y>3)&(y<36)
+        np.testing.assert_allclose(rgb[mid],image[y[mid].astype(int),x[mid].astype(int),:3],atol=1)
+
+    def test_only_the_pixels_of_the_part_color_it(self):
+        # A red ribbon hangs in front of the hair in the drawing, but not in the model.
+        image = blank()
+        image[:,15:25,:3] = [200,0,0]
+        mask = np.full((H,W),255,np.uint8)
+        mask[:,13:27] = 0
+        cloud,a,y = wall("front")
+        back = cloud.copy()
+        back[:,1] *= -1
+        both = np.vstack([cloud,back])
+        cfg = dict(frame=[0,H,1],parts=[dict(id="hair",paint=dict(only=dict(front="mask")))],projection=dict(sheet="sheet",front=dict(origin=0)))
+        files = dict(sheet=image,mask=mask)
+        project(both,cfg,dict(hair=dict(start=0,stop=len(both),index=0)),np.ones(len(both),bool),lambda n,_:files[n])
+        rgb = ((both[:len(a),6:9]*.28209479+.5)*255).round()
+        self.assertLess(rgb[(y>5)&(y<34)&(a>5)&(a<34),0].max(),20)
+
     def test_larger_drawing_is_placed_by_design_points(self):
         big = blank(120,120)
         big[:,60:,:3] = 200
@@ -151,6 +187,58 @@ class TestProjectionViews(unittest.TestCase):
     def test_wrong_match_is_refused(self):
         with self.assertRaisesRegex(ValueError,"colors nothing"):
             paint("front",dict(image="big",match=[[[900,0],[0,0]],[[939,39],[39,39]]]),dict(sheet=blank(),big=blank()))
+
+    def test_carry_on_keeps_vertical_stripes_under_an_ornament(self):
+        # Vertical striped hair occluded by a horizontal red ribbon masked out by paint.only.
+        image = blank(color=(210,180,170))
+        image[:,::4,:3] = (140,110,100)
+        image[15:25,:,:3] = (200,20,20)
+        mask = np.full((H,W),255,np.uint8)
+        mask[14:26,:] = 0
+        cloud,a,y = wall("front")
+        back = cloud.copy(); back[:,1] *= -1
+        both = np.vstack([cloud,back])
+        cfg = dict(frame=[0,H,1],parts=[dict(id="hair",color="d2b4aa",paint=dict(only=dict(front="mask"),hue="own"))],
+                   projection=dict(sheet="sheet",front=dict(origin=0)))
+        files = dict(sheet=image,mask=mask)
+        project(both,cfg,dict(hair=dict(start=0,stop=len(both),index=0)),np.ones(len(both),bool),lambda n,_:files[n])
+        rgb = ((both[:len(a),6:9]*.28209479+.5)*255).round()
+        under = (y>=16)&(y<=23)&(a>=6)&(a<=33)
+        on_stripe = under&(a.astype(int)%4==0)
+        off_stripe = under&(a.astype(int)%4==2)
+        self.assertLess(rgb[on_stripe,0].max(),155)
+        self.assertGreater(rgb[off_stripe,0].min(),195)
+        self.assertLess((rgb[under,0]-rgb[under,2]).max(),60)
+
+    def test_carry_on_side_is_not_overwritten_by_neighbor_fill(self):
+        image = blank(color=(210,180,170))
+        image[:,::4,:3] = (140,110,100)
+        image[14:26,:,:3] = (200,20,20)
+        mask = np.full((H,W),255,np.uint8)
+        mask[13:27,:] = 0
+        cloud,a,y = wall("right")
+        back = cloud.copy(); back[:,0] *= -1
+        both = np.vstack([cloud,back])
+        cfg = dict(frame=[0,H,1],parts=[dict(id="hair",color="d2b4aa",paint=dict(only=dict(right="mask"),hue="own"))],
+                   projection=dict(sheet="sheet",right=dict(origin=W-1,crop=[0,0,W,H])))
+        files = dict(sheet=image,mask=mask)
+        project(both,cfg,dict(hair=dict(start=0,stop=len(both),index=0)),np.ones(len(both),bool),lambda n,_:files[n])
+        rgb = ((both[:len(a),6:9]*.28209479+.5)*255).round()
+        under = (y>=16)&(y<=23)&(a>=6)&(a<=33)
+        on_stripe = under&((W-1-a.astype(int))%4==0)
+        off_stripe = under&((W-1-a.astype(int))%4==2)
+        self.assertLess(rgb[on_stripe,0].max(),155)
+        self.assertGreater(rgb[off_stripe,0].min(),195)
+
+    def test_carry_on_tall_occlusion_does_not_stretch_boundary_pixel(self):
+        from shared.character_projection import carry_on
+        im = np.full((40,30,3),(210,180,170),np.uint8)
+        im[4,15] = (40,20,20)
+        im[35,15] = (40,20,20)
+        drawn = np.ones((40,30),bool)
+        drawn[5:35,:] = False
+        out = carry_on(im,drawn)
+        self.assertGreater(out[20,15,0],170)
 
 
 if __name__=="__main__":

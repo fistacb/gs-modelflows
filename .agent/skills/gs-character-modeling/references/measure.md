@@ -46,33 +46,41 @@ STROKES.json に `"leaning":{"hat_body":{"parts":["hat","hat_band","hat_rim"],"a
 
 ## 髪の塊を測る
 
-束より先に、髪全体がどこまで張り出すかを測る。束は、この塊の表面に載せる。
+束より先に、髪全体がどこまで張り出すかを測る。測った塊が、そのまま髪の本体になる。
 
 1. STROKES.json に3面の線を書く。髪、飾り、顔、耳、首、服に分ける。頭の上の団子や結んだ房は、頭に沿う髪と別の名前にする。
 2. 背景に景色がある絵では、背景の中にも線を引き、名前を `background` にする。その範囲は背景として扱う。
 3. 3面の縮尺と高さをそろえる。目と顎の y が正面と違う絵は、ずらしてから1枚のシートにする。ずれたまま測ると、塊がゆがむ。
-4. 塊にする部品を volumes に書く。origin は体の中心の x で、3面すべてに要る。
+4. 塊にする部品を `volumes` に書く。髪本体（`hair`）と、頭部の開口に使う下地（`beneath`: `face`・`eyes`・`eye`・`ear`）の2つを測る。背面の裾は `paper` から切り、`neck` と胴の服は 3D の `behind`（頭蓋より下）で後ろへ収める。`origin` は体の中心の x で、3面すべてに要る。左右非対称の髪や飾りは、左面（`facing: 1`）も別の `STROKES_LEFT.json` で測る。
 
 ```json
-{"volumes":{"hair":{"parts":["hair"]}}}
+{"volumes":{"hair":{"parts":["bangs","hair_side","hair_back"]},
+            "beneath":{"parts":["face","eyes","eye","ear"]}}}
 ```
 
-5. `measure_parts.py` を実行する。parts.json の `hair.rows` が塊、`hair_front.png` などが検査に使うマスク。
+5. `measure_parts.py` を実行する。`parts.json` の `hair.rows`（毛先が分かれる場合は `hair.guide` も）と `hair_front.png` などのマスク、`beneath_*.png`、背景マスク `paper.png` が出る。黄色の丸（未割当て領域）や隣への滲みがあれば、線を足して先に直す。
    - 幅は正面で決まる。花や帽子で縁が隠れた高さは、後ろの絵、それもなければ反対側の縁から決まる。
-   - 輪になった毛や、外へ跳ねた細い毛先は塊に入らない。束として足す。
+   - 輪になった毛や、外へ跳ねた細い毛先は塊に入らない。毛先が1本ずつに分かれる高さで塊は終わり、「falls apart into single tips」と出る。`hair.guide` は毛先まで続く型として出力され、`hair_parts.py` が背面の実測下端と切り抜きマスクを使って自然な裾と毛先の根元を決める。
    - フードなどで後ろが全部隠れているときの奥行きは推定になる。報告に書く。
-6. 設計に入れる。guides は描かれない型で、束の host にだけ使う。
+6. 髪以外の部品を置いた設計を作り、`python -B scripts/hair_parts.py HAIR.json OUT.json` で髪部品を追加する。`OUT.json` は `design` と同じフォルダに置く。
 
 ```json
-{"guides":[{"id":"hair_volume","rows":[[45,265,277,28,49]],"dome":{"top":3}}],
- "reference":{"masses":{"hair":{"parts":["hair_*"],"front":"OUT/hair_front.png","side":"OUT/hair_side.png","back":"OUT/hair_back.png"}}}}
+{"design":"nohair.json","measured":"OUT","left":"OUT_LEFT","beneath":"beneath",
+ "over":["head","cranium"],"behind":["neck","torso_base","blouse","corset"],
+ "locks":["front_locks.json","back_locks.json","side_locks.json"],
+ "look":{"color":"d8b1a8","shade_color":"ab7f7c","step":0.8},
+ "strand":{"section":"ridge","thickness":5},"each":{"bangs":{"thickness":3.2}}}
 ```
 
-7. 束の host は `["hair_volume","head","hair_base"]` のように、塊を先頭に、頭と髪の土台を後に並べる。束は塊の内側に収まり、頭には埋まらない。
+   - `over`: 髪が乗る頭の部品（顔が先、頭蓋を続ける）。髪本体はこれらを包み、額の前端は頭蓋の前面まで（前髪の膨らみを含めない）に収める。
+   - `behind`: 髪を後ろへ収める胴や服の部品。組み立て時と `wardrobe.py split` 時に前端を各部品の背面より後ろへ寄せる。
+   - `cut`: `beneath` の正面・左右マスクと、背面 `hair_back` 以外の `beneath`/`paper` マスク（`hair_back_cut.png`、`through: true`）を自動で付け、耳の後ろの頭蓋を露出させずに顔・耳・首と後ろ髪の下端・中央の割れ目を開く。
+   - 投影ありの設計では `strand` に `grooves` を書かない（原画の陰影と二重になってまだらになる）。
+7. 組み立てて `masses.png` と `preview.png` と `face.png` を見る。ここで耳の露出・額の収まり・リボン裏の髪色・後ろの下端を確認する。
 
 ## 髪の束を測る
 
-束の位置と太さを目分量で書かない。小さい設計図ではなく、いちばん大きい正面の絵で測る。
+本体の輪郭の外へ出る毛と、額や頬に掛かる毛だけを測る。位置と太さを目分量で書かない。小さい設計図ではなく、いちばん大きい正面の絵で測る。
 
 1. `measure_grid.py` で髪を拡大し、目盛りを読む。
 2. 束を1本ずつ、根元から毛先へ、束の真ん中を通る点で書く。輪になった毛と跳ねた毛先も1本ずつ。other には髪でない物（肌、耳、眉、目、リボン、影になった奥の髪）に短い線を引く。毛先のそばの肌にも引く。
@@ -92,5 +100,5 @@ STROKES.json に `"leaning":{"hat_body":{"parts":["hat","hat_band","hat_rim"],"a
    - 横: `"view":"side","facing":-1,"origin":745`。左右が同じ髪型なら `"both":true` で反対側にも置く。
    - 後ろ: `"view":"back","origin":1130,"center":287`。center は正面の体の中心の x。
    - 各面で見える束は、その面で全部測る。正面では縁しか見えないこめかみの束も、横の絵では広い。省くと横顔が素肌になる。同じ塊に載るので、面をまたいで重なってよい。
-   - こめかみや頬の横の束のように、正面と横の両方に見える束は、正面の束に `"side_path":[[x,y],..]`（横の絵での中心線）を足し、設定に `"side":{"origin":745,"facing":-1}` を書く。奥行きが横の絵から決まる。書かないと頭の丸みからの推定になり、実際より前に出て、横から細い紐に見える。
+   - こめかみや頬の横の束のように、正面と横の両方に見える束は、正面の束に `"side_path":[[x,y],..]`（横の絵での中心線）を足し、設定に `"side":{"origin":745,"facing":-1}` を書く。奥行きが横の絵から決まる。書かないと頭の丸みからの推定になり、実際より前に出て、横から細い紐に見える。**正面で既に測った前髪（`bangs`）を、側面の `hair_temple` として二重に測らない**（同じ額に三重に重なり、ゴーグルより手前に飛び出してまだらになる）。
 7. 隣の束と接する側は、すき間ができないように少し広い幅で出る。背景と肌に接する側は、測ったままの幅になる。

@@ -28,9 +28,27 @@ def core(mask, figure):
     return kept if kept.any() else mask
 
 
-def volume(labels, used, members, tolerance=1., inked=None):
+def loosens(mask):
+    """The height below which a mass falls apart into single tips, or None. Seen from behind, where nothing covers it.
+
+    Below it less than half of the width is hair, so one closed body there would be a board between the tips."""
+    ys = np.flatnonzero(mask.any(1))
+    if len(ys)<3:
+        return None
+    ys = np.arange(ys[0],ys[-1]+1)
+    span = np.array([np.ptp(np.flatnonzero(mask[y]))+1 if mask[y].any() else 0 for y in ys])
+    part = mask[ys].sum(1)/np.maximum(span,1)
+    # Single gaps do not end the mass.
+    part = nd.median_filter(part,size=max(3,len(ys)//30|1),mode="nearest")
+    # The last tip alone is dense too, but it is not the mass.
+    full = np.flatnonzero((part>=.5)&(span>=span.max()/2))
+    return int(ys[full[-1]]) if len(full) and full[-1]<len(ys)-1 else None
+
+
+def volume(labels, used, members, tolerance=1., inked=None, tips=False):
     """rows [y, left, right, rear, front] of the outside of several parts together.
 
+    tips: go on to the ends of the single tips, as a guide for them. Otherwise the mass ends where they separate.
     inked: per view, the pixels that are not background, so that loops of hair stay open.
     used: the views with their strokes. front needs origin when there is a back view. side needs origin and facing.
     The front view decides the width wherever the background shows its edge. Elsewhere the back view may show more."""
@@ -94,7 +112,18 @@ def volume(labels, used, members, tolerance=1., inked=None):
     # The tips and gaps of single locks do not shape the mass.
     near = max(3,len(ys)//30|1)
     table = nd.gaussian_filter1d(nd.median_filter(table,size=(near,1),mode="nearest"),near/4,axis=0,mode="nearest")
+    # Neither do the waves along hanging hair: as sections they would run around the whole body like rings.
+    # The crown keeps its measured curve, so this sets in over the first quarter of the height.
+    calm = nd.gaussian_filter1d(table,len(ys)/16,axis=0,mode="nearest")
+    hangs = ((ys-ys[0])/max(len(ys)/4,1)-1).clip(0,1)[:,None]
+    table = table*(1-hangs)+calm*hangs
     table = np.c_[ys,table]
+    if "back" in labels and not tips:
+        one,n = pooled(labels["back"],list(used["back"]["strokes"]),members)
+        end = loosens((one==n)&(inked["back"] if inked else True)) if n else None
+        if end is not None and (ys<=end).sum()>2:
+            table = table[ys<=end]
+            ys = ys[ys<=end]
     return np.round(table[simplify(table,max(tolerance,.01*len(ys)))],1).tolist()
 
 

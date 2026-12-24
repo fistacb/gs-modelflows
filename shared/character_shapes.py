@@ -7,7 +7,7 @@ from .form import creases, planes
 from .hair import scalp
 from .ornaments import braid, rose
 from .surfaces import wrap
-from .strands import as_mass, hand, shine, stitches, strands
+from .strands import as_mass, hand, shine, SPREAD, stitches, strands
 from .texture_sampling import rgb
 
 
@@ -308,9 +308,69 @@ def caps(item, rows, step):
         mask = (abs(u/a)**power+abs(v/c)**power<=1)
         x,z = (l+r)/2+u[mask],(b+f)/2+v[mask]
         keep = np.ones(len(x),bool)
-        if "cut" in item:
+        if "cut" in item and isinstance(item["cut"],list):
             keep &= ~((v[mask]>0) & inpoly(item["cut"],x,np.full_like(x,y)))
         yield np.c_[x[keep],np.full(keep.sum(),y),z[keep]]
+
+
+def cut_mask(q, fr, host, spec, load=None, cx=0.):
+    """Boolean mask of profile points kept after applying a polygon or view-mask cutout.
+
+    spec may be a front [[x, y], ...] polygon (same as shell) or a dict keyed by
+    front, back, right, left where each value is a mask rule dict or a design-space polygon.
+    """
+    if isinstance(spec,list):
+        return ~(fr & inpoly(spec,q[:,0],q[:,1]))
+    if not isinstance(spec,dict) or not spec or set(spec)-{"front","back","right","left"}:
+        raise ValueError("cut: a front polygon or a dict of front/back/right/left mask rules or polygons")
+    allowed = {"mask","origin","facing","scale","scale_y","offset_y","crop","invert","through","y","flip"}
+    x,y,z = q.T
+    mx = host.fn(np.clip(y,host.lo,host.hi))[:,0] if {"right","left"}&set(spec) else None
+    keep = np.ones(len(q),bool)
+    for view,entry in spec.items():
+        gate = {"front":fr,"back":~fr,"right":x>mx if mx is not None else None,"left":x<mx if mx is not None else None}[view]
+        rules = entry if isinstance(entry,list) and entry and isinstance(entry[0],dict) else [entry]
+        for rule in rules:
+            if isinstance(rule,dict):
+                if set(rule)-allowed or not {"mask","origin"}<=set(rule):
+                    raise ValueError(f"cut.{view}: requires mask and origin; allowed {sorted(allowed)}")
+                if load is None:
+                    raise ValueError(f"cut.{view}: mask cutout requires an image loader")
+                m = load(rule["mask"],"L")>127
+                if rule.get("invert"):
+                    m = ~m
+                if view=="front":
+                    dx = x-cx
+                elif view=="back":
+                    dx = cx-x
+                elif view=="right":
+                    dx = rule.get("facing",-1)*z
+                else:
+                    dx = rule.get("facing",1)*z
+                if rule.get("flip"):
+                    dx = -dx
+                u = rule["origin"]+dx*rule.get("scale",1)
+                v = y*rule.get("scale_y",1)+rule.get("offset_y",0)
+                on = np.ones(len(q),bool) if rule.get("through") else gate.copy()
+                if "y" in rule:
+                    lo,hi = rule["y"]
+                    on &= (y>=lo)&(y<=hi)
+                if "crop" in rule:
+                    cl,ct,cr,cb = rule["crop"]
+                    on &= (u>=cl)&(u<cr)&(v>=ct)&(v<cb)
+                ix,iy = np.rint(u).astype(int),np.rint(v).astype(int)
+                inside = on&(ix>=0)&(ix<m.shape[1])&(iy>=0)&(iy<m.shape[0])
+                hit = np.zeros(len(q),bool)
+                hit[inside] = m[iy[inside],ix[inside]]
+                keep &= ~hit
+            elif isinstance(rule,list):
+                across = x if view in ("front","back") else z
+                keep &= ~(gate & inpoly(rule,across,y))
+            else:
+                raise ValueError(f"cut.{view}: expected a mask rule dict or a polygon")
+    if not keep.any():
+        raise ValueError("cut removed every point")
+    return keep
 
 
 def extend(frame, count):
@@ -396,8 +456,67 @@ def turned(item, items):
     return Rotation.from_euler("xyz",r["degrees"],degrees=True),np.asarray(r["pivot"],float)
 
 
-def generate(item, rows, step, rng, hosts, sections):
-    result = shape(item,rows,step,rng,hosts,sections)
+def tuck(cfg):
+    """Keep a hanging mass behind what it hangs behind.
+
+    "behind" is [part IDs], or {"parts": [part IDs], "from": y} to leave rows above y untouched.
+    The room left between them is one splat radius of each, so neither shows through the other."""
+    parts = {p["id"]:p for p in cfg["parts"]}
+    for item in [*cfg["parts"],*cfg.get("guides",[])]:
+        spec = item.pop("behind",None)
+        if spec is None:
+            continue
+        name = item["id"]
+        if isinstance(spec,dict):
+            if set(spec)-{"parts","from"} or "parts" not in spec:
+                raise ValueError(f"{name}: behind dict takes parts and optional from")
+            others = spec["parts"]
+            y_from = float(spec.get("from",-np.inf))
+        else:
+            others = spec
+            y_from = -np.inf
+        if not isinstance(others,list) or not others or name in others or set(others)-set(parts):
+            raise ValueError(f"{name}: behind lists the IDs of other parts")
+        if "rows" not in item or any("rows" not in parts[o] for o in others):
+            raise ValueError(f"{name}: behind needs parts made of rows")
+        rows = np.array([r[:5] for r in item["rows"]],float)
+        backs = {o:np.array([r[:5] for r in parts[o]["rows"]],float) for o in others}
+        bevels = {}
+        extra_ys = []
+        if np.isfinite(y_from):
+            f_start = float(np.interp(y_from,rows[:,0],rows[:,4]))
+            for o,b in backs.items():
+                if b[0,0]<y_from<b[-1,0]:
+                    room = SPREAD*(item.get("step",cfg["step"])+parts[o].get("step",cfg["step"]))
+                    f_target = float(np.interp(y_from,b[:,0],b[:,3]))-room
+                    drop = max(0.,f_start-f_target)
+                    y_to = min(float(b[-1,0]),y_from+drop)
+                    bevels[o] = (f_start,drop,y_to)
+                    extra_ys += [y_from,y_to]
+        ys = np.unique(np.concatenate([rows[:,0],*(b[:,0] for b in backs.values()),extra_ys]))
+        ys = ys[(ys>=rows[0,0])&(ys<=rows[-1,0])]
+        table = np.column_stack([ys,*(np.interp(ys,rows[:,0],rows[:,k]) for k in range(1,5))])
+        for o,b in backs.items():
+            on = (ys>=b[0,0])&(ys<=b[-1,0])&(ys>=y_from)
+            room = SPREAD*(item.get("step",cfg["step"])+parts[o].get("step",cfg["step"]))
+            target = np.interp(ys[on],b[:,0],b[:,3])-room
+            if o in bevels:
+                f_start,drop,y_to = bevels[o]
+                if drop>0 and y_to>y_from:
+                    k = np.clip((ys[on]-y_from)/(y_to-y_from),0.,1.)
+                    limit = f_start*(1.-k)+target*k
+                    table[on,4] = np.minimum(table[on,4],limit)
+                    continue
+            table[on,4] = np.minimum(table[on,4],target)
+        thin = table[:,4]<=table[:,3]
+        if thin.any():
+            raise ValueError(f"{name}: no room behind {', '.join(others)} at y {ys[thin][0]:.0f}. Measure its rear edge again")
+        item["rows"] = table.tolist()
+    return cfg
+
+
+def generate(item, rows, step, rng, hosts, sections, load=None, cx=0.):
+    result = shape(item,rows,step,rng,hosts,sections,load=load,cx=cx)
     q,c,fr,paint,frame = result
     if "gradient" in item:
         c = gradient(item,q,np.asarray(c,float),paint,frame,rows)
@@ -430,7 +549,7 @@ def generate(item, rows, step, rng, hosts, sections):
     return q,c,fr,paint,frame
 
 
-def shape(item, rows, step, rng, hosts, sections):
+def shape(item, rows, step, rng, hosts, sections, load=None, cx=0.):
     """Points, colors, front side, paintable points and the surface frame (None for profile and decal)."""
     kind = item.get("kind","profile")
     paint = frame = None
@@ -442,6 +561,9 @@ def shape(item, rows, step, rng, hosts, sections):
             frame["active"] = np.ones(len(frame["along"]),bool)
         else:
             q,fr = hosts[item["id"]].rings(step,rng)
+            if "cut" in item:
+                keep = cut_mask(q,fr,hosts[item["id"]],item["cut"],load,cx)
+                q,fr = q[keep],fr[keep]
             c = np.tile(rgb(item["color"]),(len(q),1))
             paint = np.ones(len(q),bool)
         for cap in caps(item,rows,step):

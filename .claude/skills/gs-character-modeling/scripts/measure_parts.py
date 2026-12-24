@@ -15,11 +15,12 @@ import sys
 from pathlib import Path
 
 import numpy as np
+from scipy import ndimage as nd
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from shared.drawing_parts import read, strangers, upright
-from shared.masses import pooled, volume
+from shared.masses import loosens, pooled, volume
 from shared.size_report import rgb, solid
 
 
@@ -28,6 +29,14 @@ def inked(cfg, image):
     if "background" in cfg:
         mask &= np.abs(image[...,:3].astype(float)-rgb(cfg["background"])).sum(2)>cfg.get("threshold",40)
     return mask
+
+
+def paper(cfg, image):
+    """The background, also inside loops of hair. A white shine on the hair is a thin line and stays."""
+    blank = ~inked(cfg,image)
+    label,_ = nd.label(blank)
+    wide = np.unique(label[nd.binary_erosion(blank,np.ones((3,3)))])
+    return blank&np.isin(label,wide[wide>0])
 
 
 def main():
@@ -46,6 +55,9 @@ def main():
     for name,spec in cfg.get("leaning",{}).items():
         parts[name] = upright(labels,views,spec["parts"],spec["along"],a.tolerance)
     a.output.mkdir(parents=True,exist_ok=True)
+    paper_mask = paper(cfg,image) if cfg.get("volumes") else None
+    if paper_mask is not None:
+        Image.fromarray(np.uint8(paper_mask)*255).save(a.output/"paper.png")
     for name,spec in cfg.get("volumes",{}).items():
         unknown = set(spec["parts"])-{n for s in views.values() for n in s["strokes"]}
         if unknown:
@@ -54,9 +66,16 @@ def main():
         for v,label in labels.items():
             one,n = pooled(label,list(views[v]["strokes"]),spec["parts"])
             if n:
-                Image.fromarray(np.uint8(one==n)*255).save(a.output/f"{name}_{v}.png")
-        if "side" in views:
+                # Paper between the tips is not hair.
+                Image.fromarray(np.uint8((one==n)&~paper_mask)*255).save(a.output/f"{name}_{v}.png")
+        if {"front","side"}<=set(views):
             parts[name]["rows"] = volume(labels,views,spec["parts"],a.tolerance,{v:inked(cfg,image) for v in labels})
+            if "back" in labels:
+                one,n = pooled(labels["back"],list(views["back"]["strokes"]),spec["parts"])
+                end = loosens((one==n)&inked(cfg,image)) if n else None
+                if end is not None:
+                    parts[name]["guide"] = volume(labels,views,spec["parts"],a.tolerance,{v:inked(cfg,image) for v in labels},tips=True)
+                    print(f"{name}: below y {end} it falls apart into single tips, so its rows end there. Measure the tips with measure_locks.py, from inside the mass to the point")
     (a.output/"parts.json").write_text(json.dumps(parts,indent=1),encoding="utf8")
     for v,label in labels.items():
         l,t,r,b = views[v].get("crop",[0,0,label.shape[1],label.shape[0]])

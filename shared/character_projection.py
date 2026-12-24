@@ -42,6 +42,56 @@ def ownership(u,v,depth,labels,w,h):
     return x,y,valid,out,z
 
 
+def carry_on(image, drawn, crop=None):
+    """Continue a drawn part where something covers it.
+
+    Uses a two-scale anisotropic normalized-convolution base so tall occlusions never stretch a single
+    boundary pixel into barcode stripes, and layers mirrored column detail where visible hair supports it."""
+    if crop is not None:
+        h,w = drawn.shape
+        l,t,r,b = max(0,int(crop[0])),max(0,int(crop[1])),min(w,int(crop[2])),min(h,int(crop[3]))
+        if r<=l or b<=t:
+            return image
+        out = image.copy()
+        out[t:b,l:r] = carry_on(image[t:b,l:r],drawn[t:b,l:r])
+        return out
+    inside = nd.binary_erosion(drawn,iterations=2,border_value=1)
+    if not inside.any():
+        return image
+    img = image.astype(float)
+    m = inside.astype(float)
+    def norm_blur(sig):
+        w = nd.gaussian_filter(m,sig,mode="nearest")
+        num = np.stack([nd.gaussian_filter(img[...,c]*m,sig,mode="nearest") for c in range(img.shape[2])],-1)
+        return num/np.maximum(w[...,None],1e-6),w
+    b_near,w_near = norm_blur((6.,2.))
+    b_far,w_far = norm_blur((24.,12.))
+    fallback = np.median(img[inside],axis=0)
+    far = np.where((w_far>1e-4)[...,None],b_far,fallback)
+    mix = np.clip(w_near/.15,0.,1.)[...,None]
+    smooth = b_near*mix+far*(1.-mix)
+    detail = img-smooth
+    gy,gx = np.indices(drawn.shape)
+    column = inside.any(0)
+    y = np.zeros_like(gy)
+    if column.any():
+        y[:,column] = np.stack([nd.distance_transform_edt(~inside[:,c],return_distances=False,return_indices=True)[0]
+                                for c in np.flatnonzero(column)],axis=1)
+    my = (2*y-gy).clip(0,drawn.shape[0]-1)
+    good = inside[my,gx]
+    col_mask = np.broadcast_to(column[None,:],drawn.shape)
+    use = (~inside)&col_mask&good
+    d = np.abs(gy-y).astype(float)
+    valid_depth = nd.distance_transform_edt(good&col_mask)
+    edge_fade = np.clip(valid_depth/4.,0.,1.)
+    taper = np.where(d<=6,1.,edge_fade)
+    add = np.zeros_like(img)
+    add[use] = detail[my[use],gx[use]]*taper[use,None]
+    out = img.copy()
+    out[~inside] = np.clip(smooth[~inside]+add[~inside],0.,255.)
+    return out.astype(image.dtype)
+
+
 def project(cloud, cfg, parts, paint, load, known=None):
     spec = cfg["projection"]
     if not any(k in spec for k in ("front","back","right","left")):
@@ -75,6 +125,8 @@ def project(cloud, cfg, parts, paint, load, known=None):
         opt = item.get("paint",{})
         if set(opt.get("views",[]))-{"front","back","right","left"} or opt.get("fill",0)<0 or not opt.get("fade",1)>0:
             raise ValueError("Invalid paint views or fill for "+item["id"])
+        if set(opt.get("only",{}))-{"front","back","right","left"}:
+            raise ValueError(item["id"]+": only gives a mask for front, back, right or left")
         hue = opt.get("hue","any")
         listed = isinstance(hue,list) and hue and all(isinstance(c,str) and len(c)==6 and not set(c.lower())-set("0123456789abcdef") for c in hue)
         if not (listed or hue in ("any","own")) or (hue!="any" and "color" not in item):
@@ -84,6 +136,16 @@ def project(cloud, cfg, parts, paint, load, known=None):
             if apart<=reach:
                 raise ValueError(f"{item['id']}: avoid {color} reaches the part's own color. Use less than {apart:.0f}")
         options.append(opt)
+    # Locks of one layer are drawn as one mass, so they do not cut each other's drawing at every edge.
+    mass = np.array([i.get("kind")=="strand" and (len(i.get("locks",[]))>1 or bool({"scalp","braid"}&set(i))) for i in cfg["parts"]],bool)
+    index = np.array([parts[i["id"]]["index"] for i in cfg["parts"]])
+    group = np.arange(index.max()+1)
+    first = {}
+    for item,k,m in zip(cfg["parts"],index,mass):
+        if m:
+            group[k] = first.setdefault(item["layer"],k)
+    loose = np.zeros(len(group),bool)
+    loose[index] = mass
     refused = {}
     base = (cloud[:,6:9]*.28209479+.5)*255
     # Optional material sample for unobserved surfaces. Never copy another
@@ -110,6 +172,8 @@ def project(cloud, cfg, parts, paint, load, known=None):
     mirror = np.array([o.get("repeat",False) for o in options],bool)[labels]
     fallback = np.zeros(len(q),bool)
     stats = {}
+    guess,guessed = np.zeros_like(base),np.zeros(len(q))
+    carried_cache = {}
     axes = dict(front=(x-cx,z,n[:,2]),back=(cx-x,-z,-n[:,2]),
                 right=(-z,x,n[:,0]),left=(z,-x,-n[:,0]))
     for view in ("front","back","right","left"):
@@ -146,12 +210,14 @@ def project(cloud, cfg, parts, paint, load, known=None):
         if "crop" in plan:
             l,t,r,b = plan["crop"]
             valid &= (u>=l)&(u<r)&(v>=t)&(v<b)
+        in_view = valid.copy()
         for area in plan.get("exclude",[]):
             keep = area.get("keep",[]) if isinstance(area,dict) else []
             spared = np.array([any(fnmatchcase(p["id"],k) for k in keep) for p in cfg["parts"]],bool)[labels]
             valid &= spared | ~inpoly(area["poly"] if isinstance(area,dict) else area,u,v)
+        owner = np.where(owner<0,-1,group[owner])
         allowed = np.array([view in o.get("views",axes) for o in options])
-        valid &= view_raw[iy,ix] & (owner[gy,gx]==labels) & paint & allowed[labels]
+        valid &= view_raw[iy,ix] & (owner[gy,gx]==group[labels]) & paint & allowed[labels]
         if view=="front":
             for patch in cfg["parts"]:
                 if patch.get("kind")!="decal": continue
@@ -165,17 +231,54 @@ def project(cloud, cfg, parts, paint, load, known=None):
         # The rim of the drawn figure is mixed with the background: skip it, and never spread it to hidden sides.
         rim = nd.distance_transform_edt(view_raw)[iy,ix]
         pixel = k if "image" in plan else plan.get("scale",1)
-        valid &= rim>min(margin,2)*pixel
+        # A lock is only a few pixels wide: dropping its rim would drop the lock. Only the mixed pixel itself is skipped.
+        valid &= rim>np.where(loose[labels],min(margin,1),min(margin,2))*pixel
+        # What a drawing shows of a lock is its color, whichever way the round lock turns there.
+        shown = loose[labels]&(dep>=best[gy,gx]-spec.get("tolerance",2.5))
+        face = np.where(shown,np.maximum(face,.95),face)
         size = 2*margin+1
-        inner = (nd.minimum_filter(owner,size)[gy,gx]==labels)&(nd.maximum_filter(owner,size)[gy,gx]==labels)
+        inner = (nd.minimum_filter(owner,size)[gy,gx]==group[labels])&(nd.maximum_filter(owner,size)[gy,gx]==group[labels])
         if view in ("front","back"):
             copy = valid & inner & mirror & ~fallback
             base[copy] = view_img[iy[copy],ix[copy],:3]
             fallback |= copy
         else:
             valid &= ~mirror | inner
-        valid &= (face>.3)&(n[:,1]<=.8)&(dep>=best[gy,gx]-spec.get("tolerance",2.5))
+        valid &= (face>np.where(loose[labels],.1,.3))&((n[:,1]<=.8)|loose[labels])&(dep>=best[gy,gx]-spec.get("tolerance",2.5))
         for i,opt in enumerate(options):
+            # The analysis already knows which pixels show this part. An ornament in front of it is not among them.
+            if view in opt.get("only",{}):
+                drawn = load(opt["only"][view],"L")>127
+                if drawn.shape!=view_raw.shape:
+                    raise ValueError(f"{cfg['parts'][i]['id']}: the {view} mask must be as large as the drawing it belongs to")
+                own = np.flatnonzero(valid&(labels==i))
+                valid[own[~drawn[iy[own],ix[own]]]] = False
+                if allowed[i]:
+                    hue = opt.get("hue","any")
+                    hue_key = ("any",) if hue=="any" else (tuple(hue) if isinstance(hue,list) else (hue,),cfg["parts"][i].get("color","").lower())
+                    key = (view,opt["only"][view],hue_key)
+                    if key not in carried_cache:
+                        clean_drawn = drawn
+                        if hue!="any":
+                            clean_drawn = drawn.copy()
+                            vh,vw = drawn.shape
+                            crop = plan.get("crop",[0,0,vw,vh])
+                            cl,ct,cr,cb = max(0,int(crop[0])),max(0,int(crop[1])),min(vw,int(crop[2])),min(vh,int(crop[3]))
+                            dsub = drawn[ct:cb,cl:cr]
+                            ys,xs = np.nonzero(dsub)
+                            if len(ys):
+                                also = [rgb(c) for c in hue] if isinstance(hue,list) else ()
+                                bad = strays(view_img[ct+ys,cl+xs,:3],rgb(cfg["parts"][i]["color"]),also)
+                                clean_drawn[ct+ys[bad],cl+xs[bad]] = False
+                        carried_cache[key] = carry_on(view_img[...,:3],clean_drawn,plan.get("crop"))
+                    filled_img = carried_cache[key]
+                    gate = .1 if loose[i] else .3
+                    ids = np.flatnonzero((labels==i)&paint&in_view&view_raw[iy,ix]&~drawn[iy,ix]&(face>gate))
+                    share = face[ids]**3
+                    if view in ("right","left") and loose[i]:
+                        share = share*1e-4
+                    guess[ids] += share[:,None]*filled_img[iy[ids],ix[ids]]
+                    guessed[ids] += share
             # Colors that belong to a neighbor, such as skin beside a lock of hair.
             for color,reach in opt.get("avoid",[]):
                 own = np.flatnonzero(valid&(labels==i))
@@ -192,12 +295,18 @@ def project(cloud, cfg, parts, paint, load, known=None):
         if not valid.any():
             raise ValueError(f"projection {view} colors nothing: check origin, crop, exclude or match")
         weight = face[valid]**3
+        if view in ("right","left"):
+            # The front and the back are the look of the figure. The sides color the hair that neither of them shows.
+            weight = np.where(loose[labels[valid]],weight*1e-4,weight)
         colors[valid] += weight[:,None]*view_img[iy[valid],ix[valid],:3]
         total[valid] += weight
-        core |= valid & inner & (face>.6) & (rim>margin*pixel)
+        # A lock may be narrower than the margin. Hidden hair then takes the colors of the hair in sight next to it.
+        core |= valid & (loose[labels] | (inner & (face>.6) & (rim>margin*pixel)))
         stats[view] = int(valid.sum())
     direct = total>0
     base[direct] = colors[direct]/total[direct,None]
+    carried = ~direct&(guessed>0)
+    base[carried] = guess[carried]/guessed[carried,None]
     filled = 0
     for item,part,opts in zip(cfg["parts"],parts.values(),options):
         ids = np.arange(part["start"],part["stop"])
@@ -205,7 +314,7 @@ def project(cloud, cfg, parts, paint, load, known=None):
         if "fade" in opts and "color" in item:
             # Less than half as bright as the part's own color is the shadow of a garment. It stays where it is drawn.
             src = src[base[src].sum(1)>.5*rgb(item["color"]).astype(float).sum()]
-        dst = ids[~direct[ids]&~fallback[ids]&paint[ids]]
+        dst = ids[~direct[ids]&~fallback[ids]&~carried[ids]&paint[ids]]
         limit = opts.get("fill",np.inf)
         if not len(src) or not len(dst) or limit==0: continue
         tree = cKDTree(q[src])

@@ -56,6 +56,18 @@ def relocate(part, src, dst):
         part["face"] = dict(part["face"],quarter=dict(quarter,image=move(quarter["image"])))
     if "masks" in part:
         part["masks"] = [move(v) for v in part["masks"]]
+    if isinstance(part.get("paint"),dict) and "only" in part["paint"]:
+        part["paint"] = dict(part["paint"],only={v:move(f) for v,f in part["paint"]["only"].items()})
+    if isinstance(part.get("cut"),dict):
+        relocated = {}
+        for v,rule in part["cut"].items():
+            if isinstance(rule,dict) and "mask" in rule:
+                relocated[v] = dict(rule,mask=move(rule["mask"]))
+            elif isinstance(rule,list) and rule and isinstance(rule[0],dict):
+                relocated[v] = [dict(r,mask=move(r["mask"])) if "mask" in r else r for r in rule]
+            else:
+                relocated[v] = rule
+        part["cut"] = relocated
     surface = part.get("surface")
     if isinstance(surface,dict) and surface.get("type")=="texture":
         for key in ("tint","color","height"):
@@ -188,7 +200,8 @@ def compose(outfit_path, out):
         bones = settings["bindings"].get(pair["garment"],{}).get("bones",[])
         pair["unchecked"] = [p["id"] for p in parts if p["id"] in body and p["bone"] in bones and p.get("kind")!="decal"
                              and p["id"] not in checked[pair["garment"]]]
-    return base,dict(slots=worn,hidden=sorted(drop),body=[b for b in body if b not in drop],pairs=pairs)
+    owners = {p["id"]:item["id"] for _,item in items for p in item["parts"] if p["id"] not in drop}
+    return base,dict(slots=worn,hidden=sorted(drop),body=[b for b in body if b not in drop],pairs=pairs,owners=owners)
 
 
 def outward(points, axis):
@@ -305,7 +318,7 @@ def bends(weights):
     return (weights>.05).sum(1).max()>1 and np.ptp(weights,axis=0).max()>.02
 
 
-def resting(rest, normal, runtime, worn, step, below=()):
+def resting(rest, normal, runtime, worn, step, below=(), owners=None):
     """Worn parts that lie on cloth which bends differently: (cloth, part, cloth points, visible part points)."""
     parts,weights = runtime.rig["parts"],runtime.weights
     span = {n:slice(parts[n]["start"],parts[n]["stop"]) for n in worn}
@@ -319,6 +332,11 @@ def resting(rest, normal, runtime, worn, step, below=()):
             # A sword or sleeve that swings past a skirt is held by other bones. It does not lie on the skirt.
             # What the cloth covers lies under it, and covers already checks that pair.
             if n==c or (c,n) in below or not (bones[n]&bones[c]).any():
+                continue
+            # Independently removable items and multi-bone bending garments are layers, not trim riding on cloth.
+            if owners is not None and owners.get(c)!=owners.get(n):
+                continue
+            if bends(weights[span[n]]):
                 continue
             # A few thousand evenly spread points give the share as well as all of them.
             stride = max(1,(span[n].stop-span[n].start)//4000)
@@ -394,7 +412,7 @@ def forgotten(xyz, normal, runtime, pairs, body, step):
     return [r for r in rows if r["tested"]>=60 and .03<r["outside"]<.9 and r["depth"]>1.5]
 
 
-def inspect(v1, pairs, step, body=(), limits=(.002,.06), worn=()):
+def inspect(v1, pairs, step, body=(), limits=(.002,.06), worn=(), owners=None):
     """Check the rest pose and simple movements. A pair that measures nothing is a failure, not a pass."""
     runtime = rig.Runtime(v1)
     step = step/runtime.rig["frame"][2]
@@ -410,7 +428,7 @@ def inspect(v1, pairs, step, body=(), limits=(.002,.06), worn=()):
             and runtime.rig["parts"][w[1]]["bone"] not in trunk}
     # Only the points under test have to move.
     riders = resting(rest[:,:3].astype(float),normal,runtime,list(worn),step,
-                     {(p["garment"],u) for p in pairs for u in [*p["under"],*p["ignore"]]})
+                     {(p["garment"],u) for p in pairs for u in [*p["under"],*p["ignore"]]},owners=owners)
     cloth = threads(rest[:,:3].astype(float),runtime,worn)
     used = [np.r_[w[2],w[4]] for w in work]+[np.r_[r[2],r[3]] for r in riders]+[np.r_[c[1],c[2].ravel()] for c in cloth]
     used = np.unique(np.concatenate(used)) if used else np.arange(0)
@@ -480,6 +498,7 @@ def dress(outfit, out, compare=None):
         raise FileExistsError(out)
     out.mkdir(parents=True)
     design,plan = compose(outfit,out)
+    owners = plan.pop("owners",None)
     rig.write(out/"design.json",design)
     rig.build(out/"design.json",out/"rig")
     v1 = out/"rig/v1"
@@ -494,7 +513,7 @@ def dress(outfit, out, compare=None):
         body = {k:hashlib.sha256(cloud[info["parts"][k]["start"]:info["parts"][k]["stop"]].tobytes()).hexdigest() for k in body}
     result = dict(plan,body=body,skeleton=hashlib.sha256(json.dumps(bones,sort_keys=True).encode()).hexdigest())
     result["check"],problems = inspect(v1,plan["pairs"],design["step"],plan["body"],
-                                       worn=[n for n in info["parts"] if n not in plan["body"]])
+                                       worn=[n for n in info["parts"] if n not in plan["body"]],owners=owners)
     if compare:
         other = rig.read(compare/"wardrobe.json")
         if other["skeleton"]!=result["skeleton"]:
@@ -571,7 +590,8 @@ def split(source, plan_path, out):
     """Sort the parts of a finished design into a body and items. The plan maps items to part IDs."""
     if out.exists():
         raise FileExistsError(out)
-    design = rig.read(source)
+    # The clothes are still here to hang the hair behind. The body alone could not tell.
+    design = character_shapes.tuck(rig.read(source))
     plan = rig.read(plan_path)
     ids = [p["id"] for p in design["parts"]]
     owner = {}

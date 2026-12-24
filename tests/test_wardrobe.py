@@ -204,6 +204,30 @@ class Wardrobe(unittest.TestCase):
             runtime = SimpleNamespace(rig=dict(parts=info),weights=weights)
             self.assertEqual(len(wardrobe.resting(xyz,way,runtime,["cloth","part"],1.)),expected)
 
+    def test_layered_garment_over_stocking_is_not_called_a_rider(self):
+        from types import SimpleNamespace
+        import numpy as np
+        def wall(half,z):
+            a,h = np.meshgrid(np.linspace(0,2*np.pi,90,endpoint=False),z)
+            way = np.stack([np.cos(a),np.sin(a),0*a],-1).reshape(-1,3)
+            return way*half+np.c_[np.zeros((a.size,2)),h.ravel()],way
+        z = np.linspace(0,30,31)
+        sock,skirt = wall(12,z),wall(13,z)
+        xyz,way = np.concatenate([sock[0],skirt[0]]),np.concatenate([sock[1],skirt[1]])
+        n = len(sock[0])
+        weights = np.zeros((len(xyz),2))
+        weights[:n,0] = xyz[:n,2]/40+.1
+        weights[:n,1] = 1-weights[:n,0]
+        # Case 1: different items (even if skirt were rigid).
+        weights[n:,0] = 1
+        info = {"stocking":dict(start=0,stop=n),"skirt":dict(start=n,stop=len(xyz))}
+        runtime = SimpleNamespace(rig=dict(parts=info),weights=weights)
+        self.assertEqual(wardrobe.resting(xyz,way,runtime,["stocking","skirt"],1.,owners={"stocking":"shoes","skirt":"skirt"}),[])
+        # Case 2: both are multi-bone bending garments.
+        weights[n:,0] = xyz[n:,2]/50+.2
+        weights[n:,1] = 1-weights[n:,0]
+        self.assertEqual(wardrobe.resting(xyz,way,runtime,["stocking","skirt"],1.),[])
+
     def test_riders_copy_or_average_the_cloth(self):
         import numpy as np
         import rig

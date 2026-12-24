@@ -45,6 +45,25 @@ class Volume(unittest.TestCase):
         rows = np.array(volume(dict(front=front,side=label((100,100),(1,20,20,60,80)),back=label((100,100),(1,30,20,72,80))),self.used,["hair"]))
         np.testing.assert_allclose(rows[len(rows)//2,1:3],[28,70],atol=1.5)
 
+    def test_the_body_ends_where_the_tips_separate(self):
+        # Two thin tips hang from a closed mass: a body down to their ends would be a board between them.
+        back = label((100,100),(1,30,20,70,60),(1,30,60,36,80),(1,64,60,70,80))
+        rows = np.array(volume(dict(front=label((100,100),(1,30,20,70,80)),side=label((100,100),(1,20,20,60,80)),back=back),self.used,["hair"]))
+        self.assertLessEqual(abs(rows[-1,0]-59),2)
+        guide = np.array(volume(dict(front=label((100,100),(1,30,20,70,80)),side=label((100,100),(1,20,20,60,80)),back=back),self.used,["hair"],tips=True))
+        self.assertEqual(guide[-1,0],79)
+        whole = np.array(volume(dict(front=label((100,100),(1,30,20,70,80)),side=label((100,100),(1,20,20,60,80)),back=label((100,100),(1,30,20,70,80))),self.used,["hair"]))
+        self.assertEqual(whole[-1,0],79)
+
+    def test_waves_of_hanging_hair_do_not_ring_the_body(self):
+        y,x = np.mgrid[:200,:120]
+        wave = 4*np.sin(y*2*np.pi/24)
+        side = ((y>=10)&(y<190)&(x>=40)&(x<80+wave)).astype(int)
+        front = label((200,120),(1,30,10,70,190))
+        rows = np.array(volume(dict(front=front,side=side),self.used,["hair"]))
+        low = np.interp(np.arange(110,170),rows[:,0],rows[:,3])
+        self.assertLess(np.ptp(low),2.5)
+
     def test_one_hidden_side_follows_the_other(self):
         front = label((100,100),(1,30,20,70,80),(2,55,20,90,80))
         rows = np.array(volume(dict(front=front,side=label((100,100),(1,20,20,60,80))),self.used,["hair"]))
