@@ -95,12 +95,6 @@ def _scale_rot(R: np.ndarray, strength: float) -> np.ndarray:
 
 def detect_keypoints_2d(image_path: Path, min_score: float = 0.5) -> tuple[dict[str, tuple[float, float, float]], tuple[int, int]]:
     """Run torchvision Keypoint R-CNN (GPU if available) to extract 17 COCO keypoints in pixel coords."""
-    # Keep torch hub cache on D drive if available to avoid filling C:
-    if "TORCH_HOME" not in os.environ and Path(r"D:\3dgs-doll-poc\models").exists():
-        cache_dir = Path(r"D:\3dgs-doll-poc\models\torch_cache")
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        os.environ["TORCH_HOME"] = str(cache_dir)
-
     import torch
     import torchvision
     from torchvision.transforms import functional as TF

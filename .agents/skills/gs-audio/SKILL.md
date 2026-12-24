@@ -10,11 +10,10 @@ Pure Python (`numpy` + `scipy.signal`) 48 kHz stereo audio engine designed for C
 ## Quick CLI Usage
 
 ```powershell
-& "C:\Users\chiro\anaconda3\envs\PyTorch\python.exe" `
-  "D:\gs-modelflows\skills\gs-audio\scripts\render_scene_audio.py" `
+python skills/gs-audio/scripts/render_scene_audio.py `
   --spec "scene_audio.json" `
   --out "scene_ambience_sfx.wav" `
-  --sample-dir "D:\sfx_samples"
+  --sample-dir "work/sfx_samples"
 ```
 
 ## Scene JSON Schema

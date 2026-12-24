@@ -85,11 +85,6 @@ def detect_keypoints_sequence(
     smooth_sigma: float = 1.0,
 ) -> tuple[list[dict[str, tuple[float, float, float]]], tuple[int, int]]:
     """Run Keypoint R-CNN once over all extracted frames and apply confidence-weighted temporal smoothing."""
-    if "TORCH_HOME" not in os.environ and Path(r"D:\3dgs-doll-poc\models").exists():
-        cache_dir = Path(r"D:\3dgs-doll-poc\models\torch_cache")
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        os.environ["TORCH_HOME"] = str(cache_dir)
-
     import torch
     import torchvision
     from torchvision.transforms import functional as TF
