@@ -15,27 +15,27 @@
 
 ## 2. 必須の実行環境・地雷回避ルール
 
-- **Python**: `C:\Users\chiro\anaconda3\envs\PyTorch\python.exe`（PyTorch CUDA / scipy / PIL / skimage 導入済み、`cv2` は未導入）
-- **`vork` バイナリ**: `D:\3dgs-doll-poc\tools\vork\vork.exe`
+- **Python**: `python`（PyTorch CUDA / scipy / PIL / skimage 導入済み、`cv2` は未導入）
+- **`vork` バイナリ**: `..\vork\vork.exe`
 - **必須環境変数**（Cドライブ空き容量圧迫防止・通知無効化）:
   ```powershell
-  $env:VORK_CACHE_DIR = "D:\3dgs-doll-poc\tools\vork_cache"
+  $env:VORK_CACHE_DIR = "work\vork_cache"
   $env:VORK_NO_UPDATE_NOTIFIER = "1"
   ```
 - **【重要】VRAM 競合ルール**:
   PyTorch で CUDA を確保した **同一プロセス内** から `vork.exe` を起動すると、キャッシュアロケータが VRAM（RTX 2070 SUPER 8 GB）を掴んだままになり `vork` が **`exit status 4`** で落ちることがあります。
   **PyTorch 処理（ポーズ転写等）と `vork` レンダリングは別サブプロセスで順次実行してください。**
-- **一時・キャッシュファイル**: すべて **`D:` ドライブ配下** に出力してください（Cドライブ残量が少ないため）。
+- **一時・キャッシュファイル**: すべて **`work\` 配下** に出力してください。
 
 ---
 
 ## 3. アセットのディレクトリ契約（リソース管理向け）
 
-完成版アセットの正本ライブラリは Google Drive ローカルマウントの **`G:\マイドライブ\3DGS_Assets\`** に格納されています。
-まず **`G:\マイドライブ\3DGS_Assets\catalog.json`** を読み込むことで、全キャラ・プロップ・印刷用 STL の一覧と相対パスを自動取得できます。
+完成版アセットの正本ライブラリは 共有フォルダ **`<asset_library>\`** に格納されています。
+まず **`<asset_library>\catalog.json`** を読み込むことで、全キャラ・プロップ・印刷用 STL の一覧と相対パスを自動取得できます。
 
 ```text
-G:\マイドライブ\3DGS_Assets\
+<asset_library>\
 ├── catalog.json                            # 全完成アセットのマニフェスト
 ├── characters\<asset_id>\v1\               # リグ済みキャラ（master.ply, rig_skeleton.json, skin_weights.npz, meta.json）
 ├── props\<pack>\<prop_id>\v1_prop\         # 静的プロップ（prop.ply, meta.json / Z=0 接地済み）
@@ -43,7 +43,7 @@ G:\マイドライブ\3DGS_Assets\
 ```
 
 ### A. リグ済みキャラクター（`v1/` パッケージ）
-例: `G:\マイドライブ\3DGS_Assets\characters\hood-01\v1\`
+例: `<asset_library>\characters\hood-01\v1\`
 ```text
 v1/
 ├── master.ply              # 基準ポーズの Z-up 3DGS .ply（または master_open.ply）
@@ -70,15 +70,14 @@ v1_prop/
 
 ## 4. 利用できる CLI / Python API
 
-スクリプトの SSoT は `D:\gs-modelflows\skills\` 配下です。
+スクリプトの SSoT は `skills\` 配下です。
 
 ### ① 3DGS リライト（`gs-relight`）
-ファイル: `D:\gs-modelflows\skills\gs-relight\scripts\relight_ply.py`
+ファイル: `skills\gs-relight\scripts\relight_ply.py`
 
 **CLI 呼び出し例**:
 ```powershell
-& "C:\Users\chiro\anaconda3\envs\PyTorch\python.exe" `
-  "D:\gs-modelflows\skills\gs-relight\scripts\relight_ply.py" `
+python skills/gs-relight/scripts/relight_ply.py `
   --ply "<input.ply>" `
   --out "<output_relit.ply>" `
   --preset sunset `
@@ -99,7 +98,7 @@ v1_prop/
 ```python
 import sys
 from pathlib import Path
-sys.path.insert(0, r"D:\gs-modelflows\skills\gs-relight\scripts")
+sys.path.insert(0, r"skills\gs-relight\scripts")
 from relight_ply import relight
 
 relight(
@@ -116,14 +115,14 @@ relight(
 ---
 
 ### ② 高速バッチレンダリング（`vork_render.py`）
-ファイル: `D:\gs-modelflows\skills\gs-modeling\scripts\vork_render.py`
+ファイル: `skills\gs-modeling\scripts\vork_render.py`
 
 1 回の `vork render` 起動で複数カット・複数フレームをまとめて描画します（48 フレーム約 8 秒・透過 RGBA / 16-bit 深度 / 法線出力対応）。
 
 ```python
 import sys
 from pathlib import Path
-sys.path.insert(0, r"D:\gs-modelflows\skills\gs-modeling\scripts")
+sys.path.insert(0, r"skills\gs-modeling\scripts")
 from vork_render import render_batch_vork
 
 shots = [
@@ -139,7 +138,7 @@ shots = [
 ]
 
 outputs = render_batch_vork(
-    work_dir=Path(r"D:\tmp_render\cut_01"),
+    work_dir=Path(r"work\tmp_render\cut_01"),
     shots=shots,
     width=1280,
     height=720,
@@ -158,13 +157,12 @@ outputs = render_batch_vork(
 
 ### ③ 動画・画像からのポーズ転写（`gs-pose-from-ref`）
 リグ済み `v1/` キャラに参照動画の動きを転写し、フレームごとの `.ply` 連番を生成します。
-- 単画像: `D:\gs-modelflows\skills\gs-pose-from-ref\scripts\pose_from_ref.py`
-- 動画連番: `D:\gs-modelflows\skills\gs-pose-from-ref\scripts\pose_from_video.py`
+- 単画像: `skills\gs-pose-from-ref\scripts\pose_from_ref.py`
+- 動画連番: `skills\gs-pose-from-ref\scripts\pose_from_video.py`
 
 ```powershell
-& "C:\Users\chiro\anaconda3\envs\PyTorch\python.exe" `
-  "D:\gs-modelflows\skills\gs-pose-from-ref\scripts\pose_from_video.py" `
-  --char-v1 "D:\3dgs-doll-poc\work\hood-01\05_rig\v1" `
+python skills/gs-pose-from-ref/scripts/pose_from_video.py `
+  --char-v1 "work\hood-01\05_rig\v1" `
   --ref-video "<ref_motion.mp4>" `
   --out-dir "<out_dir>" `
   --fps 12
@@ -174,13 +172,12 @@ outputs = render_batch_vork(
 ---
 
 ### ④ 環境音・空間足音の自動生成（`gs-audio`）
-ファイル: `D:\gs-modelflows\skills\gs-audio\scripts\render_scene_audio.py`
+ファイル: `skills\gs-audio\scripts\render_scene_audio.py`
 
 台本・カット JSON から 48 kHz ステレオ WAV（環境音＋歩行軌跡に応じたステレオ定位・距離減衰・リバーブ付き足音）を自動合成します。`--sample-dir` に CC0 の短い WAV 素材を置けばハイブリッド差し替えも可能です。
 
 ```powershell
-& "C:\Users\chiro\anaconda3\envs\PyTorch\python.exe" `
-  "D:\gs-modelflows\skills\gs-audio\scripts\render_scene_audio.py" `
+python skills/gs-audio/scripts/render_scene_audio.py `
   --spec "<scene_audio.json>" `
   --out "<ambience_sfx.wav>"
 ```
@@ -191,13 +188,12 @@ outputs = render_batch_vork(
 ---
 
 ### ⑤ 3DGS 空間エフェクト生成（`gs-vfx`）
-ファイル: `D:\gs-modelflows\skills\gs-vfx\scripts\generate_vfx_ply.py`
+ファイル: `skills\gs-vfx\scripts\generate_vfx_ply.py`
 
 蛍・火の粉・雪・落ち葉・雨・霧をループ可能な 3DGS `.ply` 連番として生成します。`vork_render.py` の `plys: [stage_ply, char_ply, vfx_ply]` にそのまま渡すだけで、キャラの前後で奥行き遮蔽が効いた空間エフェクトを合成できます。
 
 ```powershell
-& "C:\Users\chiro\anaconda3\envs\PyTorch\python.exe" `
-  "D:\gs-modelflows\skills\gs-vfx\scripts\generate_vfx_ply.py" `
+python skills/gs-vfx/scripts/generate_vfx_ply.py `
   --effects fireflies embers `
   --out-dir "<out_vfx_dir>" `
   --frames 24 --fps 12 --count 85
@@ -206,13 +202,12 @@ outputs = render_batch_vork(
 ---
 
 ### ⑥ 動画サムネ・キャラ紹介カード自動生成（`gs-poster`）
-ファイル: `D:\gs-modelflows\skills\gs-poster\scripts\render_poster.py`
+ファイル: `skills\gs-poster\scripts\render_poster.py`
 
 `vork` のカラー＋16-bit 深度マップから、被写界深度ボケ・リムグロー・グラデーション幕・日本語タイポグラフィを自動合成し、16:9 動画サムネイル（`--layout thumbnail`, `1280×720`）または 3:4 キャラ紹介カード（`--layout card`, `1024×1360`）を 1 発生成します。
 
 ```powershell
-& "C:\Users\chiro\anaconda3\envs\PyTorch\python.exe" `
-  "D:\gs-modelflows\skills\gs-poster\scripts\render_poster.py" `
+python skills/gs-poster/scripts/render_poster.py `
   --ply "<char.ply>" --extra-plys "<vfx_0006.ply>" `
   --layout thumbnail --genre fantasy --title "旅のフード少女" --subtitle "夕暮れの森を抜けて" --tag "EPISODE 01" `
   --out "<thumbnail.png>"

@@ -10,8 +10,7 @@ Generates polished 16:9 YouTube/video thumbnails (`--layout thumbnail`, `1280×7
 ## Quick CLI Usage
 
 ```powershell
-& "C:\Users\chiro\anaconda3\envs\PyTorch\python.exe" `
-  "D:\gs-modelflows\skills\gs-poster\scripts\render_poster.py" `
+python skills/gs-poster/scripts/render_poster.py `
   --ply "work/hood-01/hood_sunset_anime.ply" `
   --extra-plys "work/hood-01/vfx/vfx_0008.ply" `
   --layout thumbnail `

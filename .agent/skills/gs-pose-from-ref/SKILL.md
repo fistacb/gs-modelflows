@@ -20,7 +20,7 @@ description: >-
 
 1. **17 関節 2D キーポイント自動抽出（GPU / Keypoint R-CNN）**:
    - `torchvision` の `keypointrcnn_resnet50_fpn` で COCO 17 関節（鼻・目・耳・両肩・両肘・両手首・両腰・両膝・両足首）を検出し、骨格デバッグ画像（`ref_skeleton_debug.png`）を出力。
-   - モデルキャッシュは `TORCH_HOME`（既定 `D:\3dgs-doll-poc\models\torch_cache`）へ保存し、C ドライブを圧迫しない。
+   - モデルキャッシュは 環境変数 `TORCH_HOME` の場所へ保存する（未設定なら PyTorch の既定）。別ドライブに置く場合は事前に設定する。
    - 超デフォルメイラスト等で自動検出が不安定な場合は `--keypoints-json` で正規化 2D 座標（0..1）を直接渡せる。
 2. **2D → 3D 姿勢リフト（体幹ヨー角・前傾・フォアショートニング推定）**:
    - 肩幅比・腰幅比から体幹のひねり（Yaw）を推定。

@@ -10,10 +10,9 @@ Pure Python (`numpy`) generator that emits loopable 3DGS `.ply` particle sequenc
 ## Quick CLI Usage
 
 ```powershell
-& "C:\Users\chiro\anaconda3\envs\PyTorch\python.exe" `
-  "D:\gs-modelflows\skills\gs-vfx\scripts\generate_vfx_ply.py" `
+python skills/gs-vfx/scripts/generate_vfx_ply.py `
   --effects fireflies embers mist `
-  --out-dir "D:\3dgs-doll-poc\work\vfx_poc\night_vfx" `
+  --out-dir "work/night_vfx" `
   --frames 24 --fps 12 --count 80
 ```
 
