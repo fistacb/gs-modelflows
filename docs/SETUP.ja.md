@@ -70,7 +70,7 @@ $env:GS_SPARK_DIR = "C:\path\to\gs-modelflows\renderer\spark_demo"
 export GS_IDOL_PYTHON="/path/to/idol-venv/bin/python"
 
 # PowerShell
-$env:GS_IDOL_PYTHON = "D:\tools\idol-venv\Scripts\python.exe"
+$env:GS_IDOL_PYTHON = "C:\path\to\idol-venv\Scripts\python.exe"
 ```
 
 4. `python check_env.py` で `"legacy_flow_readiness": { "gs-modeling-v3": true, "gs-rig-v3": true }` になることを確認します。

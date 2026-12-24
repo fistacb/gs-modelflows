@@ -23,7 +23,7 @@
   $env:VORK_NO_UPDATE_NOTIFIER = "1"
   ```
 - **【重要】VRAM 競合ルール**:
-  PyTorch で CUDA を確保した **同一プロセス内** から `vork.exe` を起動すると、キャッシュアロケータが VRAM（RTX 2070 SUPER 8 GB）を掴んだままになり `vork` が **`exit status 4`** で落ちることがあります。
+  PyTorch で CUDA を確保した **同一プロセス内** から `vork.exe` を起動すると、キャッシュアロケータが VRAMを掴んだままになり `vork` が **`exit status 4`** で落ちることがあります。
   **PyTorch 処理（ポーズ転写等）と `vork` レンダリングは別サブプロセスで順次実行してください。**
 - **一時・キャッシュファイル**: すべて **`work\` 配下** に出力してください。
 
