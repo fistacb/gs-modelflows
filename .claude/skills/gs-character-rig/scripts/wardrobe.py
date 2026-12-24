@@ -18,7 +18,7 @@ from shared.character_projection import normals, ownership
 from shared.ply_io import read_ply
 
 ITEM_KEYS = {"id","slots","order","parts","covers","hides","provides","ignore","look","looks","rig"}
-BASE_KEYS = {"frame","step","seed","look","looks","parts","rig","provides","white_threshold","reference","contact","approved"}
+BASE_KEYS = {"frame","step","seed","look","looks","parts","rig","provides","white_threshold","reference","contact","approved","guides"}
 # Joint angles for the pose check. Bones the body lacks are skipped.
 POSES = {
     "arms_down": {"upper_arm_R":[0,-52,0],"upper_arm_L":[0,52,0]},
@@ -156,7 +156,7 @@ def compose(outfit_path, out):
         for place in [p,p.get("around",{}),p.get("braid",{}),p.get("braid",{}).get("around",{})]+[q.get("around",{}) for q in p.get("locks",[])]+list(p.get("locks",[])):
             host = place.get("host")
             for one in host if isinstance(host,list) else [host]:
-                if one is not None and one not in ids:
+                if one is not None and one not in ids and one not in {g["id"] for g in base.get("guides",[])}:
                     raise ValueError(f"{p['id']}: host {one} is not worn. Use @surface to follow whatever is worn")
     settings["bindings"] = {k:v for k,v in settings.get("bindings",{}).items() if k in ids}
     base["parts"] = parts

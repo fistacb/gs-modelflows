@@ -33,7 +33,7 @@
 - rose と braid: 薔薇と編み込みは花びらや束を1つずつ測らず、strand の部品として書く。境目の線は edge・line_color・line_width で付ける。
   - rose: `{"kind":"strand","rose":{"center":[80,80,12],"radius":19,"face":[0.3,0,1],"petals":[7,6,5,4],"height":0.8,"turn":20},"edge":1,"line_color":"4a1520","line_width":0.8}`。center と radius は原画で測る。petals は外から内への輪ごとの枚数で、小さい花は輪を減らす。turn は並んだ花の向きを変える角度。
   - braid: `{"kind":"strand","width":14,"braid":{"host":"hair_base","side":"back","path":[[230,100],[288,118],[346,100]],"pitch":9}}`。path は編み目の中心線で、host・around・face は strand と同じ。width は編み込み全体の幅、pitch は片側の編み目の間隔、taper は先の細り（0..1）。
-- 体や服に沿う strand は host に断面部品、path に正面の [x,y] だけ、lift に浮かせる量を書く。深度は host の表面から決まる。背面は "side":"back"。
+- 体や服に沿う strand は host に断面部品、path に正面の [x,y] だけ、lift に浮かせる量を書く。深度は host の表面から決まる。横は "side":"left" か "right"、背面は "side":"back"。横の path の x は奥行き（手前がプラス）。
 - hand は wrist・direction・up（手の甲）・thumb（親指側）を [x,y,深度]、length・width を設計座標で書く。curl は0が伸ばした指、1が握りこぶし。1つの値か [人差し指,中指,薬指,小指,親指]。spread は指の開き。指は hand の骨にまとめて付くので、指ごとの動きには対応しない。
 - profile の端を丸く閉じるときは close の代わりに "dome":{"top":5,"bottom":3}。値は元の端からさらに伸びる高さ。頭頂や肩のように輪郭がまだ丸まっている途中の端を close で切ると、平らなふたが見える。その場合は生成時に「closed flat」と出るので dome に変える。高さは、絵の頂点の y と一番端の行の y の差。
 - 服のひだと裾の波は profile / shell に "folds":{"count":15,"depth":5,"from":188,"to":228,"hem":2.5} を書く。山は測った輪郭のまま残り、谷が内側へ depth だけ沈む。from から to にかけて深くなる。hem は裾の上下の波で、下端を閉じた部品には使えない。vary（0〜1、既定0.3）は間隔の不ぞろい、phase は位置。編みの畝や毛のもこもこは from を書かず vary を小さくする。
@@ -43,7 +43,7 @@
 - 絵を外しても誰だか分かるかを、投影なし・"look":"anime" で一度確認する。色の切り替えは zones、留め具とひもは strand と stitches、瞳は大きさの違う decal の重ね（虹彩、瞳孔、光）と strand のまつ毛で作る。
 - 髪の束、指、房のように細かい形を作った部品は、原画と数画素ずれるだけで隣の色が写る。"paint":{"views":[]} で投影を止め、look か surface で仕上げる。帽子や胴のような大きな面は投影でよい。
 - 髪は1本の太い管で代用しない。前髪、横髪、襟足に分け、原画に見える束の数、先端の位置、分け目を数えて locks にする。目に掛かる先端は斜めからも確認する。
-- 前髪の奥行きは数値で書かない。host に頭と髪の土台を並べ、path は原画で読んだ [x,y] だけにする。束は外側にある方の面に下側で触れ、面のくぼみは張った糸のようにまたぐ。絵の位置からは動かない。
+- 前髪の奥行きは数値で書かない。host に髪の塊（guides。references/measure.md）、頭、髪の土台を並べ、path は原画で読んだ [x,y] だけにする。束は外側にある方の面に下側で触れ、面のくぼみは張った糸のようにまたぐ。絵の位置からは動かない。
   - 上に重なる束だけ lift を足す（既定は太さの半分。1つの数か、点ごとの列）。
   - 頭の輪郭の外へ出る束、顔から離れて立つ毛は、その束に `"host":null` と [x,y,深度] の path を書く。深度は側面の絵で読む。
   - 生成時に「hair floating off the face hides …」と出たら、名前の出た束を host に直す。肌に沿わせても隠れる髪型（片目隠れなど）では出ない。

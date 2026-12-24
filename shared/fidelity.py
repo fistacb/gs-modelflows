@@ -102,6 +102,14 @@ def unfinished(cfg, review):
         left.append(("reference.face","the face was not compared"))
     left += [(f"reference.{v}","this side was never compared") for v in ("side","back") if used and v not in used]
     left += [(name,"the roundness of the face was guessed, not measured from a three-quarter drawing") for name in review.get("face_guessed",[])]
+    if used and "masses" not in spec:
+        # Hair is what locks on the head rest on the head for. Ears, brows and flowers have a few, hair has many.
+        locks = {p["id"]:len(p["locks"]) for p in cfg["parts"] if p.get("kind")=="strand" and p.get("bone")=="head" and p.get("host") and len(p.get("locks",[]))>=5}
+        if locks:
+            left.append(("reference.masses",f"the outside of the hair was never measured or compared ({', '.join(locks)})"))
+    for name,found in (review.get("masses") or {}).items():
+        left += [(f"reference.masses.{name}.{view}",f"overlaps the drawn shape by only {f['overlap']:.0%}. Fix the mass before lines and gloss")
+                 for view,f in found.items() if f["overlap"]<.5]
     seen = set()
     for view,found in (review.get("fidelity") or {}).items():
         for f in found["blank"]:

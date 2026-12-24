@@ -45,6 +45,15 @@ class Fidelity(unittest.TestCase):
         with self.assertRaises(ValueError):
             unfinished(dict(self.cfg,approved={"cloth":""}),review)
 
+    def test_hair_without_a_measured_mass_is_unfinished(self):
+        hair = dict(id="bangs",kind="strand",bone="head",host=["head"],locks=[{}]*6,color="969696")
+        cfg = dict(self.cfg,parts=[hair])
+        self.assertIn("reference.masses",[s["step"] for s in unfinished(cfg,{})])
+        cfg["reference"] = dict(cfg["reference"],masses={"hair":{"parts":["bangs"],"front":"m"}})
+        steps = lambda share: [s["step"] for s in unfinished(cfg,dict(masses={"hair":{"front":{"overlap":share}}}))]
+        self.assertIn("reference.masses.hair.front",steps(.4))
+        self.assertNotIn("reference.masses.hair.front",steps(.7))
+
 
 if __name__ == "__main__":
     unittest.main()

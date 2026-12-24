@@ -157,6 +157,26 @@ class Profile:
         c=(1-u.clip(0,1)**(2/p))**(p/2)
         return m+ahead*c+self.relief(x,y)*np.minimum(1,c*3)
 
+    def span(self,side,y):
+        """Both ends of the section seen from one side: x for front and back, depth for left and right."""
+        cx,r,f,b=self.fn(np.clip(y,self.lo,self.hi)).T
+        return (cx-r,cx+r) if side in ('front','back') else (b,f)
+
+    def reach(self,side,u,y):
+        """How far the surface stands out toward one side. u is x for front and back, depth for left and right."""
+        if side=='front':
+            return self.front(u,y,strict=False)
+        y=np.clip(y,self.lo,self.hi)
+        cx,r,f,b=self.fn(y).T
+        m,ahead,behind,p0,p1=self.halves(y,r,f,b)
+        if side=='back':
+            c=np.maximum(0,1-(abs(u-cx)/np.maximum(r,1e-6)).clip(0,1)**(2/p1))**(p1/2)
+            return behind*c-m
+        near=u>=m
+        d,p=np.where(near,ahead,behind),np.where(near,p0,p1)
+        s=np.maximum(0,1-(abs(u-m)/np.maximum(d,1e-6)).clip(0,1)**(2/p))**(p/2)
+        return r*s+cx*(1 if side=='right' else -1)
+
     def rings(self,step,rng):
         ys=np.linspace(self.lo,self.hi,2049)
         a,b,c,d=self.fn(ys).T

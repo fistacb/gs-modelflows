@@ -27,6 +27,7 @@ from shared.character_projection import project
 from shared.closeup import fit
 from shared.strands import SPREAD
 from shared.fidelity import fidelity, unfinished
+from shared.masses import check as check_masses
 from shared.size_report import board, measure as measure_size, portrait, quarter
 from shared.veil import veils
 from shared.yarn_units import yarn
@@ -275,6 +276,12 @@ def build(config, output, before=None, allow=(), theme=None):
             rows, source = part_rows(item,load)
             measured[item["id"]] = rows,source
             hosts[item["id"]] = Profile(dict(item,sections=sections(domed(item,rows))))
+    for item in cfg.get("guides",[]):
+        # The measured outside of a mass such as the hair. It is never drawn: locks lie on it.
+        if set(item)-{"id","rows","dome","exponent"} or not {"id","rows"}<=set(item) or item["id"] in items:
+            raise ValueError("guides: id, rows and optional dome or exponent, with an id of their own")
+        hosts[item["id"]] = Profile(dict(item,sections=sections(domed(item,item["rows"]))))
+        hosts[item["id"]].guide = True
     review["flat_lids"] = flat_lids(cfg["parts"],measured,hosts,floor-cfg["step"])
     review["grey_shadows"] = grey_shadows(cfg["parts"])
     review["copied_locks"] = copied_locks(cfg)
@@ -513,6 +520,7 @@ def build(config, output, before=None, allow=(), theme=None):
                     if found:
                         review["veiled_eyes"][eye["id"]] = found
     review["fidelity"] = fidelity(cloud,cfg,parts,load)
+    review["masses"] = check_masses(cloud,cfg,parts,load)
     review["approved"] = cfg.get("approved",{})
     review["unfinished"] = unfinished(cfg,review)
     report = output / "audit.json"
@@ -531,7 +539,7 @@ def build(config, output, before=None, allow=(), theme=None):
     # Drawing takes most of the time, so both pictures are made at once.
     with ThreadPoolExecutor(3) as pool:
         face = pool.submit(portrait,cloud,cfg,parts,load,output/"face.png")
-        for job in [pool.submit(preview,cloud,output/"preview.png"),pool.submit(board,cloud,cfg,parts,load,output/"compare.png")]+[
+        for job in [pool.submit(preview,cloud,output/"preview.png"),pool.submit(check_masses,cloud,cfg,parts,load,output/"masses.png"),pool.submit(board,cloud,cfg,parts,load,output/"compare.png")]+[
                     pool.submit(quarter,cloud,cfg,parts,hosts[n],items[n],load(items[n]["face"]["quarter"]["image"],"RGB"),output/f"quarter_{n}.png")
                     for n in review["quarter"] if "image" in items[n]["face"]["quarter"]]:
             job.result()
@@ -582,6 +590,10 @@ def build(config, output, before=None, allow=(), theme=None):
     for name,view in review["fidelity"].items():
         print(f"{name}: shows {view['shows']} of the drawn lines and patterns"+(". Less than half on: "
               +", ".join(f"{f['part']} {f['shows']}" for f in view["blank"][:12]) if view["blank"] else ""))
+    for name,found in review["masses"].items():
+        for view,m in found.items():
+            print(f"{name} {view}: overlap {m['overlap']} with the drawn mass"+(". " if m["places"] else "")
+                  +", ".join(f"{p['kind']} {p['share']:.0%} at {p['at']}" for p in m["places"]))
     if review["unfinished"]:
         steps = review["unfinished"]
         print(f"NOT FINISHED, {len(steps)} left: "+"; ".join(f"{s['step']} ({s['why']})" for s in steps[:10])+(" ..." if len(steps)>10 else "")

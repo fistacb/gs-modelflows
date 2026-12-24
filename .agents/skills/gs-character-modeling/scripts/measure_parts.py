@@ -4,8 +4,10 @@ python -B measure_parts.py STROKES.json OUT
 
 STROKES.json: {"sheet": "sheet.png", "front": {"crop": [l,t,r,b], "strokes": {"boot_R": [[[220,285],[220,312]]]}},
 "side": {"crop": [..], "origin": 494, "facing": -1, "strokes": {..}}, "back": {..},
+"volumes": {"hair": {"parts": ["bangs","hair_side","hair_back"]}},
 "leaning": {"hat_body": {"parts": ["hat","band","brim"], "along": "brim"}}}
-OUT gets parts.json (rows, colors, hidden edges) and one picture per view to check.
+volumes: the outside of several parts together, for guides. front and back need origin, the image x of the middle of the body.
+OUT gets parts.json (rows, colors, hidden edges), a mask per volume and view, and one picture per view to check.
 """
 import argparse
 import json
@@ -17,7 +19,15 @@ from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from shared.drawing_parts import read, strangers, upright
-from shared.size_report import solid
+from shared.masses import pooled, volume
+from shared.size_report import rgb, solid
+
+
+def inked(cfg, image):
+    mask = image[...,3]>127
+    if "background" in cfg:
+        mask &= np.abs(image[...,:3].astype(float)-rgb(cfg["background"])).sum(2)>cfg.get("threshold",40)
+    return mask
 
 
 def main():
@@ -36,6 +46,17 @@ def main():
     for name,spec in cfg.get("leaning",{}).items():
         parts[name] = upright(labels,views,spec["parts"],spec["along"],a.tolerance)
     a.output.mkdir(parents=True,exist_ok=True)
+    for name,spec in cfg.get("volumes",{}).items():
+        unknown = set(spec["parts"])-{n for s in views.values() for n in s["strokes"]}
+        if unknown:
+            raise ValueError(f"volume {name}: no strokes for {sorted(unknown)}")
+        parts[name] = {}
+        for v,label in labels.items():
+            one,n = pooled(label,list(views[v]["strokes"]),spec["parts"])
+            if n:
+                Image.fromarray(np.uint8(one==n)*255).save(a.output/f"{name}_{v}.png")
+        if "side" in views:
+            parts[name]["rows"] = volume(labels,views,spec["parts"],a.tolerance,{v:inked(cfg,image) for v in labels})
     (a.output/"parts.json").write_text(json.dumps(parts,indent=1),encoding="utf8")
     for v,label in labels.items():
         l,t,r,b = views[v].get("crop",[0,0,label.shape[1],label.shape[0]])

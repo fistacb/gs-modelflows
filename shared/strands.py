@@ -1,5 +1,6 @@
 """Tapered flat strands: hair locks, fringe, straps, laces and fingers. Image x, y and forward depth."""
 import numpy as np
+from scipy.ndimage import gaussian_filter1d
 from scipy.interpolate import CubicSpline, PchipInterpolator
 from .texture_sampling import rgb
 
@@ -29,26 +30,30 @@ def drape(s, z, normal):
     return np.interp(s,s[top],z[top]),unit(np.stack([np.interp(s,s[top],normal[top,k]) for k in range(3)],1))
 
 
-def surface_path(path, host, lift, side):
-    """Lay [x, y] points on a profile. Returns dense 3D points and the outward direction.
+# Outward direction of each side, and whether its drawing shows x or depth across.
+SIDES = {"front":(2,1),"back":(2,-1),"right":(0,1),"left":(0,-1)}
 
+
+def surface_path(path, host, lift, side, thick=0., wide=0.):
+    """Lay points drawn in one view on a profile. Returns dense 3D points and the outward direction.
+
+    path: [x, y] for front and back, [depth, y] for right and left (image right and left of the front view).
     host: one profile, or several. Over several, the strand lies on whichever is outermost and bridges the hollows between them.
-    lift: one height over the surface, or one per path point."""
+    A guide is the outside of the hair, so a strand lies inside it by its thickness.
+    lift: one height over the surface, or one per path point.
+    wide: width of the strand. On a guide it does not bend more tightly than that."""
     p = np.asarray(path,float)
     if p.ndim!=2 or p.shape[1]!=2 or len(p)<2 or not np.isfinite(p).all():
         raise ValueError("A strand on a host needs [x, y] path points")
-    if side not in ("front","back"):
-        raise ValueError("side must be front or back")
+    if side not in SIDES:
+        raise ValueError("side must be front, back, right or left")
+    axis,sign = SIDES[side]
     seg = np.r_[0,np.cumsum(np.linalg.norm(np.diff(p,axis=0),axis=1))]
     if (np.diff(seg)<1e-8).any():
         raise ValueError("Repeated strand point")
     s = np.unique(np.r_[seg,np.linspace(0,seg[-1],25)])
-    several = isinstance(host,(list,tuple))
-    if several and len(host)==1:
-        host = host[0]
-        several = False
-    if several and side!="front":
-        raise ValueError("Several strand hosts work on the front only")
+    hosts = list(host) if isinstance(host,(list,tuple)) else [host]
+    several = len(hosts)>1 or getattr(hosts[0],"guide",False)
     lift = np.asarray(lift,float)
     if lift.shape not in ((),(len(p),)) or not np.isfinite(lift).all():
         raise ValueError("lift: one number or one per path point")
@@ -57,24 +62,31 @@ def surface_path(path, host, lift, side):
     if several and len(p)>2:
         # A lock is drawn as one curve through its points, without corners.
         x,y = CubicSpline(seg,p,bc_type="natural")(s).T
+    guided = [getattr(h,"guide",False) for h in hosts]
+    def beside(h, x, y):
+        a,b = h.span(side,y)
+        return (x<a)|(x>b)
+    def stand(h, x, y):
+        """A guide turns away from the viewer past 45 degrees. A lock seen there still belongs to this side."""
+        a,b = h.span(side,y)
+        half = (b-a)/2*np.sqrt(.5)
+        return h.reach(side,np.clip(x,(a+b)/2-half,(a+b)/2+half),y)-thick
     def depth(x,y):
         if several:
             # A host counts only where it exists. Between hosts, the nearest one goes on.
-            z = np.array([h.front(x,y,strict=False) for h in host])
-            off = np.array([np.maximum(np.maximum(h.lo-y,y-h.hi),0) for h in host])
+            z = np.array([stand(h,x,y) if g else h.reach(side,x,y) for h,g in zip(hosts,guided)])
+            off = np.array([np.maximum(np.maximum(h.lo-y,y-h.hi),0) for h in hosts])
+            if any(guided):
+                # Beside the face there is no face. Only the guide goes on there, also above and below its own ends.
+                off = np.where([~g&beside(h,x,y) for h,g in zip(hosts,np.array(guided))],np.inf,off)
             return np.where(off<=off.min(0)+1e-9,z,-np.inf).max(0)
-        z = host.front(x,y,strict=False)
-        if side=="front":
-            return z
-        # Relief exists on the front only. Mirror the plain section about its middle.
-        cx,r,f,b = host.fn(np.clip(y,host.lo,host.hi)).T
-        m,_,behind,_,power = host.halves(np.clip(y,host.lo,host.hi),r,f,b)
-        c = np.maximum(0,1-(abs(x-cx)/np.maximum(r,1e-6)).clip(0,1)**(2/power))**(power/2)
-        return m-behind*c
+        return hosts[0].reach(side,x,y)
     d = .5
-    sign = 1 if side=="front" else -1
     def away(x,y):
-        return unit(np.c_[-(depth(x+d,y)-depth(x-d,y))/(2*d),-(depth(x,y+d)-depth(x,y-d))/(2*d),np.ones(len(x))]*sign)
+        return unit(np.c_[-(depth(x+d,y)-depth(x-d,y))/(2*d),-(depth(x,y+d)-depth(x,y-d))/(2*d),np.ones(len(x))])
+    def solid(u,y,z):
+        """From the view (across, down, outward) to x, y and depth."""
+        return np.c_[u,y,sign*z] if axis==2 else np.c_[sign*z,y,u]
     if several:
         # Lifting off a slope also moves sideways. Start beside the drawn point, so that the lock ends up on it.
         u,v = x,y
@@ -82,10 +94,55 @@ def surface_path(path, host, lift, side):
             n = away(u,v)
             u,v = (u+x-n[:,0]*lift[:,0])/2,(v+y-n[:,1]*lift[:,0])/2
         z,normal = drape(s,depth(u,v)+n[:,2]*lift[:,0],n)
-        return np.c_[x,y,z],normal,s/seg[-1],seg/seg[-1]
+        if any(guided) and wide>0:
+            even = np.linspace(0,seg[-1],201)
+            bend = wide/2/(even[1]-even[0])
+            soft = gaussian_filter1d(np.interp(even,s,z),bend,mode="nearest")
+            normal = unit(np.stack([np.interp(s,even,gaussian_filter1d(np.interp(even,s,k),bend,mode="nearest")) for k in normal.T],1))
+            # Rounding a step must not push the lock into the head.
+            floor = [h.reach(side,x,y)+thick/2-np.where((y<h.lo)|(y>h.hi)|beside(h,x,y),np.inf,0) for h,g in zip(hosts,guided) if not g]
+            z = np.max([np.interp(s,even,soft)]+floor,axis=0)
+        # On a steep step of the surface the strand runs along the normal. There it faces the viewer of the drawing.
+        way = unit(np.gradient(np.c_[x,y,z],axis=0))
+        flat = lambda v: v-(v*way).sum(1)[:,None]*way
+        own,view = flat(normal),flat(np.tile([0.,0.,1.],(len(x),1)))
+        steep = 1-np.linalg.norm(own,axis=1)
+        normal = np.where((steep>.3)[:,None],unit(own*(1-steep)[:,None]+view*steep[:,None]),normal)
+        return solid(x,y,z),solid(*normal.T),s/seg[-1],seg/seg[-1]
     normal = away(x,y)
-    z = depth(x,y)
-    return np.c_[x,y,z]+normal*lift,normal,s/seg[-1],seg/seg[-1]
+    c = np.c_[x,y,depth(x,y)]+normal*lift
+    return solid(*c.T),solid(*normal.T),s/seg[-1],seg/seg[-1]
+
+
+def seen_twice(path, guide, below=(), thick=0.):
+    """A lock measured in two views has its own depth. The guide only tells where its flat side faces.
+
+    below: the head and what else the lock lies on. Two drawings never agree fully, and it must not sink in."""
+    p = np.asarray(path,float)
+    if len(p)<2 or not np.isfinite(p).all():
+        raise ValueError("A strand needs at least two [x, y, depth] points")
+    seg = np.r_[0,np.cumsum(np.linalg.norm(np.diff(p,axis=0),axis=1))]
+    if (np.diff(seg)<1e-8).any():
+        raise ValueError("Repeated strand point")
+    s = np.unique(np.r_[seg,np.linspace(0,seg[-1],25)])
+    c = CubicSpline(seg,p,bc_type="natural")(s) if len(p)>2 else p[0]+(p[1]-p[0])*(s/seg[-1])[:,None]
+    given = c[:,2].copy()
+    for h in below:
+        a,b = h.span("front",c[:,1])
+        over = (c[:,0]>a)&(c[:,0]<b)&(c[:,1]>=h.lo)&(c[:,1]<=h.hi)
+        front = h.reach("front",c[:,0],c[:,1])+thick/2
+        rear = -h.reach("back",c[:,0],c[:,1])-thick/2
+        # Out of the head on the side where the lock is: before the ear to the front, behind it to the rear.
+        c[:,2] = np.where(over&(c[:,2]>rear)&(c[:,2]<front),np.where(c[:,2]>(front+rear)/2,front,rear),c[:,2])
+    if (c[:,2]!=given).any():
+        c[:,2] = gaussian_filter1d(c[:,2],1.,mode="nearest")
+    y = np.clip(c[:,1],guide.lo,guide.hi)
+    facing = guide.outward(guide.angle(c[:,0],y,c[:,2]),y)
+    # Only the direction around the head counts. Where the outside steps in or out, the lock does not tip over.
+    way = unit(np.gradient(c,axis=0))
+    facing = facing*[1,0,1]
+    facing = unit(facing-(facing*way).sum(1)[:,None]*way)
+    return c,facing,s/seg[-1],seg/seg[-1]
 
 
 def around_path(spec, hosts, lift):
@@ -124,10 +181,15 @@ def lock(spec, step, rng, hosts):
     elif spec.get("host") is not None:
         names = [spec["host"]] if isinstance(spec["host"],str) else list(spec["host"])
         if not names or any(n not in hosts for n in names):
-            raise ValueError("A strand host must be a profile or shell")
+            raise ValueError("A strand host must be a profile, a shell or a guide")
+        guide = next((hosts[n] for n in names if getattr(hosts[n],"guide",False)),None)
         # Hair laid over several surfaces rests on them with its underside, unless the design lifts it.
-        rest = float(np.max(spec.get("thickness",np.max(spec["width"])*.45)))/2 if len(names)>1 else 0
-        c,facing,t,knots = surface_path(spec["path"],[hosts[n] for n in names],spec.get("lift",rest),spec.get("side","front"))
+        thick = float(np.max(spec.get("thickness",np.max(spec["width"])*.45)))
+        rest = thick/2 if len(names)>1 or getattr(hosts[names[0]],"guide",False) else 0
+        if guide is not None and np.ndim(spec["path"])==2 and np.shape(spec["path"])[1]==3:
+            c,facing,t,knots = seen_twice(spec["path"],guide,[hosts[n] for n in names if not getattr(hosts[n],"guide",False)],thick)
+        else:
+            c,facing,t,knots = surface_path(spec["path"],[hosts[n] for n in names],spec.get("lift",rest),spec.get("side","front"),thick,float(np.max(spec["width"])))
     else:
         c = np.asarray(spec["path"],float)
         if c.ndim!=2 or c.shape[1]!=3 or len(c)<2 or not np.isfinite(c).all():

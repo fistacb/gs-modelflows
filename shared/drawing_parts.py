@@ -9,6 +9,10 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import dijkstra
 
 
+# Strokes under this name mark scenery behind the figure. It becomes background.
+SCENERY = "background"
+
+
 def lab(image):
     c = np.asarray(image,float)[...,:3]/255
     c = np.where(c>.04045,((c+.055)/1.055)**2.4,c/12.92)
@@ -44,13 +48,16 @@ def divide(image, solid, strokes):
     cost = cost+max(np.median(cost),1e-3)
     graph = coo_matrix((cost,(a,b)),shape=(h*w,h*w)).tocsr()
     owner = np.zeros(h*w,int)
-    for n,part in enumerate(strokes.values(),1):
+    off = []
+    for n,(name,part) in enumerate(strokes.items(),1):
         for line in part:
             y,x = draw(line,solid.shape)
             keep = solid[y,x]
             if not keep.any():
-                raise ValueError(f"{list(strokes)[n-1]}: the stroke misses the figure")
+                off.append(f"{name} {[[round(float(v)) for v in q] for q in np.atleast_2d(line)]}")
             owner[ids[y[keep],x[keep]]] = n
+    if off:
+        raise ValueError("strokes that miss the figure: "+", ".join(off))
     seeds = np.flatnonzero(owner)
     far,_,source = dijkstra(graph,directed=False,indices=seeds,min_only=True,return_predecessors=True)
     label = np.zeros(h*w,int)
@@ -178,9 +185,12 @@ def upright(labels, views, names, along, tolerance=1.):
 def read(image, solids, views, tolerance=1.):
     """views: {front: {strokes}, side: {strokes, origin, facing}}. Returns labels per view and measured parts."""
     labels = {v:divide(image,solids[v],spec["strokes"]) for v,spec in views.items()}
+    for v,spec in views.items():
+        if SCENERY in spec["strokes"]:
+            labels[v][labels[v]==list(spec["strokes"]).index(SCENERY)+1] = 0
     found = {v:{n:spans(labels[v],i) for i,n in enumerate(spec["strokes"],1)} for v,spec in views.items()}
     parts = {}
-    for name in dict.fromkeys(n for spec in views.values() for n in spec["strokes"]):
+    for name in dict.fromkeys(n for spec in views.values() for n in spec["strokes"] if n!=SCENERY):
         entry = parts[name] = {}
         for v,spec in views.items():
             if name not in spec["strokes"]:
@@ -260,6 +270,8 @@ def trace(mask, path, points=6, beside=None, tuck=.35):
         return nd.gaussian_filter1d(v,near/4,mode="nearest")
     a,b = calm(a),calm(b)
     a,b = (v*(1+tuck*nd.gaussian_filter1d(nd.median_filter(u,size=near,mode="nearest"),near/4,mode="nearest")) for v,u in zip((a,b),under))
+    # A wide lock does not bend within its own width. More points than that would turn uneven edges into a wavy line.
+    points = int(np.clip(round(s[-1]/max(np.median(a+b),1))+2,3,points))
     at = np.linspace(0,len(dense)-1,points).round().astype(int)
     center = line+((b-a)/2)[:,None]*across
     return center[at],np.maximum((a+b)[at],.5)

@@ -65,8 +65,15 @@ class Veil(unittest.TestCase):
         z = head.front(np.array([0.,10.,10.]),np.array([-20.,50.,130.]),strict=False)
         self.assertTrue(np.isfinite(z).all())
 
+    def test_a_lock_on_several_surfaces_can_lie_on_the_back(self):
+        q = points(dict(BANG,host=["head","cap"],side="back"))
+        inside = (q[:,1]>HEAD.lo)&(q[:,1]<HEAD.hi)
+        self.assertTrue(np.isfinite(q).all() and inside.any())
+        skin = HEAD.reach("back",q[inside,0],q[inside,1])
+        self.assertGreater(np.mean(q[inside,2]<skin+.5),.95)
+
     def test_lift_and_hosts_are_checked(self):
-        for bad in (dict(host=["head","none"]),dict(host=[]),dict(host=["head","cap"],lift=[1,2]),dict(host=["head","cap"],side="back")):
+        for bad in (dict(host=["head","none"]),dict(host=[]),dict(host=["head","cap"],lift=[1,2]),dict(host=["head","cap"],side="up")):
             with self.assertRaises(ValueError):
                 points(dict(BANG,**bad))
         points(dict(BANG,host=["head","cap"],lift=[3,2,1]))
