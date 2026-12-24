@@ -28,6 +28,16 @@ from shared.drawing_parts import divide, trace
 from shared.size_report import rgb
 
 
+def join(root, center, width):
+    """Lead a lock from its hidden root to where it is first seen at full width.
+
+    What covers the root also cuts the first measured points, so they are too narrow and off the middle."""
+    full = int(np.argmax(width[:3]))
+    path = np.r_[root,center[full:]]
+    along = np.r_[0,np.cumsum(np.linalg.norm(np.diff(path[:len(root)+1],axis=0),axis=1))]
+    return path,np.r_[(.5+.5*along[:-1]/max(along[-1],1e-9))*width[full],width[full:]]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("locks",type=Path)
@@ -91,7 +101,7 @@ def main():
         spec = cfg["parts"][part][n]
         if spec.get("hidden"):
             root = np.asarray(spec["hidden"],float)-[l,t]
-            center,width = np.r_[root,center],np.r_[np.linspace(.5,1,len(root)+1)[:-1]*width[:3].max(),width]
+            center,width = join(root,center,width)
         path = (center+[l,t]-move)/k
         if "side_path" in spec:
             if view!="front" or not {"origin","facing"}<=set(cfg.get("side",{})):

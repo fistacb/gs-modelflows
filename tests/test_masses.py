@@ -58,6 +58,18 @@ class Volume(unittest.TestCase):
         np.testing.assert_allclose(rows[len(rows)//2,3:],[-30,10],atol=1.5)
 
 
+class Root(unittest.TestCase):
+    def test_a_lock_widens_evenly_from_its_hidden_root(self):
+        from importlib.util import module_from_spec, spec_from_file_location
+        spec = spec_from_file_location("measure_locks",ROOT/"skills/gs-character-modeling/scripts/measure_locks.py")
+        tool = module_from_spec(spec); spec.loader.exec_module(tool)
+        # A hat cuts the first measured points: too narrow and off the middle.
+        path,width = tool.join(np.array([[50.,0],[50,10]]),np.array([[40.,20],[52,35],[53,60],[54,90]]),np.array([12.,40,30,10]))
+        self.assertEqual(path.tolist(),[[50,0],[50,10],[52,35],[53,60],[54,90]])
+        self.assertTrue((np.diff(width[:3])>0).all())
+        self.assertEqual([width[0],width[2]],[20,40])
+
+
 class Sides(unittest.TestCase):
     def test_locks_lie_inside_the_guide_on_every_side(self):
         for side,axis,sign in (("front",2,1),("back",2,-1),("right",0,1),("left",0,-1)):

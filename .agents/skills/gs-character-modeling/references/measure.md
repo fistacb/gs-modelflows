@@ -87,7 +87,7 @@ STROKES.json に `"leaning":{"hat_body":{"parts":["hat","hat_band","hat_rim"],"a
 
 3. `python -B scripts/measure_locks.py LOCKS.json OUT` を実行し、locks.png で線と丸が束に収まっているか見る。はみ出した束は、隣に線を足してやり直す。
 4. locks.json の束を、そのまま strand の locks に入れる。頭に沿う束は depth を書かず host を付ける。頭から離れる束は depth（手前がプラス）を根元から毛先へ書く。奥行きは側面の絵から読む。
-5. 帽子、飾り、ほかの束に根元が隠れている束は、`"hidden":[[x,y],..]` に根元から見え始める所までの点を足す。書かないと、束が途中から生えて、ちぎれたように見える。根元は見え始めの太さの半分から広がる。前髪は、分け目まで hidden を足す。depth は hidden と path を合わせた全長に割り当てる。
+5. 帽子、飾り、ほかの束に根元が隠れている束は、`"hidden":[[x,y],..]` に根元から見え始める所までの点を足す。書かないと、束が途中から生えて、ちぎれたように見える。根元は見え始めの太さの半分から広がる。覆う物で端が切れた見え始めの点は使わず、最初に太く見える所へつなぐ。前髪は、分け目まで hidden を足す。depth は hidden と path を合わせた全長に割り当てる。
 6. 横と後ろの束も同じように測る。locks.json の束に、載せる面（side）が付く。
    - 横: `"view":"side","facing":-1,"origin":745`。左右が同じ髪型なら `"both":true` で反対側にも置く。
    - 後ろ: `"view":"back","origin":1130,"center":287`。center は正面の体の中心の x。
