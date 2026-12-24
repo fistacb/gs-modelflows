@@ -239,6 +239,31 @@ def shade_ratio(part, colors=None):
     return ratio*(1-other)+other*(ratio*base@weight)/(base@weight)
 
 
+# A drawn cheek stays within this many of 255 levels of the skin color. More than that reads as a stain.
+SKIN_LEVELS = 6
+
+
+def dull_faces(cfg, parts, cloud):
+    """Faces whose front skin came out darker than the color given for it: [(part, given, shown, share of the skin)]."""
+    found = []
+    for item in cfg["parts"]:
+        painted = "projection" in cfg and item.get("paint",{}).get("views",True)
+        # On a strand, face is a direction.
+        if item.get("kind","profile")!="profile" or not item.get("face") or painted or "zones" in item or "gradient" in item:
+            continue
+        part = parts[item["id"]]
+        own = cloud[part["start"]:part["stop"]]
+        # The front quarter, from above the chin up to the eyes. Hair covers the rest.
+        depth,height = own[:,1],own[:,2]
+        front = own[(depth<np.percentile(depth,25))&(height>np.percentile(height,15))&(height<np.percentile(height,70))]
+        ink = (front[:,6:9]*.28209479+.5).clip(0,1)*255
+        given = np.asarray(rgb(item["color"]),float)
+        low = (given-ink).max(1)
+        if len(low) and np.median(low)>SKIN_LEVELS:
+            found.append((item["id"],item["color"],"".join(f"{int(round(v)):02x}" for v in np.median(ink,0)),float((low>SKIN_LEVELS).mean())))
+    return found
+
+
 METAL_POLISH = .8
 
 

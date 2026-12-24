@@ -20,7 +20,7 @@ else:
     raise ImportError("Missing shared geometry. Install this skill with install_skills.py --target codex --only gs-character-modeling.")
 
 from shared.geometry import Profile
-from shared.surfaces import finish, METAL_POLISH, reflections, shade_ratio, wrap
+from shared.surfaces import dull_faces, finish, METAL_POLISH, reflections, shade_ratio, wrap
 from shared.themes import apply_looks
 from shared.character_shapes import lower, SECTIONS, generate, domed, flat_lids, grey_shadows, turned
 from shared.character_projection import project
@@ -460,6 +460,7 @@ def build(config, output, before=None, allow=(), theme=None):
         part["hash"] = hashlib.sha256(block.tobytes()).hexdigest()
     if "contact" in cfg:
         shadow(cloud,cfg,parts,facing,under)
+    review["dull_faces"] = dull_faces(cfg,parts,cloud)
     feather(cloud,cfg,parts)
     if later:
         blocks,start = [],0
@@ -547,6 +548,9 @@ def build(config, output, before=None, allow=(), theme=None):
     if grey:
         print(f"shade_color is on {grey[0]['like']} but not on other parts of its layer and color, whose shadows turn grey beside it: "
               +", ".join(g["part"] for g in grey))
+    for name,given,shown,share in review["dull_faces"]:
+        print(f"{name}: skin was given as {given} but {share:.0%} of the front of the face is darker, around {shown}. "
+              "Unless the drawing shades the face, paint it flat: give this part surface plain and contact 0 (references/surfaces.md)")
     for name,end in review["flat_lids"]:
         print(f"{name}: the {end} is closed flat while its outline is still rounding. Use dome instead of close")
     for name in review["face_guessed"]:
