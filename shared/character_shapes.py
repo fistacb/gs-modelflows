@@ -5,6 +5,7 @@ from .geometry import Profile
 from .cloth import cloth
 from .form import creases, planes
 from .hair import scalp
+from .ornaments import braid, rose
 from .surfaces import wrap
 from .strands import as_mass, hand, shine, stitches, strands
 from .texture_sampling import rgb
@@ -238,6 +239,23 @@ def domed(item, rows):
     return rows
 
 
+def copied_locks(cfg):
+    """Bundles of locks that take their colors from the drawing. Each entry names what shades them a second time.
+
+    Drawn strokes never run exactly along the modeled locks, so lines and skin land in the middle of a lock as blots."""
+    if "projection" not in cfg:
+        return []
+    found = []
+    for p in cfg["parts"]:
+        if p.get("kind")!="strand" or len(p.get("locks",[]))<4 and "scalp" not in p or not p.get("paint",{}).get("views",True):
+            continue
+        surface = p.get("surface","plain")
+        kind = surface.get("type") if isinstance(surface,dict) else surface
+        twice = [k for k in ("edge","grooves") if p.get(k)]+([kind] if kind in ("anime","metal","yarn") else [])
+        found.append(dict(part=p["id"],twice=twice))
+    return found
+
+
 def grey_shadows(items):
     """Parts without the shadow color that others of the same layer and color have. Side by side, only theirs turn grey."""
     tinted = {(p.get("layer"),p["color"].lower()):p["id"] for p in items if "shade_color" in p}
@@ -363,7 +381,7 @@ def turned(item, items):
     """The rotation of a part, or of the surface it is attached to."""
     spec,seen = item,set()
     while "rotate" not in spec:
-        place = spec.get("host") or spec.get("around",{}).get("host") or spec.get("scalp",{}).get("host")
+        place = spec.get("host") or spec.get("around",{}).get("host") or spec.get("scalp",{}).get("host") or spec.get("braid",{}).get("host") or spec.get("braid",{}).get("around",{}).get("host")
         if isinstance(place,list):
             # A strand over several surfaces turns with the first one.
             place = place[0] if place else None
@@ -444,6 +462,9 @@ def shape(item, rows, step, rng, hosts, sections):
         if "scalp" in item:
             spec = {k:v for k,v in item.items() if k not in ("scalp","width")}
             spec["locks"] = scalp(item,hosts)
+        elif "rose" in item or "braid" in item:
+            spec = {k:v for k,v in item.items() if k not in ("rose","braid","width")}
+            spec["locks"] = rose(item) if "rose" in item else braid(item,hosts)
         elif kind!="strand":
             spec = {k:v for k,v in item.items() if k in ("id","color")}
             spec["locks"] = hand(item) if kind=="hand" else stitches(item,hosts)

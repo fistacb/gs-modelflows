@@ -4,6 +4,7 @@ Every pixel goes to the stroke it can be reached from with the least change of c
 """
 import numpy as np
 from scipy import ndimage as nd
+from scipy.interpolate import CubicSpline
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import dijkstra
 
@@ -212,3 +213,53 @@ def read(image, solids, views, tolerance=1.):
             table = np.c_[table,np.interp(ys,sy,z[:,0]),np.interp(ys,sy,z[:,1])]
         entry["rows"] = np.round(table[simplify(table,tolerance)],1).tolist()
     return labels,parts
+
+
+def trace(mask, path, points=6, beside=None, tuck=.35):
+    """Center line and width of a long thin area, from a line drawn roughly along its middle.
+
+    beside marks the other locks. A lock goes on below its neighbour, by the share tuck of its half width,
+    because areas that only touch in the drawing would leave a gap in the solid."""
+    p = np.asarray(path,float)
+    if p.ndim!=2 or p.shape[1]!=2 or len(p)<2 or not np.isfinite(p).all():
+        raise ValueError("A lock needs a path of two or more [x, y]")
+    s = np.r_[0,np.cumsum(np.linalg.norm(np.diff(p,axis=0),axis=1))]
+    if (np.diff(s)<=0).any():
+        raise ValueError("Repeated path point")
+    dense = np.linspace(0,s[-1],max(int(s[-1]*2),points*4))
+    line = CubicSpline(s,p,axis=0,bc_type="natural")(dense) if len(p)>2 else p[0]+(p[1]-p[0])*(dense/s[-1])[:,None]
+    along = np.gradient(line,axis=0)
+    along /= np.linalg.norm(along,axis=1)[:,None]
+    across = np.c_[-along[:,1],along[:,0]]
+    # No lock is wider than it is long.
+    step = np.arange(0,s[-1]/2,.25)
+    edge,under = [],[]
+    for sign in (-1,1):
+        at = line[:,None]+sign*step[None,:,None]*across[:,None]
+        inside = nd.map_coordinates(mask.astype(float),[at[...,1],at[...,0]],order=1)>.5
+        inside[:,0] = True
+        found = np.where(inside.all(1),np.nan,step[np.argmin(inside,axis=1)])
+        edge.append(found)
+        if beside is None:
+            under.append(np.zeros(len(line)))
+            continue
+        past = line+sign*(np.nan_to_num(found)+1.5)[:,None]*across
+        under.append(nd.map_coordinates(beside.astype(float),[past[:,1],past[:,0]],order=0))
+    a,b = edge
+    # Where another lock crosses, the edge jumps. The usual value nearby bridges it.
+    near = max(3,len(dense)//points|1)
+    def calm(v):
+        ok = np.isfinite(v)
+        if not ok.any():
+            raise ValueError("The line does not follow an area of its own: check the path, or mark its neighbours")
+        v = np.interp(np.arange(len(v)),np.flatnonzero(ok),v[ok])
+        v = nd.median_filter(v,size=near,mode="nearest")
+        # A tip only gets thinner. Growth there is a neighbour of the same color.
+        last = len(v)*3//4
+        v[last:] = np.minimum.accumulate(v[last:])
+        return nd.gaussian_filter1d(v,near/4,mode="nearest")
+    a,b = calm(a),calm(b)
+    a,b = (v*(1+tuck*nd.gaussian_filter1d(nd.median_filter(u,size=near,mode="nearest"),near/4,mode="nearest")) for v,u in zip((a,b),under))
+    at = np.linspace(0,len(dense)-1,points).round().astype(int)
+    center = line+((b-a)/2)[:,None]*across
+    return center[at],np.maximum((a+b)[at],.5)

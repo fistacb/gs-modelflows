@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 from scipy.spatial import cKDTree
-from shared.character_shapes import domed, generate
+from shared.character_shapes import copied_locks, domed, generate
 from shared.geometry import Profile
 from shared.strands import SPREAD
 
@@ -27,6 +27,14 @@ def colored(item):
 
 
 class DrawnHair(unittest.TestCase):
+    def test_locks_that_copy_the_drawing_are_named(self):
+        many = dict(kind="strand",locks=[{}]*6)
+        parts = [dict(many,id="front",edge=.5,surface=dict(type="anime",shade=.5)),dict(many,id="plain"),
+                 dict(many,id="drawn",paint=dict(views=[]),edge=.9),dict(kind="strand",id="cord",path=[])]
+        self.assertEqual(copied_locks(dict(parts=parts)),[])
+        self.assertEqual(copied_locks(dict(parts=parts,projection={})),
+                         [dict(part="front",twice=["edge","anime"]),dict(part="plain",twice=[])])
+
     PAIR = dict(locks=[dict(path=[[0,0,0],[0,60,0]],width=30),dict(path=[[50,0,0],[50,60,0]],width=14)],edge=1)
 
     def test_drawn_line_is_equally_wide_on_every_lock(self):

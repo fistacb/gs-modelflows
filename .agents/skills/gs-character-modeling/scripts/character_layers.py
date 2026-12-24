@@ -22,7 +22,7 @@ else:
 from shared.geometry import Profile
 from shared.surfaces import dull_faces, finish, METAL_POLISH, reflections, shade_ratio, wrap
 from shared.themes import apply_looks
-from shared.character_shapes import lower, SECTIONS, generate, domed, flat_lids, grey_shadows, turned
+from shared.character_shapes import copied_locks, lower, SECTIONS, generate, domed, flat_lids, grey_shadows, turned
 from shared.character_projection import project
 from shared.closeup import fit
 from shared.strands import SPREAD
@@ -130,7 +130,7 @@ def shadow(cloud, cfg, parts, facing, under):
     bundle = np.full(len(q),-1)
     layers = sorted({p["layer"] for p in cfg["parts"]})
     for item in cfg["parts"]:
-        if item.get("kind")=="strand" and ("scalp" in item or len(item.get("locks",[]))>1):
+        if item.get("kind")=="strand" and (RULED&set(item) or len(item.get("locks",[]))>1):
             bundle[parts[item["id"]]["start"]:parts[item["id"]]["stop"]] = layers.index(item["layer"])
     dark = contact(q,groups,cfg["step"],float(spec.get("reach",.07*unit)),np.concatenate(facing),bundle)
     t = ((dark-.12)/.6).clip(0,1)
@@ -210,6 +210,10 @@ def centerline(item):
 
 
 
+# Strands whose locks a rule makes. Nobody typed the depth of each lock.
+RULED = {"scalp","rose","braid"}
+
+
 def strand_locks(hair, items, bone):
     """Every lock on this bone with its thickness, or None if its depth follows the head and was not typed."""
     result = {}
@@ -220,9 +224,9 @@ def strand_locks(hair, items, bone):
         specs = item.get("locks",[item])
         for k in np.unique(index):
             spec = {**item,**(specs[k] if k<len(specs) else {})}
-            typed = "scalp" not in item and "around" not in spec and spec.get("host") is None
-            thick = float(np.max(spec["thickness"] if "thickness" in spec else np.max(spec["width"])*.45))
-            result[f"{name}[{k}]" if index.max() else name] = q[index==k],thick if typed else None
+            typed = not RULED&set(item) and "around" not in spec and spec.get("host") is None
+            thick = float(np.max(spec["thickness"] if "thickness" in spec else np.max(spec["width"])*.45)) if typed else None
+            result[f"{name}[{k}]" if index.max() else name] = q[index==k],thick
     return result
 
 
@@ -272,6 +276,7 @@ def build(config, output, before=None, allow=(), theme=None):
             hosts[item["id"]] = Profile(dict(item,sections=sections(domed(item,rows))))
     review["flat_lids"] = flat_lids(cfg["parts"],measured,hosts,floor-cfg["step"])
     review["grey_shadows"] = grey_shadows(cfg["parts"])
+    review["copied_locks"] = copied_locks(cfg)
     for item in cfg["parts"]:
         name = item["id"]
         if not name or name in parts:
@@ -544,6 +549,11 @@ def build(config, output, before=None, allow=(), theme=None):
     for name,found in review["veiled_eyes"].items():
         print(f"{name}: seen from {found['turn']} degrees, hair floating off the face hides {found['hidden']:.0%} of the middle of this eye. "
               f"Laid on the skin it would hide {found['laid']:.0%}. Give these locks host: {', '.join(found['parts']) or 'all front locks'} (references/surfaces.md)")
+    if review["copied_locks"]:
+        twice = [c["part"] for c in review["copied_locks"] if c["twice"]]
+        print("these locks copy their colors from the drawing, which leaves blots where strokes and locks do not coincide: "
+              +", ".join(c["part"] for c in review["copied_locks"])+(". Shaded a second time on top: "+", ".join(twice) if twice else "")
+              +". For drawn hair use paint views [] with line_color, mass and shade_color (references/surfaces.md)")
     grey = review["grey_shadows"]
     if grey:
         print(f"shade_color is on {grey[0]['like']} but not on other parts of its layer and color, whose shadows turn grey beside it: "

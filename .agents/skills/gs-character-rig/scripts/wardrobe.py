@@ -153,7 +153,7 @@ def compose(outfit_path, out):
         if p["bone"] not in have:
             raise ValueError(f"{p['id']}: the body has no part on bone {p['bone']}, so clothes would move the skeleton")
         attach(p,provides)
-        for place in [p,p.get("around",{})]+[q.get("around",{}) for q in p.get("locks",[])]+list(p.get("locks",[])):
+        for place in [p,p.get("around",{}),p.get("braid",{}),p.get("braid",{}).get("around",{})]+[q.get("around",{}) for q in p.get("locks",[])]+list(p.get("locks",[])):
             host = place.get("host")
             for one in host if isinstance(host,list) else [host]:
                 if one is not None and one not in ids:
@@ -550,7 +550,7 @@ def bake(design, source, plan, out):
 def attach(part, provides):
     """Replace @surface hosts with the part that provides the surface. True if there was one."""
     found = False
-    for place in [part,part.get("around",{})]+[q.get("around",{}) for q in part.get("locks",[])]+list(part.get("locks",[])):
+    for place in [part,part.get("around",{}),part.get("braid",{}),part.get("braid",{}).get("around",{})]+[q.get("around",{}) for q in part.get("locks",[])]+list(part.get("locks",[])):
         host = place.get("host")
         worn = []
         for one in host if isinstance(host,list) else [host]:

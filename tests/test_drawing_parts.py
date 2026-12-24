@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from shared.drawing_parts import divide, read, strangers, upright
+from shared.drawing_parts import divide, read, strangers, trace, upright
 
 
 def drawing():
@@ -86,6 +86,32 @@ class DrawingParts(unittest.TestCase):
         image,solid = drawing()
         with self.assertRaisesRegex(ValueError,"hat"):
             divide(image,solid,dict(FRONT,hat=[[[5,5],[10,5]]]))
+
+
+class Trace(unittest.TestCase):
+    def test_width_and_center_come_from_the_area(self):
+        yy,xx = np.mgrid[:120,:80]
+        mask = abs(xx-40)<=8
+        # The line is drawn 3 pixels beside the middle.
+        path,width = trace(mask,[[43,5],[43,60],[43,115]])
+        self.assertLess(abs(path[:,0]-40).max(),1)
+        self.assertLess(abs(width[:5]-17).max(),1.5)
+
+    def test_runs_below_a_neighbour_but_not_over_the_background(self):
+        yy,xx = np.mgrid[:120,:80]
+        mask,beside = abs(xx-40)<=8,(xx>48)&(xx<70)
+        alone,_ = trace(mask,[[40,5],[40,115]])
+        path,width = trace(mask,[[40,5],[40,115]],beside=beside)
+        self.assertGreater((path[:,0]+width/2).min(),50)
+        self.assertLess(abs(path[:,0]-width/2-31.5).max(),1)
+
+    def test_tip_never_grows(self):
+        yy,xx = np.mgrid[:120,:80]
+        mask = abs(xx-40)<=np.where(yy<90,8-yy/15,20)
+        _,width = trace(mask,[[40,2],[40,117]],12)
+        self.assertLessEqual(width[-1],width[8]+.1)
+        with self.assertRaises(ValueError):
+            trace(mask,[[40,2]])
 
 
 if __name__ == "__main__":
