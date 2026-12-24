@@ -113,7 +113,7 @@ def around_path(spec, hosts, lift):
 
 def lock(spec, step, rng, hosts):
     """One strand. Returns points, normals, distance along, angle and local radius."""
-    unknown = set(spec)-{"path","width","thickness","face","ends","grooves","groove_depth","edge","section","host","lift","side","around"}
+    unknown = set(spec)-{"path","width","thickness","face","ends","grooves","groove_depth","edge","section","host","lift","side","around","outline","cup"}
     if unknown:
         raise ValueError(f"Unknown strand fields: {sorted(unknown)}")
     if "around" in spec:
@@ -140,6 +140,15 @@ def lock(spec, step, rng, hosts):
             raise ValueError("face: one outward direction, or one per path point")
         facing = np.broadcast_to(face,c.shape)
     n = len(knots)
+    outline = spec.get("outline")
+    if outline is not None:
+        # The shape of a leaf, petal or ear is drawn apart from its center line: [how far along 0..1, share of the width].
+        outline = np.asarray(outline,float)
+        if (outline.ndim!=2 or outline.shape[1]!=2 or len(outline)<3 or not np.isfinite(outline).all() or outline[0,0]!=0 or outline[-1,0]!=1
+                or (np.diff(outline[:,0])<=0).any() or outline[:,1].min()<0 or outline[:,1].max()!=1):
+            raise ValueError("outline: three or more [along, share] from 0 to 1 in order. The widest share is 1")
+        if np.ndim(spec["width"]) or np.ndim(spec.get("thickness",0)):
+            raise ValueError("With an outline, width and thickness are one number each: the largest")
     width = spread(spec["width"],n,"width")
     thick = spread(spec["thickness"],n,"thickness") if "thickness" in spec else width*.45
     ends = spec.get("ends",["round","round"])
@@ -152,6 +161,10 @@ def lock(spec, step, rng, hosts):
     curve = lambda v: PchipInterpolator(knots,v)(u) if n>2 else np.interp(u,knots,v)
     s = np.r_[0,np.cumsum(np.linalg.norm(np.diff(line,axis=0),axis=1))]
     a,b = curve(width)/2,curve(thick)/2
+    if outline is not None:
+        # Measured along the length, not by path points.
+        share = PchipInterpolator(outline[:,0],outline[:,1])(s/s[-1])
+        a,b = a*share,b*np.sqrt(share)
     size = max(a.max(),b.max())
     for end,dist in zip(ends,(s,s[-1]-s)):
         if end=="flat":
@@ -187,6 +200,9 @@ def lock(spec, step, rng, hosts):
     section = spec.get("section","round")
     if section not in ("round","ridge"):
         raise ValueError("section: round, or ridge for a flat lock with a crest along its middle")
+    cup = float(spec.get("cup",0))
+    if not -1<=cup<=1:
+        raise ValueError("cup: -1..1, how far both sides rise toward face as a share of the half width")
     dense = np.linspace(0,2*np.pi,181)
     pts,nrm,along,angle,radius,crease,pitch = [],[],[],[],[],[],[]
 
@@ -217,7 +233,8 @@ def lock(spec, step, rng, hosts):
         line_at = ((abs(co_)-.82)/.13).clip(0,1)
         line_at = (line_at**2*(3-2*line_at)).mean(1)
         high,way = across_at(co,si,i)
-        off = np.outer(a[i]*co,wid[i])+np.outer(high*(1-depth*(1-cut)),nor[i])
+        off = np.outer(a[i]*co,wid[i])+np.outer(high*(1-depth*(1-cut))+cup*a[i]*co**2,nor[i])
+        way = np.stack([way[:,0]-2*cup*co*way[:,1],way[:,1]],1)
         g = np.outer(way[:,0],wid[i])+np.outer(way[:,1],nor[i])
         slope = da[i]*co**2+db[i]*si**2
         pts.append(pos[i]+off)
@@ -237,7 +254,7 @@ def lock(spec, step, rng, hosts):
 
 def strands(item, step, rng, hosts):
     """Several locks in one part share a color, a bone and a layer."""
-    keys = ("width","thickness","face","ends","grooves","groove_depth","edge","section","host","lift","side")
+    keys = ("width","thickness","face","ends","grooves","groove_depth","edge","section","host","lift","side","outline","cup")
     common = {k:item[k] for k in keys if k in item}
     given = [k for k in ("path","locks","around") if k in item]
     if len(given)!=1:

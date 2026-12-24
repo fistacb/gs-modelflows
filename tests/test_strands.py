@@ -59,6 +59,23 @@ class Strands(unittest.TestCase):
         with self.assertRaises(ValueError):
             build(dict(item,section="square"))
 
+    def test_outline_and_cup(self):
+        leaf = dict(kind="strand",path=[[0,0,0],[0,50,0],[0,100,0]],width=40,thickness=4,ends=["round","round"],outline=[[0,.3],[.4,1],[.8,.7],[1,.08]])
+        flat,_ = build(leaf)
+        wide = lambda q,y: np.ptp(q[abs(q[:,1]-y)<1.5][:,0])+2*SPREAD
+        self.assertAlmostEqual(wide(flat,40),40,delta=1)
+        self.assertAlmostEqual(wide(flat,80),28,delta=1.5)
+        self.assertGreater(wide(flat,60),35)                # a curve between the points, not a corner
+        cupped,frame = build(dict(leaf,cup=.5))
+        side = (abs(cupped[:,1]-40)<2)&(abs(cupped[:,0])>18)
+        self.assertAlmostEqual(cupped[side][:,2].mean(),9,delta=2)      # both sides rise toward face
+        front = (abs(cupped[:,1]-40)<4)&(cupped[:,0]>8)&(cupped[:,0]<14)&(np.sin(frame["angle"])>.5)
+        self.assertLess(frame["normal"][front][:,0].max(),0)            # and the hollow looks to its middle
+        self.assertLess(cKDTree(cupped).query(cupped,k=4)[0][:,-1].max(),2.4)
+        for wrong in (dict(outline=[[0,1],[1,.5]]),dict(outline=[[0,.5],[.5,.9],[1,0]]),dict(width=[1,2,3]),dict(cup=2)):
+            with self.assertRaises(ValueError):
+                build(dict(leaf,**wrong))
+
     def test_host_follows_surface(self):
         rows = [[0,-30,30,-20,20],[50,-40,40,-30,30],[100,-30,30,-20,20]]
         host = Profile(dict(id="body",sections=sections(rows)))

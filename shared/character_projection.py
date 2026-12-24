@@ -75,13 +75,16 @@ def project(cloud, cfg, parts, paint, load, known=None):
         opt = item.get("paint",{})
         if set(opt.get("views",[]))-{"front","back","right","left"} or opt.get("fill",0)<0:
             raise ValueError("Invalid paint views or fill for "+item["id"])
-        if opt.get("hue","any") not in ("any","own") or (opt.get("hue")=="own" and "color" not in item):
-            raise ValueError(f"{item['id']}: hue is own or any, and own needs the part's color")
+        hue = opt.get("hue","any")
+        listed = isinstance(hue,list) and hue and all(isinstance(c,str) and len(c)==6 and not set(c.lower())-set("0123456789abcdef") for c in hue)
+        if not (listed or hue in ("any","own")) or (hue!="any" and "color" not in item):
+            raise ValueError(f"{item['id']}: hue is own, any or a list of pattern colors, and needs the part's color unless it is any")
         for color,reach in opt.get("avoid",[]):
             apart = float(np.abs(rgb(color).astype(float)-rgb(item["color"]).astype(float)).sum()) if "color" in item else np.inf
             if apart<=reach:
                 raise ValueError(f"{item['id']}: avoid {color} reaches the part's own color. Use less than {apart:.0f}")
         options.append(opt)
+    refused = {}
     base = (cloud[:,6:9]*.28209479+.5)*255
     # Optional material sample for unobserved surfaces. Never copy another
     # part or widen the normal-aware fill radius to cover a large gap.
@@ -178,9 +181,14 @@ def project(cloud, cfg, parts, paint, load, known=None):
                 own = np.flatnonzero(valid&(labels==i))
                 near = np.abs(view_img[iy[own],ix[own],:3].astype(float)-rgb(color)).sum(1)<reach
                 valid[own[near]] = False
-            if opt.get("hue")=="own":
+            hue = opt.get("hue","any")
+            if hue!="any":
                 own = np.flatnonzero(valid&(labels==i))
-                valid[own[strays(view_img[iy[own],ix[own],:3],rgb(cfg["parts"][i]["color"]))]] = False
+                also = [rgb(c) for c in hue] if isinstance(hue,list) else ()
+                tones = view_img[iy[own],ix[own],:3]
+                gone = strays(tones,rgb(cfg["parts"][i]["color"]),also)
+                valid[own[gone]] = False
+                refused.setdefault(i,[]).append((tones[gone],len(own)))
         if not valid.any():
             raise ValueError(f"projection {view} colors nothing: check origin, crop, exclude or match")
         weight = face[valid]**3
@@ -211,4 +219,10 @@ def project(cloud, cfg, parts, paint, load, known=None):
     own = [rgb(p["color"]).astype(float) if "color" in p else None for p in cfg["parts"]]
     seen = [i for i,o in enumerate(options) if own[i] is not None and "hue" not in o and o.get("views")!=[] and direct[labels==i].any()]
     bleed = report(q,base,labels,[p["id"] for p in cfg["parts"]],own,seen)
-    return dict(bleed=bleed, direct=stats, repeated=int((fallback&~direct).sum()), filled=filled)
+    lost = {}
+    for i,found in refused.items():
+        tones,count = np.concatenate([f[0] for f in found]),sum(f[1] for f in found)
+        if len(tones)>.5*max(count,1):
+            # Either a neighbor covers the part, or the color in the design was never measured.
+            lost[cfg["parts"][i]["id"]] = dict(share=round(len(tones)/count,3),drawn="".join(f"{int(v):02x}" for v in np.median(tones,axis=0)))
+    return dict(bleed=bleed, lost=lost, direct=stats, repeated=int((fallback&~direct).sum()), filled=filled)

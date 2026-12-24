@@ -14,12 +14,26 @@ def shares(color):
     return color/np.maximum(color.sum(-1,keepdims=True),DARK)
 
 
-def strays(colors, own):
-    """Which colors have another hue than the part's own color. A part that varies more by itself gets more room."""
+def strays(colors, own, also=()):
+    """Which colors have another hue than the part's own color. A part that varies more by itself gets more room.
+
+    also: colors of a pattern that belongs to the part. Mixtures between them and the own color stay too."""
     if not len(colors):
         return np.zeros(0,bool)
     h = shares(colors)
+    if len(also):
+        start = shares(own)
+        gaps = []
+        for v in shares(also)-start:
+            t = ((h-start)@v/max(v@v,1e-9)).clip(0,1)
+            gaps.append(np.linalg.norm(h-start-t[:,None]*v,axis=1))
+        gap = np.min(gaps,axis=0)
+        return gap>max(6*1.4826*np.median(gap),SMALLEST)
     middle = np.median(h,axis=0)
+    off = np.linalg.norm(middle-shares(own))
+    if off>SMALLEST:
+        # Most of the drawing here belongs to a neighbor. Its colors must not pass as variety of the part itself.
+        return np.linalg.norm(h-shares(own),axis=1)>max(off/2,SMALLEST)
     spread = 1.4826*np.median(np.linalg.norm(h-middle,axis=1))
     return np.linalg.norm(h-shares(own),axis=1)>max(6*spread,SMALLEST)
 

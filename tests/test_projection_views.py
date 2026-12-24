@@ -122,6 +122,32 @@ class TestProjectionViews(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"hue"):
             self.grey_cloth(hue="red")
 
+    def test_listed_pattern_stays_and_other_colors_go(self):
+        rgb,y,_ = self.grey_cloth(hue=["b84c2b"])
+        self.assertGreater(rgb[(y==20),0].min(),170)       # the pattern and its mixture with the cloth
+        self.assertGreater((rgb[:,0]-rgb[:,2])[y==28].min(),60)
+        rgb,y,_ = self.grey_cloth(hue=["2b4cb8"])
+        self.assertLess((rgb[:,0]-rgb[:,2])[(y>=18)&(y<30)].max(),25)
+
+    def test_guessed_color_that_refuses_the_drawing_is_reported(self):
+        cloud,a,y = wall("front")
+        def lost(color):
+            c = cloud.copy()
+            cfg = dict(frame=[0,H,1],parts=[dict(id="robe",color=color,paint=dict(hue="own"))],projection=dict(sheet="s",front=dict(origin=0)))
+            im = blank(color=(76,85,59)); im[:12,:,:3] = (50,74,75)
+            return project(c,cfg,dict(robe=dict(start=0,stop=len(a),index=0)),np.ones(len(a),bool),lambda *_:im)["lost"]
+        self.assertEqual(lost("4c553b"),{})
+        self.assertEqual(lost("324a4b")["robe"]["drawn"],"4c553b")
+
+    def test_neighbor_covering_most_of_a_part_goes(self):
+        from shared.hue import strays
+        rng = np.random.default_rng(0)
+        fur = np.array([224,185,143])*rng.uniform(.5,1,(700,1))+rng.normal(0,4,(700,3))
+        cloth = np.array([50,74,51])*rng.uniform(.6,1.4,(300,1))+rng.normal(0,1,(300,3))
+        far = strays(np.r_[fur,cloth],np.array([50,74,51.]))
+        self.assertGreater(far[:700].mean(),.95)
+        self.assertLess(far[700:].mean(),.05)
+
     def test_wrong_match_is_refused(self):
         with self.assertRaisesRegex(ValueError,"colors nothing"):
             paint("front",dict(image="big",match=[[[900,0],[0,0]],[[939,39],[39,39]]]),dict(sheet=blank(),big=blank()))

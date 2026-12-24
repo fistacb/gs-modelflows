@@ -515,6 +515,9 @@ def build(config, output, before=None, allow=(), theme=None):
     for name,found in review.get("projection",{}).get("bleed",{}).items():
         print(f"{name}: {found['share']:.1%} of it carries the hue of {found['like']}, around {found['at']}. "
               "If the drawing has no such pattern on this part, set paint.hue to \"own\". If it has, set \"any\" (references/surfaces.md)")
+    for name,found in review.get("projection",{}).get("lost",{}).items():
+        print(f"{name}: paint.hue refused {found['share']:.0%} of the drawing on this part, where it is mostly {found['drawn']}. "
+              "If that is the part itself, measure its color in the drawing. If it is a neighbor, correct the shape or the depth")
     for name,found in review["veiled_eyes"].items():
         print(f"{name}: seen from {found['turn']} degrees, hair floating off the face hides {found['hidden']:.0%} of the middle of this eye. "
               f"Laid on the skin it would hide {found['laid']:.0%}. Give these locks host: {', '.join(found['parts']) or 'all front locks'} (references/surfaces.md)")
