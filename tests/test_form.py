@@ -158,6 +158,12 @@ class Form(unittest.TestCase):
         dark = gain[gain[:,2].argmin()]*[0xfd,0xe3,0xcd]
         np.testing.assert_allclose(dark,[0xf2,0xb9,0xa0],atol=1)
 
+    def test_missing_shadow_color_is_reported(self):
+        from shared.character_shapes import grey_shadows
+        leg,arm,coat = dict(id="leg",layer="body",color="feede3",shade_color="e9b3a8"),dict(id="arm",layer="body",color="FEEDE3"),dict(id="coat",layer="outer",color="feede3")
+        self.assertEqual(grey_shadows([leg,arm,coat]),[dict(part="arm",like="leg")])
+        self.assertEqual(grey_shadows([arm,coat]),[])
+
     def test_shadow_keeps_the_tint_of_a_pattern(self):
         from shared.surfaces import shade_ratio
         part = dict(color="a7a16d",shade_color="596964")

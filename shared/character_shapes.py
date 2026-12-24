@@ -238,6 +238,13 @@ def domed(item, rows):
     return rows
 
 
+def grey_shadows(items):
+    """Parts without the shadow color that others of the same layer and color have. Side by side, only theirs turn grey."""
+    tinted = {(p.get("layer"),p["color"].lower()):p["id"] for p in items if "shade_color" in p}
+    return [dict(part=p["id"],like=tinted[key]) for p in items
+            if "shade_color" not in p and p.get("kind")!="decal" and (key:=(p.get("layer"),p["color"].lower())) in tinted]
+
+
 def flat_lids(items, measured, hosts, ground=np.inf):
     """Ends closed flat although the outline is still curving in. A rounded head or shoulder needs a dome.
 

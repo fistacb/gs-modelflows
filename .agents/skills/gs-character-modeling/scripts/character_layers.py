@@ -22,7 +22,7 @@ else:
 from shared.geometry import Profile
 from shared.surfaces import finish, METAL_POLISH, reflections, shade_ratio, wrap
 from shared.themes import apply_looks
-from shared.character_shapes import lower, SECTIONS, generate, domed, flat_lids, turned
+from shared.character_shapes import lower, SECTIONS, generate, domed, flat_lids, grey_shadows, turned
 from shared.character_projection import project
 from shared.closeup import fit
 from shared.strands import SPREAD
@@ -271,6 +271,7 @@ def build(config, output, before=None, allow=(), theme=None):
             measured[item["id"]] = rows,source
             hosts[item["id"]] = Profile(dict(item,sections=sections(domed(item,rows))))
     review["flat_lids"] = flat_lids(cfg["parts"],measured,hosts,floor-cfg["step"])
+    review["grey_shadows"] = grey_shadows(cfg["parts"])
     for item in cfg["parts"]:
         name = item["id"]
         if not name or name in parts:
@@ -542,6 +543,10 @@ def build(config, output, before=None, allow=(), theme=None):
     for name,found in review["veiled_eyes"].items():
         print(f"{name}: seen from {found['turn']} degrees, hair floating off the face hides {found['hidden']:.0%} of the middle of this eye. "
               f"Laid on the skin it would hide {found['laid']:.0%}. Give these locks host: {', '.join(found['parts']) or 'all front locks'} (references/surfaces.md)")
+    grey = review["grey_shadows"]
+    if grey:
+        print(f"shade_color is on {grey[0]['like']} but not on other parts of its layer and color, whose shadows turn grey beside it: "
+              +", ".join(g["part"] for g in grey))
     for name,end in review["flat_lids"]:
         print(f"{name}: the {end} is closed flat while its outline is still rounding. Use dome instead of close")
     for name in review["face_guessed"]:
