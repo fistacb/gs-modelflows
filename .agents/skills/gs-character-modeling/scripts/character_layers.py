@@ -512,6 +512,9 @@ def build(config, output, before=None, allow=(), theme=None):
         if found["depth"]>items[name].get("step",cfg["step"]):
             print(f"{name}: the outline sinks {found['depth']} units at the eyes, seen from {found['angle']} degrees. "
                   "Remove relief beside the eyes and cheeks, or smooth the rows")
+    for name,found in review.get("projection",{}).get("bleed",{}).items():
+        print(f"{name}: {found['share']:.1%} of it carries the hue of {found['like']}, around {found['at']}. "
+              "If the drawing has no such pattern on this part, set paint.hue to \"own\". If it has, set \"any\" (references/surfaces.md)")
     for name,found in review["veiled_eyes"].items():
         print(f"{name}: seen from {found['turn']} degrees, hair floating off the face hides {found['hidden']:.0%} of the middle of this eye. "
               f"Laid on the skin it would hide {found['laid']:.0%}. Give these locks host: {', '.join(found['parts']) or 'all front locks'} (references/surfaces.md)")

@@ -91,6 +91,37 @@ class TestProjectionViews(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"own color"):
             project(cloud,cfg,dict(skirt=dict(start=0,stop=len(a),index=0)),np.ones(len(a),bool),lambda *_:blank())
 
+    def grey_cloth(self, **options):
+        """Grey cloth with black ink, and a red cord drawn over it in a light, a shaded and a mixed tone."""
+        im = blank(color=(120,105,100))
+        im[8:14,6:34,:3] = (24,21,20)
+        for k,tone in enumerate(((184,76,43),(74,31,18),(150,90,70))):
+            im[18+4*k:22+4*k,6:34,:3] = tone
+        cloud,a,y = wall("front")
+        back = cloud.copy(); back[:,1] *= -1
+        cord = cloud[:40].copy(); cord[:,1] -= 1; cord[:,2] = 100    # the cord itself, elsewhere
+        every = np.vstack([cloud,back,cord])
+        parts = [dict(id="cloth",color="786964",paint=dict(options)),dict(id="cord",color="b84c2b",paint=dict(views=[]))]
+        cfg = dict(frame=[0,H,1],parts=parts,projection=dict(sheet="s",front=dict(origin=0)))
+        n = 2*len(cloud)
+        info = project(every,cfg,dict(cloth=dict(start=0,stop=n,index=0),cord=dict(start=n,stop=n+40,index=1)),np.ones(len(every),bool),lambda *_:im)
+        rgb = (every[:len(a),6:9]*.28209479+.5)*255
+        return rgb[(a>10)&(a<30)],y[(a>10)&(a<30)],info["bleed"]
+
+    def test_foreign_hue_is_reported(self):
+        rgb,y,bleed = self.grey_cloth()
+        self.assertGreater(rgb[(y==20),0].min(),170)
+        self.assertEqual(bleed["cloth"]["like"],"cord")
+        self.assertEqual(self.grey_cloth(hue="any")[2],{})
+
+    def test_own_hue_drops_every_tone_and_keeps_ink(self):
+        rgb,y,bleed = self.grey_cloth(hue="own")
+        self.assertEqual(bleed,{})
+        self.assertLess((rgb[:,0]-rgb[:,2])[(y>=18)&(y<30)].max(),25)
+        self.assertLess(rgb[(y==11)].max(),30)
+        with self.assertRaisesRegex(ValueError,"hue"):
+            self.grey_cloth(hue="red")
+
     def test_wrong_match_is_refused(self):
         with self.assertRaisesRegex(ValueError,"colors nothing"):
             paint("front",dict(image="big",match=[[[900,0],[0,0]],[[939,39],[39,39]]]),dict(sheet=blank(),big=blank()))

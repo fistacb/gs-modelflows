@@ -6,6 +6,7 @@ from scipy import ndimage as nd
 from scipy.spatial import cKDTree
 from .character_shapes import inpoly
 from .closeup import fit
+from .hue import report, strays
 from .texture_sampling import rgb
 
 
@@ -74,6 +75,8 @@ def project(cloud, cfg, parts, paint, load, known=None):
         opt = item.get("paint",{})
         if set(opt.get("views",[]))-{"front","back","right","left"} or opt.get("fill",0)<0:
             raise ValueError("Invalid paint views or fill for "+item["id"])
+        if opt.get("hue","any") not in ("any","own") or (opt.get("hue")=="own" and "color" not in item):
+            raise ValueError(f"{item['id']}: hue is own or any, and own needs the part's color")
         for color,reach in opt.get("avoid",[]):
             apart = float(np.abs(rgb(color).astype(float)-rgb(item["color"]).astype(float)).sum()) if "color" in item else np.inf
             if apart<=reach:
@@ -175,6 +178,9 @@ def project(cloud, cfg, parts, paint, load, known=None):
                 own = np.flatnonzero(valid&(labels==i))
                 near = np.abs(view_img[iy[own],ix[own],:3].astype(float)-rgb(color)).sum(1)<reach
                 valid[own[near]] = False
+            if opt.get("hue")=="own":
+                own = np.flatnonzero(valid&(labels==i))
+                valid[own[strays(view_img[iy[own],ix[own],:3],rgb(cfg["parts"][i]["color"]))]] = False
         if not valid.any():
             raise ValueError(f"projection {view} colors nothing: check origin, crop, exclude or match")
         weight = face[valid]**3
@@ -202,4 +208,7 @@ def project(cloud, cfg, parts, paint, load, known=None):
             base[target[ok]] = np.einsum("ij,ijk->ik",weights[ok],base[src[nb[ok]]])/weights[ok].sum(1)[:,None]
             filled += int(ok.sum())
     cloud[:,6:9] = (np.clip(base,0,255)/255-.5)/.28209479
-    return dict(direct=stats, repeated=int((fallback&~direct).sum()), filled=filled)
+    own = [rgb(p["color"]).astype(float) if "color" in p else None for p in cfg["parts"]]
+    seen = [i for i,o in enumerate(options) if own[i] is not None and "hue" not in o and o.get("views")!=[] and direct[labels==i].any()]
+    bleed = report(q,base,labels,[p["id"] for p in cfg["parts"]],own,seen)
+    return dict(bleed=bleed, direct=stats, repeated=int((fallback&~direct).sum()), filled=filled)
