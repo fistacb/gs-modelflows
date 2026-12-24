@@ -73,7 +73,7 @@ def project(cloud, cfg, parts, paint, load, known=None):
         elif part["stop"]-part["start"]>=3:
             n[sl] = normals(q[sl])
         opt = item.get("paint",{})
-        if set(opt.get("views",[]))-{"front","back","right","left"} or opt.get("fill",0)<0:
+        if set(opt.get("views",[]))-{"front","back","right","left"} or opt.get("fill",0)<0 or not opt.get("fade",1)>0:
             raise ValueError("Invalid paint views or fill for "+item["id"])
         hue = opt.get("hue","any")
         listed = isinstance(hue,list) and hue and all(isinstance(c,str) and len(c)==6 and not set(c.lower())-set("0123456789abcdef") for c in hue)
@@ -199,9 +199,12 @@ def project(cloud, cfg, parts, paint, load, known=None):
     direct = total>0
     base[direct] = colors[direct]/total[direct,None]
     filled = 0
-    for part,opts in zip(parts.values(),options):
+    for item,part,opts in zip(cfg["parts"],parts.values(),options):
         ids = np.arange(part["start"],part["stop"])
         src = ids[core[ids]]
+        if "fade" in opts and "color" in item:
+            # Less than half as bright as the part's own color is the shadow of a garment. It stays where it is drawn.
+            src = src[base[src].sum(1)>.5*rgb(item["color"]).astype(float).sum()]
         dst = ids[~direct[ids]&~fallback[ids]&paint[ids]]
         limit = opts.get("fill",np.inf)
         if not len(src) or not len(dst) or limit==0: continue
@@ -213,7 +216,12 @@ def project(cloud, cfg, parts, paint, load, known=None):
             weights = (.03+np.maximum(0,dots)**2)/np.maximum(.5,dist)
             weights[dist>limit] = 0
             ok = weights.sum(1)>0
-            base[target[ok]] = np.einsum("ij,ijk->ik",weights[ok],base[src[nb[ok]]])/weights[ok].sum(1)[:,None]
+            spread = np.einsum("ij,ijk->ik",weights[ok],base[src[nb[ok]]])/weights[ok].sum(1)[:,None]
+            if "fade" in opts:
+                # The shadow at the edge of a garment ends within this distance. Beyond it the part has its own color.
+                near = np.exp(-(dist[ok,0]/opts["fade"])**2)[:,None]
+                spread = spread*near+base[target[ok]]*(1-near)
+            base[target[ok]] = spread
             filled += int(ok.sum())
     cloud[:,6:9] = (np.clip(base,0,255)/255-.5)/.28209479
     own = [rgb(p["color"]).astype(float) if "color" in p else None for p in cfg["parts"]]

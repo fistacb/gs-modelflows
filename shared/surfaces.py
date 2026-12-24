@@ -222,6 +222,23 @@ def finish(cfg, part, points, step, profile=None, frame=None, colors=None, load=
     return apply(kind,cfg,part,spec,points,step,profile,wrap(points,part,profile),colors,load)
 
 
+# Distance between two tints (color divided by its brightest channel): same paint below, another paint above.
+SAME_TINT = .12,.3
+
+
+def shade_ratio(part, colors=None):
+    """Shadow color over base color. A drawn pattern of another tint only gets darker: a green part's shadow turns white marks blue."""
+    base = np.maximum(np.asarray(rgb(part["color"]),float),1)
+    ratio = np.asarray(rgb(part["shade_color"]),float)/base
+    if colors is None:
+        return ratio
+    shown = np.asarray(colors,float)[:,:3]
+    gap = np.linalg.norm(shown/np.maximum(shown.max(1,keepdims=True),1e-6)-base/base.max(),axis=1)
+    other = ((gap-SAME_TINT[0])/(SAME_TINT[1]-SAME_TINT[0])).clip(0,1)[:,None]
+    weight = np.array([.299,.587,.114])
+    return ratio*(1-other)+other*(ratio*base@weight)/(base@weight)
+
+
 METAL_POLISH = .8
 
 
@@ -259,7 +276,7 @@ def apply(kind, cfg, part, spec, points, step, profile, frame, colors, load):
         if "shade_color" in part:
             # Painted shadows have their own hue. Skin turns pink there, not grey.
             depth = np.select([light<-.12,light<.32],[1,.5],0.)*min(1,1.4*float(spec["shade"]))
-            ratio = np.asarray(rgb(part["shade_color"]),float)/np.maximum(rgb(part["color"]),1)
+            ratio = shade_ratio(part,colors)
             return 1+depth[:,None]*(ratio-1)+.03*(light>.86)[:,None]
         return 1+float(spec["shade"])*np.select([light<-.12,light<.32,light>.86],[-.32,-.16,.055],0.)
     pitch = float(spec.get("pitch",12*cfg["step"]))

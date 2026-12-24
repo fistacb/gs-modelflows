@@ -158,6 +158,15 @@ class Form(unittest.TestCase):
         dark = gain[gain[:,2].argmin()]*[0xfd,0xe3,0xcd]
         np.testing.assert_allclose(dark,[0xf2,0xb9,0xa0],atol=1)
 
+    def test_shadow_keeps_the_tint_of_a_pattern(self):
+        from shared.surfaces import shade_ratio
+        part = dict(color="a7a16d",shade_color="596964")
+        own,white,black = shade_ratio(part,np.array([[0xa7,0xa1,0x6d],[230,226,224],[0,0,0]],float))
+        np.testing.assert_allclose(own*[0xa7,0xa1,0x6d],[0x59,0x69,0x64],atol=1)
+        self.assertLess(np.ptp(white),1e-6)
+        self.assertLess(white.max(),1)
+        self.assertTrue(np.isfinite(black).all())
+
     def test_portrait_keeps_the_scale_of_the_drawing(self):
         sheet = np.full((120,100,3),255,np.uint8)
         yy,xx = np.mgrid[:120,:100]

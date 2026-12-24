@@ -20,7 +20,7 @@ else:
     raise ImportError("Missing shared geometry. Install this skill with install_skills.py --target codex --only gs-character-modeling.")
 
 from shared.geometry import Profile
-from shared.surfaces import finish, METAL_POLISH, reflections, wrap
+from shared.surfaces import finish, METAL_POLISH, reflections, shade_ratio, wrap
 from shared.themes import apply_looks
 from shared.character_shapes import lower, SECTIONS, generate, domed, flat_lids, turned
 from shared.character_projection import project
@@ -145,7 +145,7 @@ def shadow(cloud, cfg, parts, facing, under):
     for item in cfg["parts"]:
         if "shade_color" in item:
             own = slice(parts[item["id"]]["start"],parts[item["id"]]["stop"])
-            deep[own] = np.minimum(ink[own],ink[own]*rgb(item["shade_color"])/np.maximum(rgb(item["color"]),1)*.9)
+            deep[own] = np.minimum(ink[own],ink[own]*shade_ratio(item,ink[own])*.9)
     ink = ink*(1-t[:,None])+deep*t[:,None]
     cloud[:,6:9] = (ink.clip(0,1)-.5)/.28209479
     for part in parts.values():
@@ -168,7 +168,7 @@ def feather(cloud, cfg, parts):
     unit,cx,floor = cfg["frame"][2],cfg["frame"][0],cfg["frame"][1]
     for item in cfg["parts"]:
         width = item.get("feather",0)
-        if not width:
+        if not width or "baked" in item:
             continue
         if item.get("kind")!="decal" or not 0<width<=1:
             raise ValueError(f"{item['id']}: feather is for a decal, 0..1 of its radius")
@@ -260,7 +260,7 @@ def build(config, output, before=None, allow=(), theme=None):
 
     hosts, measured, masks, finishes, known, facing, under = {}, {}, [], {}, {}, [], []
     flush = rest(cfg)
-    spots, hair = {}, {}
+    spots, hair, later = {}, {}, {}
     items = {i["id"]:i for i in cfg["parts"]}
     eyed = {i["bone"] for i in cfg["parts"] if i.get("kind")=="decal"}
     for item in cfg["parts"]:
@@ -394,11 +394,13 @@ def build(config, output, before=None, allow=(), theme=None):
                 colors,gain = colors*gain.reshape(len(q),-1),None
                 del finishes[name]
             if "projection" in cfg and item.get("paint",{}).get("views")!=[]:
-                raise ValueError("Yarn units take their color from color, zones, gradient or front, not from a projection: "+name)
-            q, colors, size = yarn(item,q,colors,frame,step,rng)
-            masks[-1] = np.zeros(len(q),bool)
+                # The drawing colors the smooth surface first. Hairs and stitches grow from the colored one.
+                later[name] = q,frame,step,rng,turn
+            else:
+                q, colors, size = yarn(item,q,colors,frame,step,rng)
+                masks[-1] = np.zeros(len(q),bool)
         if "contact" in cfg:
-            if "unit" in item:
+            if "unit" in item and name not in later:
                 # Hairs and stitches must not shade each other, so the shadow falls on the surface they are built on.
                 near = cKDTree(smooth).query(q)[1]
                 way,smooth = way[near],smooth[near]
@@ -445,9 +447,6 @@ def build(config, output, before=None, allow=(), theme=None):
         rgb01 = block[:,6:9]*.28209479+.5
         block[:,6:9] = ((rgb01*gain.reshape(len(block),-1)).clip(0,1)-.5)/.28209479
         part["hash"] = hashlib.sha256(block.tobytes()).hexdigest()
-    if "contact" in cfg:
-        shadow(cloud,cfg,parts,facing,under)
-    feather(cloud,cfg,parts)
     for item in cfg["parts"]:
         if "baked" not in item:
             continue
@@ -458,6 +457,28 @@ def build(config, output, before=None, allow=(), theme=None):
             raise ValueError(f"{item['id']}: the shape changed after its colors were baked. Split again or remove baked")
         block[:,6:9] = painted
         part["hash"] = hashlib.sha256(block.tobytes()).hexdigest()
+    if "contact" in cfg:
+        shadow(cloud,cfg,parts,facing,under)
+    feather(cloud,cfg,parts)
+    if later:
+        blocks,start = [],0
+        for name,part in parts.items():
+            data = cloud[part["start"]:part["stop"]]
+            if name in later:
+                q,frame,step,rng,turn = later[name]
+                q,colors,size = yarn(items[name],q,(data[:,6:9]*.28209479+.5)*255,frame,step,rng)
+                if turn is not None:
+                    q = turn[0].apply(q-turn[1])+turn[1]
+                data = np.zeros((len(q),17),"<f4")
+                data[:,:3] = np.column_stack([q[:,0]-cx,-q[:,2],floor-q[:,1]])/unit
+                data[:,6:9] = (colors/255-.5)/.28209479
+                data[:,9],data[:,13] = np.log(49),1
+                data[:,10:13] = np.log(size/unit)[:,None]
+                part["hash"] = hashlib.sha256(data.tobytes()).hexdigest()
+            part["start"],part["stop"] = start,start+len(data)
+            start += len(data)
+            blocks.append(data)
+        cloud = np.vstack(blocks)
     payload = splat_ply_bytes(cloud)
     output.mkdir(parents=True, exist_ok=False)
     (output / "static.ply").write_bytes(payload)

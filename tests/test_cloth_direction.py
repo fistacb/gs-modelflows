@@ -50,6 +50,9 @@ class TestClothDirection(unittest.TestCase):
         # Larger splats on the same points stay closed.
         base[:,10:13] = np.log(2.5)
         self.assertEqual(wardrobe.opened(pull(40),wardrobe.threads(base[:,:3],r,["skirt"]))["skirt"],0)
+        # A stiff part shares two bones evenly. It keeps its shape, so it is no cloth, even where its splats are sparse.
+        base[:,10:13] = np.log(.2); weights[:] = .5
+        self.assertEqual(wardrobe.threads(base[:,:3],r,["skirt"]),[])
 
 
 if __name__=="__main__":

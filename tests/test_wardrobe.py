@@ -130,6 +130,28 @@ class Wardrobe(unittest.TestCase):
         source = json.loads(full.read_text(encoding="utf8"))["parts"]
         self.assertEqual({p["id"]:p for p in design["parts"]},{p["id"]:p for p in source})
 
+    def test_body_under_clothes_keeps_its_own_color(self):
+        import numpy as np
+        from PIL import Image
+        # Only the neck shows, and the drawing has it in the dark shadow of the collar.
+        im = np.full((100,100,3),255,np.uint8); im[10:24,41:59] = (70,45,30); im[24:86,34:66] = (60,90,60)
+        Image.fromarray(im).save(self.root/"sheet.png")
+        body = tube("body","chest","base",(12,80),8)
+        coat = dict(tube("coat","chest","outer",(24,84),14),color="3c5a3c")
+        full = self.put("full",dict(frame=[50,100,100],step=1.5,parts=[body,coat],contact={"strength":.6,"reach":8},
+                                    projection=dict(sheet="sheet.png",background="ffffff",front=dict(origin=50))))
+        plan = self.put("plan",{"coat":dict(slots=["top"],order=10,parts=["coat"],covers={"coat":["body"]})})
+        wardrobe.split(full,plan,self.root/"set")
+        base = json.loads((self.root/"set/base.json").read_text(encoding="utf8"))
+        self.assertIn("contact",base)
+        colors = np.load(next((self.root/"set/colors").glob("body.npy")))*.28209479+.5
+        own = np.array([0xc0,0x80,0x60])/255
+        off = np.abs(colors-own).max(1)
+        self.assertGreater((off<.03).mean(),.5)
+        # The shadow stays on the drawn neck: 12 of 68 rows, front half only. It may not spread below the collar.
+        self.assertGreater((off>.2).mean(),.02)
+        self.assertLess((off>.2).mean(),12/68/2)
+
     def test_sideways_arm_turns_at_the_shoulder(self):
         self.dress("bones")
         bones = json.loads((self.root/"bones/rig/v1/rig_skeleton.json").read_text(encoding="utf8"))["bones"]
@@ -174,7 +196,9 @@ class Wardrobe(unittest.TestCase):
             xyz,way = np.concatenate([cloth[0],part[0]]),np.concatenate([cloth[1],part[1]])
             n = len(cloth[0])
             weights = np.zeros((len(xyz),2))
-            weights[:n] = .5
+            # Cloth: the second bone takes over towards the lower end.
+            weights[:n,0] = xyz[:n,2]/40+.1
+            weights[:n,1] = 1-weights[:n,0]
             weights[n:,0] = 1
             info = {"cloth":dict(start=0,stop=n),"part":dict(start=n,stop=len(xyz))}
             runtime = SimpleNamespace(rig=dict(parts=info),weights=weights)

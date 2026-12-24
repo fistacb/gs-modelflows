@@ -8,7 +8,7 @@ python scripts/wardrobe.py dress SET/outfit.json OUT
 python scripts/wardrobe.py dress SET/rain.json OUT2 --compare OUT
 ```
 
-- split は着衣の完成設計を base.json、items/*.json、outfit.json に分ける。1着目はこれで作る。原画を投影した設計（projection）は、投影した色を部品ごとに colors/ へ焼き付けてから分ける。焼き付けた部品の形や step は変えられないので、変えるときは元の設計を直して分け直す。reference は完成設計の確認用なので、分けた設計には残らない。
+- split は着衣の完成設計を base.json、items/*.json、outfit.json に分ける。1着目はこれで作る。原画を投影した設計（projection）は、投影した色を部品ごとに colors/ へ焼き付けてから分ける。焼き付けた部品の形や step は変えられないので、変えるときは元の設計を直して分け直す。服の影は焼き付けず、dress のたびに計算し直す。服に隠れて絵に無い素体の面は、見える所から離れるにつれて部品の color に戻る。そのため color は、影でない明るい所を絵で測って書く。reference は完成設計の確認用なので、分けた設計には残らない。
 - dress は設計を合成し、リグまで作り、検査する。終了コード0かつ wardrobe.json の status が passed のものだけ採用する。--compare は前の出力と素体・骨が同じか確かめる。
 
 ## 手順

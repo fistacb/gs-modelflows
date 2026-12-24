@@ -298,12 +298,17 @@ def seen(xyz, marked, step):
     return marked[found]
 
 
+def bends(weights):
+    """Cloth is held by several bones in shares that change along it. A stiff part has one share everywhere."""
+    return (weights>.05).sum(1).max()>1 and np.ptp(weights,axis=0).max()>.02
+
+
 def resting(rest, normal, runtime, worn, step, below=()):
     """Worn parts that lie on cloth which bends differently: (cloth, part, cloth points, visible part points)."""
     parts,weights = runtime.rig["parts"],runtime.weights
     span = {n:slice(parts[n]["start"],parts[n]["stop"]) for n in worn}
     bones = {n:weights[span[n]].max(0)>.05 for n in worn}
-    cloth = [n for n in worn if (weights[span[n]]>.05).sum(1).max()>1]
+    cloth = [n for n in worn if bends(weights[span[n]])]
     found = []
     for c in cloth:
         own = np.arange(span[c].start,span[c].stop)
@@ -356,7 +361,7 @@ def threads(rest, runtime, worn):
     for n in worn:
         p = runtime.rig["parts"][n]
         own = np.arange(p["start"],p["stop"])
-        if len(own)<200 or (runtime.weights[own]>.05).sum(1).max()<2:
+        if len(own)<200 or not bends(runtime.weights[own]):
             continue
         # A few thousand evenly spread points give the share as well as all of them.
         some = own[::max(1,len(own)//6000)]
@@ -509,6 +514,14 @@ def bake(design, source, plan, out):
     solid.pop("provides",None)
     solid.pop("reference",None)
     follows = {p["id"] for p in solid["parts"] if attach(p,worn)}
+    # Clothes shade what they cover. dress works that out again for the outfit in hand, so it is not baked in.
+    contact = solid.pop("contact",None) or {}
+    reach = float(contact.get("reach",.07*solid["frame"][2]))
+    clothes = [k for spec in plan.values() for k in names(spec["parts"],[p["id"] for p in solid["parts"]],"plan")]
+    for p in solid["parts"]:
+        # Skin near a hem is drawn in shadow. Without the garment that shadow must not cover the whole limb.
+        if p["id"] not in clothes and "color" in p and p.get("paint",{}).get("views")!=[]:
+            p["paint"] = {"fade":reach,**p.get("paint",{})}
     with tempfile.TemporaryDirectory(dir=source.parent) as folder:
         flat = Path(folder)/"design.json"
         for p in solid["parts"]:

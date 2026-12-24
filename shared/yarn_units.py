@@ -119,7 +119,7 @@ def cords(chart, width, colors, tree):
     return p-normal*radius[...,None]*.95,normal,radius,colors[j]
 
 
-def fur(chart, width, length, q, colors, frame, rng):
+def fur(chart, width, length, q, colors, frame, rng, lift=0, tuft=0):
     """Combed hairs. Each one starts under the outline, follows the surface and ends in a thin tip on it."""
     on = np.flatnonzero(frame["active"])
     # Even spacing: keep one random point per cell of the hair width.
@@ -127,7 +127,8 @@ def fur(chart, width, length, q, colors, frame, rng):
     _,first = np.unique(np.floor(q[order]/(width*.8)).astype(int),axis=0,return_index=True)
     root = order[first]
     root = root[frame["along"][root]<chart.hi-.5*width]
-    m,k = len(root),7
+    # Standing hairs are seen against the background, where gaps between splats would show as beads.
+    m,k = len(root),max(7,int(np.ceil(2.6*length/width))) if lift else 7
     t = np.linspace(0,1,k)
     # Hairs near the end of a part stay short instead of standing out sideways from its cap.
     size = np.minimum(length*rng.uniform(.7,1.15,m),chart.hi-frame["along"][root]+2*width)
@@ -137,8 +138,15 @@ def fur(chart, width, length, q, colors, frame, rng):
     p,n = chart(np.minimum(s,chart.hi),a)
     # Hairs that pass the end of the part keep going straight instead of piling up there.
     p[:,1:] += unit(p[:,1:]-p[:,:1])*over[:,1:,None]
+    if lift:
+        # Fur gathers in small tufts. Hairs lean toward the leader of their tuft and leave the surface with it.
+        _,lead = np.unique(np.floor(q[root]/tuft).astype(int),axis=0,return_index=True)
+        own = lead[cKDTree(q[root][lead]).query(q[root])[1]]
+        rise = rng.uniform(.35,1,m)[own]*rng.uniform(.8,1,m)
+        p += (p[own]-p)*(.5*t**1.5)[None,:,None]
+        p += n[own]*(lift*t**1.6*rise[:,None])[...,None]
     p += n*(width*(-.75+.7*t**.8+rng.uniform(-.2,.05,(m,1))))[...,None]
-    radius = np.broadcast_to(width*(.40*(1-t)**.7+.08),(m,k))
+    radius = np.broadcast_to(width*(.40*(1-t)**.7+(.13 if lift else .08)),(m,k))
     shade = (.80+.24*t)[None]*(.90+.16*LIGHT[2])*(1+rng.normal(0,.05,(m,1)))
     return p.reshape(-1,3),(colors[root][:,None]*shade[...,None]).reshape(-1,3),radius.ravel()
 
@@ -159,7 +167,7 @@ def yarn(item, q, colors, frame, step, rng):
         found = [yarn(item,q[own],colors[own],lock_frame(frame,own),step,rng) for own in (frame["lock"]==k for k in np.unique(frame["lock"]))]
         return tuple(np.concatenate(v) for v in zip(*found))
     spec = item["unit"]
-    if not isinstance(spec,dict) or set(spec)-{"type","width","length"} or spec.get("type") not in ("knit","cord","fur") or "width" not in spec or ("length" in spec)!=(spec["type"]=="fur"):
+    if not isinstance(spec,dict) or set(spec)-{"type","width","length","lift","tuft"} or spec.get("type") not in ("knit","cord","fur") or "width" not in spec or ("length" in spec)!=(spec["type"]=="fur"):
         raise ValueError(f"{item['id']}: unit takes type knit, cord or fur and the width measured in the drawing. Fur also takes a length")
     width = float(spec["width"])
     if not np.isfinite(width) or width<2*step:
@@ -170,7 +178,13 @@ def yarn(item, q, colors, frame, step, rng):
         length = float(spec["length"])
         if not width<length<=30*width:
             raise ValueError(f"{item['id']}: fur length must be 1 to 30 times its width")
-        x,tone,size = fur(chart,width,length,q,colors,frame,rng)
+        lift = float(spec.get("lift",0))
+        if not 0<=lift<=length:
+            raise ValueError(f"{item['id']}: fur lift must be 0 to its length")
+        tuft = float(spec.get("tuft",4.5*width))
+        if not width<=tuft<=2*length:
+            raise ValueError(f"{item['id']}: a tuft is at least one hair wide and at most twice their length")
+        x,tone,size = fur(chart,width,length,q,colors,frame,rng,lift,tuft)
         return np.vstack([x,q-frame["normal"]*.7*width]),np.vstack([tone.clip(0,255),colors*.9]),np.r_[size,np.full(len(q),.77*step)]
     if spec["type"]=="knit":
         p,n,r,c,full = knit(chart,width,colors,tree,step*2.2)
