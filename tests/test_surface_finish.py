@@ -47,3 +47,14 @@ class SurfaceTest(unittest.TestCase):
         np.testing.assert_array_equal(a,xyz)
         finish({"step":1,"surface":"yarn"},p,a,1)
         self.assertFalse(np.array_equal(a,xyz))
+
+
+class Daylight(unittest.TestCase):
+    def test_the_back_is_lit_like_the_front(self):
+        from shared.surfaces import daylight
+        way = np.random.default_rng(0).normal(size=(500,3)); way /= np.linalg.norm(way,axis=1)[:,None]
+        np.testing.assert_allclose(daylight(way),daylight(way*[1,1,-1]))
+        # Seen from the front nothing changes, and undersides stay in shadow on both sides.
+        front = way[way[:,2]>0]
+        np.testing.assert_allclose(daylight(front),front@np.array([-.42,-.68,.6]))
+        self.assertLess(daylight(np.array([[0,1,.0],[0,.9,-.44]])).max(),0)

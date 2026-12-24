@@ -284,6 +284,11 @@ def reflections(normal, polish):
     return total/weight
 
 
+def daylight(normal):
+    """Light from above on the viewer's side. A design sheet lights its back view like its front, so the rear is no shadow."""
+    return normal@np.array([-.42,-.68,0])+.6*np.abs(normal[...,2])
+
+
 def apply(kind, cfg, part, spec, points, step, profile, frame, colors, load):
     normal = frame["normal"]
     if kind=="gem":
@@ -296,7 +301,7 @@ def apply(kind, cfg, part, spec, points, step, profile, frame, colors, load):
         if not 0<=polish<=1:
             raise ValueError("metal polish must be in 0..1")
         return reflections(normal,polish)
-    light = frame.get("light",normal)@np.array([-.42,-.68,.6])
+    light = daylight(frame.get("light",normal))
     if kind=="anime":
         if "shade_color" in part:
             # Painted shadows have their own hue. Skin turns pink there, not grey.

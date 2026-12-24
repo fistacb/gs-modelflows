@@ -110,6 +110,11 @@ def unfinished(cfg, review):
     for name,found in (review.get("masses") or {}).items():
         left += [(f"reference.masses.{name}.{view}",f"overlaps the drawn shape by only {f['overlap']:.0%}. Fix the mass before lines and gloss")
                  for view,f in found.items() if f["overlap"]<.5]
+    off = {}
+    for view,found in (review.get("outline") or {}).items():
+        for f in found["places"]:
+            off.setdefault(f["part"] or "figure",[]).append(f"{view} {f['kind']} at {f['at']}")
+    left += [(name,"outline: "+", ".join(where[:4])) for name,where in off.items()]
     seen = set()
     for view,found in (review.get("fidelity") or {}).items():
         for f in found["blank"]:

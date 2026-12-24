@@ -28,6 +28,7 @@ from shared.closeup import fit
 from shared.strands import SPREAD
 from shared.fidelity import fidelity, unfinished
 from shared.masses import check as check_masses
+from shared.outline import outline
 from shared.size_report import board, measure as measure_size, portrait, quarter
 from shared.veil import veils
 from shared.yarn_units import yarn
@@ -521,6 +522,7 @@ def build(config, output, before=None, allow=(), theme=None):
                         review["veiled_eyes"][eye["id"]] = found
     review["fidelity"] = fidelity(cloud,cfg,parts,load)
     review["masses"] = check_masses(cloud,cfg,parts,load)
+    review["outline"] = outline(cloud,cfg,parts,load,output/"outline.png")
     review["approved"] = cfg.get("approved",{})
     review["unfinished"] = unfinished(cfg,review)
     report = output / "audit.json"
@@ -590,6 +592,9 @@ def build(config, output, before=None, allow=(), theme=None):
     for name,view in review["fidelity"].items():
         print(f"{name}: shows {view['shows']} of the drawn lines and patterns"+(". Less than half on: "
               +", ".join(f"{f['part']} {f['shows']}" for f in view["blank"][:12]) if view["blank"] else ""))
+    for name,view in review["outline"].items():
+        if view["places"]:
+            print(f"{name} outline, places thicker than {view['limit']}px: "+", ".join(f"{f['part']} {f['kind']} at {f['at']}" for f in view["places"][:12])+". See outline.png")
     for name,found in review["masses"].items():
         for view,m in found.items():
             print(f"{name} {view}: overlap {m['overlap']} with the drawn mass"+(". " if m["places"] else "")
