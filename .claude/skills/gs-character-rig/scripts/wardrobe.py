@@ -18,7 +18,7 @@ from shared.character_projection import normals, ownership
 from shared.ply_io import read_ply
 
 ITEM_KEYS = {"id","slots","order","parts","covers","hides","provides","ignore","look","looks","rig"}
-BASE_KEYS = {"frame","step","seed","look","looks","parts","rig","provides","white_threshold","reference","contact"}
+BASE_KEYS = {"frame","step","seed","look","looks","parts","rig","provides","white_threshold","reference","contact","approved"}
 # Joint angles for the pose check. Bones the body lacks are skipped.
 POSES = {
     "arms_down": {"upper_arm_R":[0,-52,0],"upper_arm_L":[0,52,0]},
@@ -160,6 +160,8 @@ def compose(outfit_path, out):
                     raise ValueError(f"{p['id']}: host {one} is not worn. Use @surface to follow whatever is worn")
     settings["bindings"] = {k:v for k,v in settings.get("bindings",{}).items() if k in ids}
     base["parts"] = parts
+    # The drawing was compared before the clothes were split.
+    base["approved"] = {**base.get("approved",{}),"reference":"compared before splitting"}
     if looks:
         base["looks"] = looks
     base["rig"] = settings

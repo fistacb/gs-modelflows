@@ -276,5 +276,16 @@ class Form(unittest.TestCase):
             size_report.measure(cloud,cfg,{},load)
 
 
+class FlatSides(unittest.TestCase):
+    def test_no_gap_in_the_middle_of_a_flat_side(self):
+        rows = [[0,0,40,40,-40],[30,0,40,40,-40],[60,0,40,40,-40]]
+        for exponent in (2,2.7,4):
+            p = Profile(dict(id="a",exponent=exponent,sections=rows))
+            q,_ = p.rings(1,np.random.default_rng(1))
+            ring = q[abs(q[:,1]-q[len(q)//2,1])<1e-6]
+            ring = ring[np.argsort(np.arctan2(ring[:,0],ring[:,2]))]
+            self.assertLess(np.linalg.norm(np.diff(ring[:,[0,2]],axis=0),axis=1).max(),1.3,exponent)
+
+
 if __name__ == "__main__":
     unittest.main()

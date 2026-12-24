@@ -164,8 +164,8 @@ class Profile:
         arc=np.cumsum(np.r_[0,np.hypot(np.diff(ys),np.maximum(abs(np.diff(a))+abs(np.diff(b)),np.maximum(abs(np.diff(c)),abs(np.diff(d)))))])
         rows=np.interp(np.arange(0,arc[-1],step),arc,ys)
         cx,r,f,b=self.fn(rows).T
-        if self.face:
-            # Equal angles leave gaps in the middle of a flat front, so space the points by length along the ring.
+        if self.face or self.power<1 and not self.folds:
+            # Equal angles leave gaps in the middle of a flat side, so space the points by length along the ring.
             # Angles crowd at the four quarter turns, where the section moves fastest.
             u=np.linspace(0,1,181)[:-1]
             grid=np.r_[(np.arange(-2,2)[:,None]+u**3*(10-15*u+6*u*u)).ravel(),2]*np.pi/2

@@ -26,6 +26,7 @@ from shared.character_shapes import copied_locks, lower, SECTIONS, generate, dom
 from shared.character_projection import project
 from shared.closeup import fit
 from shared.strands import SPREAD
+from shared.fidelity import fidelity, unfinished
 from shared.size_report import board, measure as measure_size, portrait, quarter
 from shared.veil import veils
 from shared.yarn_units import yarn
@@ -511,6 +512,9 @@ def build(config, output, before=None, allow=(), theme=None):
                     found = veils(spots[eye["id"]],eye["center"],eye["radii"],cover,hosts[name],reach)
                     if found:
                         review["veiled_eyes"][eye["id"]] = found
+    review["fidelity"] = fidelity(cloud,cfg,parts,load)
+    review["approved"] = cfg.get("approved",{})
+    review["unfinished"] = unfinished(cfg,review)
     report = output / "audit.json"
     review["before"] = str(before) if before else None
     review["allow"] = list(allow)
@@ -575,6 +579,13 @@ def build(config, output, before=None, allow=(), theme=None):
     for name,view in (review["size"] or {}).items():
         far = ", ".join(f"y{r['y']} {r['left']}/{r['right']}" for r in view["check"])
         print(f"{name}: overlap {view['overlap']:.3f}. Left/right gaps above {view['limit']}px: {far or 'none'}")
+    for name,view in review["fidelity"].items():
+        print(f"{name}: shows {view['shows']} of the drawn lines and patterns"+(". Less than half on: "
+              +", ".join(f"{f['part']} {f['shows']}" for f in view["blank"][:12]) if view["blank"] else ""))
+    if review["unfinished"]:
+        steps = review["unfinished"]
+        print(f"NOT FINISHED, {len(steps)} left: "+"; ".join(f"{s['step']} ({s['why']})" for s in steps[:10])+(" ..." if len(steps)>10 else "")
+              +". Do them as references/surfaces.md and references/face.md describe, or ask the user and write the reason they accept into approved")
 
 
 if __name__ == "__main__":
