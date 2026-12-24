@@ -14,7 +14,7 @@ class TestPropMotion(unittest.TestCase):
         delta = grip_offset([0, 0, 0], [0, 0, 1], [0, 0, 0.25], .5)
         np.testing.assert_allclose(delta, [0, 0, -.25])
         e = np.zeros((3, 3))
-        b = Rotation.from_euler("x", [0, 8, 0], degrees=True).as_matrix()
+        b = Rotation.from_euler("x", [[0], [8], [0]], degrees=True).as_matrix()
         a, tips, err = solve(e, [[0, .4], [.1, .3], [2, 0]], [-.2, 0, 0],
                              [0, 0, .6], b, np.eye(3), [0, 20, -5], [[1, 0, 0], [0, 0, 1]])
         np.testing.assert_allclose(err[:2], 0, atol=1e-8)
