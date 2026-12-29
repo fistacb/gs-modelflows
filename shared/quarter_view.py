@@ -3,6 +3,9 @@
 Front and side drawings leave the roundness between them open. A three-quarter drawing shows it as the far cheek and jaw line.
 The angle of that drawing is solved from landmarks that the front drawing shows too, so it is never assumed.
 """
+import json
+import math
+from pathlib import Path
 import numpy as np
 from scipy.optimize import least_squares, lsq_linear
 from .geometry import Profile
@@ -95,17 +98,115 @@ def face_entry(part, quarter, turn):
                       camera=cam.tolist(),mid=float(mid),center=center)
 
 
-def grid(image, box, path, step=None):
-    """Enlarge a part of a drawing with a labeled grid, for reading landmarks in its own pixels."""
+def grid(image, box, path, step=None, zero=0, sign=1):
+    """Enlarge a part of a drawing with a labeled grid. The number at pixel x is zero+sign*x, by default the pixel itself."""
     from PIL import Image, ImageDraw
     l,t,r,b = box
     zoom = max(1,1600//max(r-l,b-t))
     step = step or max(1,round(80/zoom))
     with Image.open(image) as im:
-        out = im.convert("RGB").crop(box).resize(((r-l)*zoom,(b-t)*zoom),Image.LANCZOS)
+        out = im.convert("RGBA").crop(box).resize(((r-l)*zoom,(b-t)*zoom),Image.LANCZOS)
     d = ImageDraw.Draw(out)
-    for x in range(-(-l//step)*step,r,step):
-        d.line([((x-l)*zoom,0),((x-l)*zoom,out.height)],fill=(110,150,230)); d.text(((x-l)*zoom+2,2),str(x),fill=(200,0,0))
+    for x in range(l,r):
+        if (zero+sign*x)%step==0:
+            d.line([((x-l)*zoom,0),((x-l)*zoom,out.height)],fill=(110,150,230)); d.text(((x-l)*zoom+2,2),str(zero+sign*x),fill=(200,0,0))
     for y in range(-(-t//step)*step,b,step):
         d.line([(0,(y-t)*zoom),(out.width,(y-t)*zoom)],fill=(110,150,230)); d.text((2,(y-t)*zoom+2),str(y),fill=(200,0,0))
     out.save(path)
+
+
+def scale_of(reference, view):
+    """How a view of the sheet is numbered in the design: x on the front and back, depth on the side."""
+    front,own = reference["front"]["origin"],reference[view]["origin"]
+    zero,sign = dict(front=(0,1),back=(front+own,-1),side=(-own*reference[view].get("facing",1),reference[view].get("facing",1)))[view]
+    if zero!=int(zero):
+        raise ValueError(f"{view}: origin must be a whole number")
+    return int(zero),sign
+
+
+# Sum of the three channel differences at which a neighboring pixel counts as another color.
+COLOR_STEP = 60
+
+
+def settle(found):
+    """Give the blended pixels between two colors, one or two wide, back to both sides. A thin line has a color of its own and stays."""
+    found = [[a,b,np.asarray(c,float)] for a,b,c in found]
+    i = 0
+    while i<len(found):
+        a,b,c = found[i]
+        before = found[i-1] if i and found[i-1][1]==a else None
+        after = found[i+1] if i+1<len(found) and found[i+1][0]==b else None
+        if before and np.abs(c-before[2]).sum()<=COLOR_STEP/2:
+            before[2] = (before[2]*(before[1]-before[0])+c*(b-a))/(b-before[0]); before[1] = b
+        elif b-a<=2 and before and after:
+            span = after[2]-before[2]
+            t = np.clip((c-before[2])@span/max(span@span,1e-9),0,1)
+            if np.abs(before[2]+t*span-c).sum()>COLOR_STEP/2:
+                i += 1
+                continue
+            before[1] = after[0] = a+int(round((1-t)*(b-a)))
+        elif b-a==1 and (before or after):
+            # The outermost pixel is mixed with what was behind the figure.
+            if before: before[1] = b
+            else: after[0] = a
+        else:
+            i += 1
+            continue
+        found.pop(i)
+        i = max(0,i-1)
+    return found
+
+
+def runs(folder, view, left=None, top=None, right=None, bottom=None, step=1):
+    """What the drawing shows at each height: [(y, [(from, to, color), ...]), ...] in design numbers.
+
+    Clear pixels are left out, so a gap between two runs is a gap in the figure. A new run starts where the color changes.
+    """
+    from PIL import Image
+    folder = Path(folder)
+    reference = json.loads((folder/"reference.json").read_text(encoding="utf8"))
+    zero,sign = scale_of(reference,view)
+    l,t,r,b = reference[view]["crop"]
+    with Image.open(folder/reference["sheet"]) as im:
+        image = np.array(im.convert("RGBA").crop((l,t,r,b)))
+    solid = image[...,3]>127
+    if solid.all():
+        raise ValueError(f"{view}: nothing is transparent. Give align_views.py the background color")
+    rows = []
+    for y in range(max(t,t if top is None else top),min(b,b if bottom is None else bottom+1),step):
+        ink,on = image[y-t,:,:3].astype(float),solid[y-t]
+        found,a = [],None
+        for x in range(r-l+1):
+            inside = x<r-l and on[x]
+            if a is not None and (not inside or np.abs(ink[x]-np.median(ink[a:x],0)).sum()>COLOR_STEP):
+                found.append((a,x,np.median(ink[a:x],0)))
+                a = None
+            if inside and a is None:
+                a = x
+        named = sorted((*sorted((zero+sign*(l+a),zero+sign*(l+z))),"".join(f"{int(v):02x}" for v in c)) for a,z,c in settle(found))
+        named = [r for r in named if (left is None or r[1]>left) and (right is None or r[0]<right)]
+        if named:
+            rows.append((y,named))
+    return rows
+
+
+def enlarge_views(folder, out):
+    """Every view of an aligned sheet in enlarged pieces, numbered as in the design. Three pieces from head to foot."""
+    folder,out = Path(folder),Path(out)
+    reference = json.loads((folder/"reference.json").read_text(encoding="utf8"))
+    out.mkdir(parents=True,exist_ok=True)
+    made = []
+    for view in ("front","side","back"):
+        if view not in reference:
+            continue
+        zero,sign = scale_of(reference,view)
+        l,t,r,b = reference[view]["crop"]
+        tall = math.ceil((b-t)/3)
+        wide = math.ceil((r-l)/math.ceil((r-l)/tall))
+        lap = tall//10                                                          # a part on a seam is whole in one of the two pieces
+        for row,y in enumerate(range(t,b,tall)):
+            for col,x in enumerate(range(l,r,wide)):
+                path = out/f"{view}_{row+1}{col+1}.png"
+                grid(folder/reference["sheet"],(max(l,x-lap),max(t,y-lap),min(r,x+wide+lap),min(b,y+tall+lap)),path,None,zero,sign)
+                made.append(path)
+    return made

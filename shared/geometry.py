@@ -191,12 +191,20 @@ class Profile:
             grid=np.r_[(np.arange(-2,2)[:,None]+u**3*(10-15*u+6*u*u)).ravel(),2]*np.pi/2
             ring=self.place(np.tile(grid,len(rows)),np.repeat(rows,len(grid))).reshape(len(rows),len(grid),3)
             t,y=[],[]
+            face_points=[]
             for line,row in zip(ring,rows):
                 along=np.r_[0,np.cumsum(np.linalg.norm(np.diff(line,axis=0),axis=1))]
                 n=max(6,int(np.ceil(along[-1]/step)))
-                t.append(np.interp((np.arange(n)+rng.random())*along[-1]/n,along,grid))
+                targets=(np.arange(n)+rng.random())*along[-1]/n
+                t.append(np.interp(targets,along,grid))
+                if self.face:
+                    # Inverting to angle and raising to a fractional power again
+                    # skips the centre of flat faces. Sample the spatial arc directly.
+                    face_points.append(np.column_stack([np.interp(targets,along,col) for col in line.T]))
                 y.append(np.full(n,row))
             t,y=np.concatenate(t),np.concatenate(y)
+            if self.face:
+                return np.concatenate(face_points),np.cos(t)>0
             return self.place(t,y),np.cos(t)>0
         round_=2*np.pi*np.maximum(r,(f-b)/2)
         if self.folds:

@@ -94,7 +94,7 @@ def simplify(table, tolerance):
     return sorted(set(keep))
 
 
-def edges(found, names):
+def edges(found, names, least=3):
     """Ranges where another part, not the background, ends this one. The true edge may lie hidden below it."""
     out = []
     for side,k in (("left",2),("right",3)):
@@ -102,7 +102,7 @@ def edges(found, names):
         for y,s in sorted(found.items())+[(None,None)]:
             n = s[k] if s else 0
             if run and (y is None or n!=run[0]):
-                if run[0] and run[2]-run[1]>=2:
+                if run[0] and run[2]-run[1]+1>=least:
                     out.append(dict(side=side,y=[run[1],run[2]],by=names[run[0]-1]))
                 run = None
             if y is not None:
@@ -133,10 +133,20 @@ def strangers(image, label, strokes, share=.002):
     return sorted(out,key=lambda o:-o["pixels"])
 
 
-def seen(ys, value, beyond):
+def seen(ys, value, beyond, right=False):
     """An edge below another part is a guess. Bridge it from the heights where the background shows it."""
     free = beyond==0
-    return np.interp(ys,ys[free],value[free]) if free.sum()>=3 else value
+    if free.sum()<3:
+        return value
+    guess = np.interp(ys,ys[free],value[free])
+    # Occlusion can extend a part, never erase its observed pixels.
+    return (np.maximum if right else np.minimum)(value,guess)
+
+
+def visible_runs(mask):
+    """Lossless horizontal runs. Adjacent runs need not belong to a single solid."""
+    y,x = np.nonzero(np.diff(np.pad(mask,((0,0),(1,1))),axis=1))
+    return np.column_stack((y[::2],x[::2],x[1::2])).tolist()
 
 
 def upright(labels, views, names, along, tolerance=1.):
@@ -166,7 +176,7 @@ def upright(labels, views, names, along, tolerance=1.):
     found = spans(turned,n)
     ys = np.array(sorted(found))
     raw = np.array([found[q] for q in ys],float)
-    back,front = seen(ys,raw[:,0],raw[:,2])-h,seen(ys,raw[:,1]+1,raw[:,3])-h
+    back,front = seen(ys,raw[:,0],raw[:,2])-h,seen(ys,raw[:,1]+1,raw[:,3],True)-h
     ys = ys-h
     # Each ring is widest at its middle depth, so the front view shows its width at that height.
     label,n = merged("front")
@@ -175,7 +185,7 @@ def upright(labels, views, names, along, tolerance=1.):
     raw = np.array([found[q] for q in fy],float)
     middle = py+ys*np.cos(slope)-(back+front)/2*np.sin(slope)
     left = np.interp(middle,fy,seen(fy,raw[:,0],raw[:,2]))
-    right = np.interp(middle,fy,seen(fy,raw[:,1]+1,raw[:,3]))
+    right = np.interp(middle,fy,seen(fy,raw[:,1]+1,raw[:,3],True))
     table = np.c_[ys+py,left,right,back+pz,front+pz]
     center = (left[-1]+right[-1])/2
     return dict(rows=np.round(table[simplify(table,tolerance)],1).tolist(),
@@ -196,7 +206,13 @@ def read(image, solids, views, tolerance=1.):
             if name not in spec["strokes"]:
                 continue
             names = list(spec["strokes"])
-            mask = nd.binary_erosion(labels[v]==names.index(name)+1)
+            pixels = labels[v]==names.index(name)+1
+            entry.setdefault("visible",{})[v] = visible_runs(pixels)
+            if v=="back" and "origin" in spec and "origin" in views.get("front",{}):
+                entry["back_axis"] = spec["origin"]+views["front"]["origin"]
+            if v=="side":
+                entry["side_axis"] = [spec["origin"],spec["facing"]]
+            mask = nd.binary_erosion(pixels)
             if mask.any():
                 own = np.asarray(image)[mask][:,:3].astype(float)
                 tone = own.mean(1)
@@ -211,11 +227,11 @@ def read(image, solids, views, tolerance=1.):
             continue
         ys = np.array(sorted(front))
         raw = np.array([front[y] for y in ys],float)
-        table = np.c_[ys,seen(ys,raw[:,0],raw[:,2]),seen(ys,raw[:,1]+1,raw[:,3])]
+        table = np.c_[ys,seen(ys,raw[:,0],raw[:,2]),seen(ys,raw[:,1]+1,raw[:,3],True)]
         if side:
             spec,sy = views["side"],np.array(sorted(side))
             raw = np.array([side[y] for y in sy],float)
-            z = np.c_[seen(sy,raw[:,0],raw[:,2]),seen(sy,raw[:,1]+1,raw[:,3])]
+            z = np.c_[seen(sy,raw[:,0],raw[:,2]),seen(sy,raw[:,1]+1,raw[:,3],True)]
             z = (z-spec["origin"])*spec["facing"]
             z.sort(axis=1)
             both = (ys>=sy[0])&(ys<=sy[-1])

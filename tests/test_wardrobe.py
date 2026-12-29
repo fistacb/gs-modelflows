@@ -89,6 +89,14 @@ class Wardrobe(unittest.TestCase):
         shirt = {k:v for k,v in SHIRT.items() if k!="ignore"}
         self.assertTrue(any(p.startswith("unlisted: arm") for p in self.dress("forgot",shirt)["problems"]))
 
+    def test_drawn_bare_body_is_not_reported_as_unlisted(self):
+        # When the drawing shows the arm in front, it is intentionally outside the shirt and needs no ignore entry.
+        shown = [dict(p,drawn=[dict(side="front",areas=[["c08060","50,26 82,26 82,42 50,42"]])]) if p["id"]=="arm" else p for p in BODY]
+        self.put("base",dict(frame=[50,100,100],step=1.5,parts=shown,provides={"torso":"torso"}))
+        shirt = dict(SHIRT,ignore={"shirt":["waist"]})
+        worn = self.dress("bare_arm",shirt)
+        self.assertFalse(any("arm" in p for p in worn["problems"]),worn["problems"])
+
     def test_ignore_takes_patterns_for_garments_too(self):
         plain = wardrobe.compose(self.wear(SHIRT),self.root/"x")[1]["pairs"]
         self.assertEqual(wardrobe.compose(self.wear(dict(SHIRT,ignore={"sh*":["arm","waist"]})),self.root/"y")[1]["pairs"],plain)
@@ -121,6 +129,38 @@ class Wardrobe(unittest.TestCase):
         for items,text in (((SHIRT,coat),"both use slot top"),((hides,),"moves the skeleton"),((stray,),"no part on bone tail")):
             with self.assertRaisesRegex(ValueError,text):
                 wardrobe.compose(self.wear(*items),self.root/"x")
+
+    def test_clothes_fit_another_body(self):
+        """A taller, wider body in a drawing of another size. The body stays as it is and the clothes keep off the skin."""
+        def other(p):
+            p = json.loads(json.dumps(p))
+            if "rows" in p:
+                p["rows"] = [[2*y,100+2.6*(l-50),100+2.6*(r-50),2.6*b,2.6*f] for y,l,r,b,f in p["rows"]]
+            else:
+                p["path"] = [[100+2.4*(x-50),2*y,2*z] for x,y,z in p["path"]]
+                p["width"] = p["thickness"] = 3*p["width"]
+            return p
+        sleeve = dict(id="sleeve",slots=["arm"],order=5,parts=[arm("sleeve","upper_arm_L","outer",(58,74),10)],covers={"sleeve":["arm"]},ignore={"sleeve":["wrist","torso"]})
+        names = {"torso":"body","waist":"hips"}
+        self.put("wearer_base",dict(frame=[100,200,200],step=3,parts=[dict(other(p),id=names.get(p["id"],p["id"])) for p in BODY],provides={"torso":"body"}))
+        wearer = self.put("wearer",dict(base="wearer_base.json",items=[]))
+        with contextlib.redirect_stdout(io.StringIO()):
+            bare = wardrobe.dress(wearer,self.root/"wearer_bare")
+            wardrobe.fit(self.wear(SHIRT,BELT,sleeve),wearer,self.root/"swapped")
+            worn = wardrobe.dress(self.root/"swapped/outfit.json",self.root/"wearer_worn",compare=self.root/"wearer_bare")
+        self.assertEqual((worn["status"],worn["problems"]),("passed",[]))
+        self.assertEqual(bare["body"],worn["body"])
+        shirt = json.loads((self.root/"swapped/items/shirt.json").read_text(encoding="utf8"))
+        self.assertEqual(shirt["covers"],{"shirt":["body"]})
+        # 3 off the skin on a trunk of half width 9 becomes 3 body scales off a half width of 23.4.
+        middle = [r for r in shirt["parts"][0]["rows"] if 70<r[0]<110][0]
+        self.assertAlmostEqual((middle[2]-middle[1])/2,23.4+3*2,delta=1.)
+
+    def test_clothes_on_the_owners_hair_are_refused(self):
+        clip = dict(id="clip",slots=["clip"],order=30,covers={},parts=[dict(id="clip",kind="strand",bone="head",layer="gear",color="503020",width=3,host="hair",path=[[45,8],[55,8]])])
+        clothes = self.wear(clip)
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError,"clip lies on .*hair"):
+            wardrobe.fit(clothes,clothes,self.root/"swapped")
 
     def test_split_gives_back_the_same_model(self):
         full = self.put("full",dict(frame=[50,100,100],step=1.5,parts=BODY+SHIRT["parts"]))
@@ -163,7 +203,9 @@ class Wardrobe(unittest.TestCase):
         self.put("base",dict(frame=[50,100,100],step=1.5,parts=BODY+[leg]))
         skirt = dict(id="skirt",slots=["legs"],order=5,parts=[tube("skirt","chest","outer",(40,80),11)],
                      covers={"skirt":["leg","waist"]},ignore={"skirt":["arm"]})
-        found = self.dress("stiff",skirt)["problems"]
+        self.assertFalse([p for p in self.dress("stiff",skirt)["problems"] if not p.startswith("unlisted")])
+        self.assertTrue((self.root/"stiff/preview.png").is_file())
+        found = wardrobe.move(self.root/"stiff")["problems"]
         self.assertTrue(any(p.startswith("squat") and ("sinks" in p or "shows" in p) for p in found),found)
         self.assertFalse(any(p.startswith("rest") for p in found),found)
 
@@ -177,7 +219,8 @@ class Wardrobe(unittest.TestCase):
             bind = {"skirt":dict(bones=["pelvis","thigh_L"],blend=.05,follow=.9),**ride}
             item = dict(id="skirt",slots=["legs"],order=5,parts=[cloth,plate],covers={"skirt":["leg"]},
                         ignore={"skirt":["arm","waist","torso"]},rig=dict(bindings=bind))
-            return [p for p in self.dress(name,item)["problems"] if "disappears" in p]
+            self.dress(name,item)
+            return [p for p in wardrobe.move(self.root/name)["problems"] if "disappears" in p]
         found = problems("fixed")
         self.assertTrue(any(p.startswith("squat: plate disappears under skirt") for p in found),found)
         self.assertEqual(problems("riding",plate=dict(on="skirt",stiff=True)),[])
@@ -231,6 +274,63 @@ class Wardrobe(unittest.TestCase):
         w = rig.skin(data,{"coat":dict(start=0,stop=2,bone="chest")},bones,
                      {"bindings":{"coat":{"bones":["chest","thigh"],"blend":.1,"follow":.3}}})
         np.testing.assert_allclose(w,[[1,0],[.7,.3]],atol=1e-6)
+
+    def test_layered_garment_over_stocking_is_not_called_a_rider(self):
+        from types import SimpleNamespace
+        import numpy as np
+        def wall(half,z):
+            a,h = np.meshgrid(np.linspace(0,2*np.pi,90,endpoint=False),z)
+            way = np.stack([np.cos(a),np.sin(a),0*a],-1).reshape(-1,3)
+            return way*half+np.c_[np.zeros((a.size,2)),h.ravel()],way
+        z = np.linspace(0,30,31)
+        sock,skirt = wall(12,z),wall(13,z)
+        xyz,way = np.concatenate([sock[0],skirt[0]]),np.concatenate([sock[1],skirt[1]])
+        n = len(sock[0])
+        weights = np.zeros((len(xyz),2))
+        weights[:n,0] = xyz[:n,2]/40+.1; weights[:n,1] = 1-weights[:n,0]
+        weights[n:,0] = 1
+        info = {"stocking":dict(start=0,stop=n),"skirt":dict(start=n,stop=len(xyz))}
+        runtime = SimpleNamespace(rig=dict(parts=info),weights=weights)
+        self.assertEqual(wardrobe.resting(xyz,way,runtime,["stocking","skirt"],1.,owners={"stocking":"shoes","skirt":"skirt"}),[])
+        weights[n:,0] = xyz[n:,2]/50+.2; weights[n:,1] = 1-weights[n:,0]
+        self.assertEqual(wardrobe.resting(xyz,way,runtime,["stocking","skirt"],1.),[])
+
+    def test_split_preserves_rig_bindings_validates_covers_and_autofades_inner(self):
+        import numpy as np
+        from PIL import Image
+        bad = dict(SHIRT,covers={"shirt":[{"parts":["torso"],"y":[30,50]}]})
+        with self.assertRaisesRegex(ValueError,"covers"):
+            wardrobe.compose(self.wear(bad),self.root/"x")
+        im = np.full((100,100,3),255,np.uint8)
+        im[10:24,41:59] = (70,45,30)
+        im[24:86,34:66] = (60,90,60)
+        Image.fromarray(im).save(self.root/"sheet.png")
+        head = dict(tube("head","head","base",(4,24),9),face=False)
+        eye = dict(id="eye",kind="decal",host="head",bone="head",layer="face",color="202020",center=[50,14],radii=[2,2],lift=.5)
+        torso = tube("torso","chest","base",(12,80),6)
+        inner = dict(tube("inner","chest","inner",(12,80),8),color="c08060")
+        outer = dict(tube("outer","chest","outer",(24,84),14),color="3c5a3c")
+        full = self.put("full_cov",dict(
+            frame=[50,100,100],step=1.5,parts=[head,eye,torso,inner,outer],
+            contact={"strength":.6,"reach":8},
+            rig=dict(bindings=dict(inner=dict(bones=["chest","pelvis"],blend=.04),outer=dict(bones=["chest","pelvis"],blend=.05))),
+            projection=dict(sheet="sheet.png",background="ffffff",front=dict(origin=50)),
+        ))
+        plan = self.put("plan_cov",{
+            "inner":dict(slots=["under"],order=5,parts=["inner"],covers={}),
+            "outer":dict(slots=["over"],order=10,parts=["outer"],covers={"outer":["inner"]}),
+        })
+        wardrobe.split(full,plan,self.root/"set_cov")
+        self.assertTrue((self.root/"set_cov/colors/inner.npy").is_file())
+        self.assertFalse((self.root/"set_cov/colors/head.npy").exists())
+        self.assertFalse((self.root/"set_cov/colors/eye.npy").exists())
+        colors = np.load(self.root/"set_cov/colors/inner.npy")*.28209479+.5
+        own = np.array([0xc0,0x80,0x60])/255
+        off = np.abs(colors-own).max(1)
+        self.assertGreater((off<.03).mean(),.5)
+        self.assertLess((off>.2).mean(),12/68/2)
+        item_outer = json.loads((self.root/"set_cov/items/outer.json").read_text(encoding="utf8"))
+        self.assertIn("outer",item_outer["rig"]["bindings"])
 
 
 if __name__ == "__main__":

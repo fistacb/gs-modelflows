@@ -5,6 +5,9 @@ description: 人型3DGSの着せ替え（素体・衣装・小物の分割と合
 
 # GS Character Rig
 
+着せ替え用の新規生成はデザイン画を基準にする。gs-character-modeling の references/measured-flow.md に従って wardrobe.py prepare → make（素体・各着脱単位）→ assemble → dress → 静止合格後に move。split は既存の一括設計の移行用。
+
+
 生成時の preview.png は正面・45度・側面・背面を共通縮尺で並べたCPUガウス合成。2倍解像度で深度順に合成する。大規模モデルでは python -m pip install numba で高速化できる。 pose は出力PLYと同名のPNGも保存する。物理操作用HTMLは簡易表示のため、画質確認にはPNGを使う。
 
 

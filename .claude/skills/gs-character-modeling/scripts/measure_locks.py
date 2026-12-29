@@ -44,6 +44,8 @@ def main():
     ap.add_argument("output",type=Path)
     ap.add_argument("--points",type=int,default=8,help="path points per lock")
     a = ap.parse_args()
+    # Old output must not stay if this run stops on an error.
+    (a.output/"locks.json").unlink(missing_ok=True)
     cfg = json.loads(a.locks.read_text(encoding="utf-8-sig"))
     with Image.open(a.locks.parent/cfg["image"]) as im:
         image = np.array(im.convert("RGBA"))
@@ -130,6 +132,9 @@ def main():
         pen.text(tuple(q[len(q)//2]),f"{part} {n}",fill="white",stroke_fill="black",stroke_width=2,font_size=12)
     a.output.mkdir(parents=True,exist_ok=True)
     (a.output/"locks.json").write_text(json.dumps(found,indent=1),encoding="utf8")
+    from measured_design import record
+    record(a.output/"locks.json", a.locks, a.locks.parent/cfg["image"])
+
     out.save(a.output/"locks.png")
     print(sum(map(len,found.values())),"locks measured")
     if flip:

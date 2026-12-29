@@ -1,4 +1,6 @@
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -8,7 +10,7 @@ from scipy.spatial import cKDTree
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from shared.character_shapes import decal, lower
 from shared.geometry import Profile
-from shared.quarter_view import face_entry, outward, project, solve_camera
+from shared.quarter_view import enlarge_views, face_entry, outward, project, runs, scale_of, solve_camera
 
 ROWS = [[100,70,130,-30,34],[120,66,134,-30,40],[140,66,134,-26,42],[160,72,128,-18,42],[175,84,116,2,38],[182,94,106,14,34]]
 TURN = [[110,2],[150,2],[182,24]]
@@ -105,12 +107,53 @@ class QuarterView(unittest.TestCase):
         self.assertLess(abs(np.degrees(cam[2:4])).max(),8)
         self.assertAlmostEqual(np.degrees(cam[1]),32,delta=3)
 
+    def test_every_view_is_numbered_as_in_the_design(self):
+        from PIL import Image
+        ref = dict(sheet="sheet.png",front=dict(origin=50,crop=[0,0,100,300]),side=dict(origin=160,facing=-1,crop=[110,0,210,300]),
+                   back=dict(origin=270,crop=[220,0,320,300]))
+        at = lambda view,x: (lambda z,s: z+s*x)(*scale_of(ref,view))
+        self.assertEqual(at("front",30),30)
+        self.assertEqual(at("side",140),20)                                    # 20 toward the viewer, the figure faces left
+        self.assertEqual(at("back",290),30)                                    # the same place as x 30 in front
+        self.assertEqual(scale_of(dict(ref,side=dict(origin=160,facing=1)),"side"),(-160,1))
+        with tempfile.TemporaryDirectory() as folder:
+            Image.new("RGBA",(320,300)).save(Path(folder)/"sheet.png")
+            (Path(folder)/"reference.json").write_text(json.dumps(ref))
+            sheet = np.zeros((300,320,4),np.uint8)
+            sheet[100:200,20:30] = sheet[100:200,40:45] = sheet[100:200,140:170] = sheet[100:200,290:300] = (255,255,255,255)
+            Image.fromarray(sheet).save(Path(folder)/"sheet.png")                 # white on clear, the hardest to see
+            self.assertEqual(runs(folder,"front",None,150,None,150),[(150,[(20,30,"ffffff"),(40,45,"ffffff")])])
+            self.assertEqual(runs(folder,"side",None,150,None,150),[(150,[(-10,20,"ffffff")])])
+            self.assertEqual(runs(folder,"back",None,150,None,150),[(150,[(20,30,"ffffff")])])   # numbered like the front
+            self.assertEqual([runs(folder,"front")[i][0] for i in (0,-1)],[100,199])
+            sheet[100:200,24:26] = (80,32,40,255)                                     # a thin dark line inside the shape
+            Image.fromarray(sheet).save(Path(folder)/"sheet.png")
+            self.assertEqual(runs(folder,"front",None,150,None,150)[0][1][:3],[(20,24,"ffffff"),(24,26,"502028"),(26,30,"ffffff")])
+            sheet[100:200,20:30] = (200,40,40,255); sheet[100:200,25:30] = (40,40,200,255); sheet[100:200,25] = (120,40,120,255)
+            Image.fromarray(sheet).save(Path(folder)/"sheet.png")                 # a blended pixel between two colors is no part of its own
+            self.assertEqual([r[2] for r in runs(folder,"front",0,150,35,150)[0][1]],["c82828","2828c8"])
+            made = enlarge_views(folder,Path(folder)/"zoom")
+            self.assertEqual({p.name.split("_")[0] for p in made},{"front","side","back"})
+            with Image.open(made[0]) as im:
+                self.assertEqual(im.getpixel((im.width-3,im.height-3))[3],0)            # what is clear stays clear
+
     def test_line_is_smoothed_outward_only(self):
         y = np.arange(8.)
         good = 20-y**2/5
         np.testing.assert_allclose(outward(y,good),good,atol=1e-5)
         bent = good.copy(); bent[4] -= .5
         self.assertLessEqual(np.diff(outward(y,bent),2).max(),1e-6)
+
+
+class FaceSpacing(unittest.TestCase):
+    def test_flat_forehead_has_no_central_seam(self):
+        p = Profile(dict(id="forehead",sections=[[y,0,40,40,-40] for y in (0,10,20)],
+                         face=dict(angle=45,turn=[[0,0],[20,0]],outline=[[0,53.8],[20,53.8]])))
+        q,front = p.rings(1.3,np.random.default_rng(7))
+        for y in np.unique(q[:,1]):
+            x = q[front & (q[:,1]==y) & (abs(q[:,0])<12),0]
+            self.assertGreater(len(x),10)
+            self.assertLessEqual(np.diff(np.sort(x)).max(),1.301)
 
 
 if __name__ == "__main__":

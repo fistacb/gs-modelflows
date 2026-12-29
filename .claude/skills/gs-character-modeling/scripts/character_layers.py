@@ -200,6 +200,8 @@ def centerline(item):
     kind = item.get("kind")
     if kind=="tube_x":
         return [[x,item["y"],item["z"]] for x in item["x"]]
+    if kind=="bones":
+        return [item["bones"]["own"][0]["a"],item["bones"]["own"][0]["b"]]
     if kind=="hand":
         d = np.asarray(item["direction"],float)
         a = np.asarray(item["wrist"],float)
@@ -233,6 +235,13 @@ def strand_locks(hair, items, bone):
     return result
 
 
+def decal_step(item, default):
+    """Decals carry fine detail like eyes; keep their sampling fine relative to their size when step is not set."""
+    if "step" in item or item.get("kind")!="decal" or "radii" not in item:
+        return item.get("step",default)
+    return min(default,max(min(item["radii"])/16.,default/8.))
+
+
 def rest(cfg):
     """Lay decals without a lift flush in their host. What they cover sinks by two standard deviations of its splats.
 
@@ -241,17 +250,27 @@ def rest(cfg):
     for item in cfg["parts"]:
         if item.get("kind")=="decal" and "lift" not in item:
             item["lift"] = 0.
-            flush.setdefault(item["host"],[]).append((item,2*SPREAD*item.get("step",cfg["step"])))
+            flush.setdefault(item["host"],[]).append((item,2*SPREAD*decal_step(item,cfg["step"])))
     return flush
 
 
-def build(config, output, before=None, allow=(), theme=None):
+def build(config, output, before=None, allow=(), theme=None, correction=None, *, select=None, reuse=None):
     import character_audit as audit
     if allow and not before:
         raise ValueError("--allow requires --before")
     baseline = audit.read(before) if before else None
     review = {"depth": {}, "front_without_back": [], "textures": {}, "deviations": [], "flat_lids": []}
     cfg = json.loads(config.read_text(encoding="utf-8-sig"))
+    trace = None
+    if "measurements" in cfg:
+        import measured_design
+        if theme or before or allow:
+            raise ValueError("Measured revisions use the same project with --correction")
+        cfg,trace,output = measured_design.prepare(config,output,correction)
+        review["measurement"] = trace
+        measured_cfg = json.loads(json.dumps(cfg))
+    # Placement belongs to the measured plan. Rebuilding or dressing an already
+    # resolved design must not reshape every part that overlaps a body height.
     if theme:
         from shared.themes import apply_theme
         cfg = apply_theme(cfg,theme)
@@ -266,6 +285,10 @@ def build(config, output, before=None, allow=(), theme=None):
             return np.array(im.convert(mode))
 
     hosts, measured, masks, finishes, known, facing, under = {}, {}, [], {}, {}, [], []
+    if select is not None:
+        if reuse is not None:
+            raise ValueError("Select generation or assembly")
+        output.mkdir(parents=True,exist_ok=False)
     flush = rest(cfg)
     spots, hair, later = {}, {}, {}
     items = {i["id"]:i for i in cfg["parts"]}
@@ -291,20 +314,74 @@ def build(config, output, before=None, allow=(), theme=None):
         if not name or name in parts:
             raise ValueError(f"empty or duplicate part {name}")
         rows, source = measured.get(name, ([],item.get("kind")))
+        if trace and source=="provided":
+            proof = trace["parts"][name]
+            source = proof.get("origin","measured")
+            if "edges" in proof and proof["edges"]:
+                source = "existing+measured"
+            if "depth" in proof or "hidden" in proof:
+                review["deviations"].append(f"{name}: "+proof.get("depth",proof.get("hidden","")))
+                source = "inferred"
         review["depth"][name] = source
         if source == "estimated":
             review["deviations"].append(f"{name}: estimated depth_ratio={item['depth_ratio']}")
         if "front" in item and "back" not in item:
             review["front_without_back"].append(name)
-        step = item.get("step", cfg["step"])
+        step = decal_step(item, cfg["step"])
         if not np.isfinite(step) or step <= 0:
             raise ValueError("invalid sampling step")
+        if select is not None and name not in select:
+            continue
+        if reuse is not None:
+            # Recompose already sampled parts. Only projection, material finish,
+            # contact shadows and the final drawing comparisons run together.
+            src = reuse[name]
+            with np.load(src,allow_pickle=False) as z:
+                meta = json.loads(str(z["meta"]))
+                if meta["id"]!=name or meta["host"]!=item.get("host") or meta["frame"]!=cfg["frame"]:
+                    raise ValueError(f"{name}: changed attachment or coordinates; regenerate this unit")
+                data = z["data"]
+                info = meta["part"]
+                index = len(parts)
+                parts[name] = dict(info,index=index,start=start,stop=start+len(data))
+                layers.setdefault(item["layer"],[]).append(index)
+                blocks.append(data)
+                start += len(data)
+                masks.append(z["mask"])
+                for label,table in (("gain",finishes),("known",known),("spots",spots)):
+                    if label in z:
+                        table[name] = z[label]
+                if "strand" in z:
+                    hair[name] = z["strand"],z["lock"],float(z["pitch"])
+                if "contact" in cfg:
+                    facing.append(z["facing"])
+                    under.append(z["under"])
+                review["textures"].update(meta["textures"])
+                review["deviations"].extend(meta["deviations"])
+            continue
+        prior_deviations = len(review["deviations"])
         seed = hashlib.sha256(json.dumps([cfg.get("seed", 0), name]).encode()).digest()
         rng = np.random.default_rng(int.from_bytes(seed[:8], "big"))
         try:
             q, colors, front, writable, frame = generate(item,rows,step,rng,hosts,sections)
         except (ValueError, KeyError) as exc:
             raise ValueError(f"{name}: {exc}") from exc
+        if "exposed_front" in item:
+            # Keep the rear half. Only open the front where the drawing
+            # positively identifies another visible part of the base.
+            x,y = np.floor(q[:,:2]).astype(int).T
+            spans = np.asarray(item["exposed_front"],int)
+            h,w = spans[:,0].max()+1,spans[:,2].max()
+            exposed = np.zeros((h,w),bool)
+            for row,left,right in spans:
+                exposed[row,left:right] = True
+            inside = front & (x>=0)&(x<w)&(y>=0)&(y<h)
+            keep = np.ones(len(q),bool)
+            keep[inside] = ~exposed[y[inside],x[inside]]
+            if frame is not None:
+                frame = {k:v[keep] if isinstance(v,np.ndarray) and len(v)==len(q) else v
+                         for k,v in frame.items()}
+            q,colors,front,writable = (np.asarray(v)[keep] for v in (q,colors,front,writable))
         base = item["host"] if item.get("kind")=="decal" else name
         if base in flush:
             q = np.asarray(q,float)
@@ -449,8 +526,30 @@ def build(config, output, before=None, allow=(), theme=None):
             parts[name]["material"] = item["material"]
         if polish is not None:
             parts[name]["baked_polish"] = polish
+        if select is not None:
+            if name in later:
+                raise ValueError(f"{name}: projected yarn requires a separate material pass")
+            arrays = dict(data=data,mask=masks[-1])
+            if "contact" in cfg:
+                arrays.update(facing=facing[-1],under=under[-1])
+            for label,table in (("gain",finishes),("known",known),("spots",spots)):
+                if name in table:
+                    arrays[label] = table[name]
+            if name in hair:
+                arrays.update(zip(("strand","lock","pitch"),hair[name]))
+            meta = dict(id=name,part=parts[name],frame=cfg["frame"],host=item.get("host"),
+                        textures={k:v for k,v in review["textures"].items() if k.startswith(name+".")},
+                        deviations=review["deviations"][prior_deviations:])
+            np.savez(output/f"{index}.npz",meta=json.dumps(meta),**arrays)
         blocks.append(data)
         start += len(data)
+    if select is not None:
+        if set(parts)!=set(select) or not parts:
+            raise ValueError("Unknown or empty unit")
+        # A unit is real geometry before any full-outfit visibility decisions.
+        (output/"static.ply").write_bytes(splat_ply_bytes(np.vstack(blocks)))
+        (output/"parts.json").write_text(json.dumps(dict(frame=cfg["frame"],parts=parts,layers=layers)),encoding="utf8")
+        return
     cloud = np.vstack(blocks)
     if "projection" in cfg:
         review["projection"] = project(cloud,cfg,parts,np.concatenate(masks),load,known)
@@ -497,6 +596,8 @@ def build(config, output, before=None, allow=(), theme=None):
         cloud = np.vstack(blocks)
     payload = splat_ply_bytes(cloud)
     output.mkdir(parents=True, exist_ok=False)
+    if trace:
+        measured_design.save(measured_cfg,trace,config,output)
     (output / "static.ply").write_bytes(payload)
     (output / "parts.json").write_text(json.dumps(dict(frame=cfg["frame"], parts=parts,
         layers=layers, rig=cfg.get("rig", {})), ensure_ascii=False, indent=2), encoding="utf8")
@@ -541,7 +642,9 @@ def build(config, output, before=None, allow=(), theme=None):
     # Drawing takes most of the time, so both pictures are made at once.
     with ThreadPoolExecutor(3) as pool:
         face = pool.submit(portrait,cloud,cfg,parts,load,output/"face.png")
-        for job in [pool.submit(preview,cloud,output/"preview.png"),pool.submit(check_masses,cloud,cfg,parts,load,output/"masses.png"),pool.submit(board,cloud,cfg,parts,load,output/"compare.png")]+[
+        bare = [np.arange(p["start"],p["stop"]) for n,p in parts.items() if items[n].get("layer")=="base"]
+        body = [pool.submit(preview,cloud[np.concatenate(bare)],output/"body.png")] if 0<len(bare)<len(parts) else []
+        for job in body+[pool.submit(preview,cloud,output/"preview.png"),pool.submit(check_masses,cloud,cfg,parts,load,output/"masses.png"),pool.submit(board,cloud,cfg,parts,load,output/"compare.png")]+[
                     pool.submit(quarter,cloud,cfg,parts,hosts[n],items[n],load(items[n]["face"]["quarter"]["image"],"RGB"),output/f"quarter_{n}.png")
                     for n in review["quarter"] if "image" in items[n]["face"]["quarter"]]:
             job.result()
@@ -616,5 +719,13 @@ if __name__ == "__main__":
     parser.add_argument("--before", type=Path)
     parser.add_argument("--allow", nargs="+", default=[])
     parser.add_argument("--theme", type=Path)
+    parser.add_argument("--existing",action="store_true",help="Rebuild a pre-existing legacy design")
+    parser.add_argument("--correction",help="Findings from the preceding measured generation")
     args = parser.parse_args()
-    build(args.config, args.output, args.before, args.allow, args.theme)
+    request = json.loads(args.config.read_text(encoding="utf-8-sig"))
+    measured = "measurements" in request
+    # Preserve single-part inspection for existing workflows.
+    probe = len(request.get("parts",[]))==1 and "wardrobe" not in request
+    if not measured and (args.correction or not (probe or args.existing or args.before or args.theme)):
+        parser.error("New designs require measurements and wardrobe. See references/measured-flow.md. Legacy designs use --existing")
+    build(args.config, args.output, args.before, args.allow, args.theme, args.correction)

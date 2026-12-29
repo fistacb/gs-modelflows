@@ -36,13 +36,15 @@ def main():
     ap.add_argument("output",type=Path)
     ap.add_argument("--tolerance",type=float,default=1.,help="pixels the outline may differ between two rows")
     a = ap.parse_args()
+    # Old output must not stay if this run stops on an error.
+    (a.output/"parts.json").unlink(missing_ok=True)
     cfg = json.loads(a.strokes.read_text(encoding="utf-8-sig"))
     with Image.open(a.strokes.parent/cfg["sheet"]) as im:
         image = np.array(im.convert("RGBA"))
     if (image[...,3]>250).all() and "background" not in cfg:
         cfg["background"] = "%02x%02x%02x"%tuple(np.median(np.r_[image[0],image[-1]],axis=0)[:3].astype(int))
     views = {v:cfg[v] for v in ("front","side","back") if v in cfg}
-    labels,parts = read(image,{v:solid(cfg,s,image) for v,s in views.items()},views,a.tolerance)
+    labels,parts = read(image,{v:solid({**cfg,**s},s,image) for v,s in views.items()},views,a.tolerance)
     for name,spec in cfg.get("leaning",{}).items():
         parts[name] = upright(labels,views,spec["parts"],spec["along"],a.tolerance)
     a.output.mkdir(parents=True,exist_ok=True)
@@ -50,14 +52,29 @@ def main():
         unknown = set(spec["parts"])-{n for s in views.values() for n in s["strokes"]}
         if unknown:
             raise ValueError(f"volume {name}: no strokes for {sorted(unknown)}")
-        parts[name] = {}
+        # A volume can share its ID with its measured material. Keep colors and occlusion evidence.
+        parts.setdefault(name, {})
         for v,label in labels.items():
             one,n = pooled(label,list(views[v]["strokes"]),spec["parts"])
             if n:
                 Image.fromarray(np.uint8(one==n)*255).save(a.output/f"{name}_{v}.png")
         if "side" in views:
-            parts[name]["rows"] = volume(labels,views,spec["parts"],a.tolerance,{v:inked(cfg,image) for v in labels})
+            parts[name]["rows"] = volume(labels,views,spec["parts"],a.tolerance,{v:inked({**cfg,**views[v]},image) for v in labels})
+    for group,pair in cfg.get("pairs",{}).items():
+        if set(pair)!={"R","L"} or pair["R"]==pair["L"]:
+            raise ValueError(f"{group}: label R and L independently")
+        for side,key in pair.items():
+            data = parts.get(key,{})
+            if "pair" in data or not any(data.get("visible",{}).values()):
+                raise ValueError(f"{key}: need independent visible pixels")
+            for field in ("volumes","leaning"):
+                if key in cfg.get(field,{}) and cfg[field][key]["parts"]!=[key]:
+                    raise ValueError(f"{key}: cannot replace independent edges with pooled edges")
+            data["pair"] = dict(group=group,side=side)
     (a.output/"parts.json").write_text(json.dumps(parts,indent=1),encoding="utf8")
+    from measured_design import record
+    record(a.output/"parts.json", a.strokes, a.strokes.parent/cfg["sheet"])
+
     for v,label in labels.items():
         l,t,r,b = views[v].get("crop",[0,0,label.shape[1],label.shape[0]])
         k = max(1,int(1400/max(r-l,b-t)))

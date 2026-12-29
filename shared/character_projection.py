@@ -42,6 +42,20 @@ def ownership(u,v,depth,labels,w,h):
     return x,y,valid,out,z
 
 
+def effective_views(item, available=("front","back","right","left"), parts_by_id=None):
+    """Views allowed to project onto a part when paint.views is omitted."""
+    opt = item.get("paint",{})
+    if "views" in opt:
+        return tuple(v for v in opt["views"] if v in available)
+    if "face" in item:
+        return ()
+    if item.get("kind")=="decal":
+        host = parts_by_id.get(item.get("host")) if parts_by_id is not None else None
+        if item.get("bone")=="head" or (isinstance(host,dict) and "face" in host):
+            return ()
+    return tuple(v for v in available if v not in ("front","back") or v not in item)
+
+
 def project(cloud, cfg, parts, paint, load, known=None):
     spec = cfg["projection"]
     if not any(k in spec for k in ("front","back","right","left")):
@@ -50,7 +64,7 @@ def project(cloud, cfg, parts, paint, load, known=None):
     h,w = img.shape[:2]
     def figure(picture, source):
         inside = picture[:,:,3]>127
-        if "background" in source:
+        if source.get("background"):
             inside &= np.abs(picture[:,:,:3].astype(float)-rgb(source["background"])).sum(2)>source.get("threshold",40)
         return inside
     raw = figure(img,spec)
@@ -112,6 +126,7 @@ def project(cloud, cfg, parts, paint, load, known=None):
     stats = {}
     axes = dict(front=(x-cx,z,n[:,2]),back=(cx-x,-z,-n[:,2]),
                 right=(-z,x,n[:,0]),left=(z,-x,-n[:,0]))
+    parts_by_id = {p["id"]:p for p in cfg["parts"]}
     for view in ("front","back","right","left"):
         if view not in spec: continue
         plan = spec[view]
@@ -123,7 +138,12 @@ def project(cloud, cfg, parts, paint, load, known=None):
             # A larger drawing of this side. Parts hide each other on the design's own grid, because on the larger
             # one the gaps between splats would let the parts behind show through.
             view_img = load(plan["image"],"RGBA")
-            view_raw = figure(view_img,plan)
+            bg_spec = dict(plan)
+            if "background" not in bg_spec and spec.get("background") and (view_img[...,3]>250).all():
+                bg_spec["background"] = spec["background"]
+                if "threshold" not in bg_spec and "threshold" in spec:
+                    bg_spec["threshold"] = spec["threshold"]
+            view_raw = figure(view_img,bg_spec)
             # Points are given as in the design: x and y from the front or back, depth and y from a side.
             side = {"front":(1,-cx),"back":(-1,cx),"right":(-1,0),"left":(1,0)}[view]
             turn = -1 if plan.get("flip") else 1
@@ -136,7 +156,12 @@ def project(cloud, cfg, parts, paint, load, known=None):
             valid &= (u>=0)&(u<=vw-1)&(v>=0)&(v<=vh-1)
             ix,iy = np.rint(u).astype(int).clip(0,vw-1),np.rint(v).astype(int).clip(0,vh-1)
         else:
-            view_img,view_raw = img,raw
+            view_img = img
+            if "background" in plan or "threshold" in plan:
+                bg_spec = {**{k:spec[k] for k in ("background","threshold") if k in spec},**plan}
+                view_raw = figure(img,bg_spec)
+            else:
+                view_raw = raw
             scale = plan.get("scale",1)
             if scale<=0 or plan.get("scale_y",1)<=0: raise ValueError("Invalid projection scale")
             u = plan["origin"]+dx*scale
@@ -150,7 +175,7 @@ def project(cloud, cfg, parts, paint, load, known=None):
             keep = area.get("keep",[]) if isinstance(area,dict) else []
             spared = np.array([any(fnmatchcase(p["id"],k) for k in keep) for p in cfg["parts"]],bool)[labels]
             valid &= spared | ~inpoly(area["poly"] if isinstance(area,dict) else area,u,v)
-        allowed = np.array([view in o.get("views",axes) for o in options])
+        allowed = np.array([view in effective_views(item,axes,parts_by_id) for item in cfg["parts"]])
         valid &= view_raw[iy,ix] & (owner[gy,gx]==labels) & paint & allowed[labels]
         if view=="front":
             for patch in cfg["parts"]:
@@ -160,6 +185,22 @@ def project(cloud, cfg, parts, paint, load, known=None):
                 pad = patch.get("mask_pad",1)
                 host = labels==parts[patch["host"]]["index"]
                 valid &= ~(host & (((x-px)/(rx+pad))**2+((y-py)/(ry+pad))**2<=1))
+        # A projected point must belong to this part in the source drawing,
+        # not just be the closest generated point to the virtual camera.
+        if "image" not in plan and any("observed_runs" in opt for opt in options):
+            source_view = "side" if view in ("left","right") else view
+            mask = np.zeros((h,w),bool)
+            for i,opt in enumerate(options):
+                if "observed_runs" not in opt:
+                    continue
+                own = np.flatnonzero(valid & (labels==i))
+                if not len(own):
+                    continue
+                mask.fill(False)
+                for row,start,end in opt["observed_runs"].get(source_view,[]):
+                    if 0<=row<h:
+                        mask[row,max(0,start):min(w,end)] = True
+                valid[own] &= mask[iy[own],ix[own]]
         margin = int(spec.get("margin",4))
         if margin<0: raise ValueError("Negative margin")
         # The rim of the drawn figure is mixed with the background: skip it, and never spread it to hidden sides.
@@ -225,7 +266,7 @@ def project(cloud, cfg, parts, paint, load, known=None):
             filled += int(ok.sum())
     cloud[:,6:9] = (np.clip(base,0,255)/255-.5)/.28209479
     own = [rgb(p["color"]).astype(float) if "color" in p else None for p in cfg["parts"]]
-    seen = [i for i,o in enumerate(options) if own[i] is not None and "hue" not in o and o.get("views")!=[] and direct[labels==i].any()]
+    seen = [i for i,(item,o) in enumerate(zip(cfg["parts"],options)) if own[i] is not None and "hue" not in o and effective_views(item,axes,parts_by_id) and direct[labels==i].any()]
     bleed = report(q,base,labels,[p["id"] for p in cfg["parts"]],own,seen)
     lost = {}
     for i,found in refused.items():

@@ -1,7 +1,7 @@
 """Tapered flat strands: hair locks, fringe, straps, laces and fingers. Image x, y and forward depth."""
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
-from scipy.interpolate import CubicSpline, PchipInterpolator
+from scipy.interpolate import PchipInterpolator
 from .texture_sampling import rgb
 
 ENDS = ("round","point","flat")
@@ -61,7 +61,7 @@ def surface_path(path, host, lift, side, thick=0., wide=0.):
     x,y = np.interp(s,seg,p[:,0]),np.interp(s,seg,p[:,1])
     if several and len(p)>2:
         # A lock is drawn as one curve through its points, without corners.
-        x,y = CubicSpline(seg,p,bc_type="natural")(s).T
+        x,y = PchipInterpolator(seg,p)(s).T
     guided = [getattr(h,"guide",False) for h in hosts]
     def beside(h, x, y):
         a,b = h.span(side,y)
@@ -125,7 +125,7 @@ def seen_twice(path, guide, below=(), thick=0.):
     if (np.diff(seg)<1e-8).any():
         raise ValueError("Repeated strand point")
     s = np.unique(np.r_[seg,np.linspace(0,seg[-1],25)])
-    c = CubicSpline(seg,p,bc_type="natural")(s) if len(p)>2 else p[0]+(p[1]-p[0])*(s/seg[-1])[:,None]
+    c = PchipInterpolator(seg,p)(s) if len(p)>2 else p[0]+(p[1]-p[0])*(s/seg[-1])[:,None]
     given = c[:,2].copy()
     for h in below:
         a,b = h.span("front",c[:,1])
@@ -219,7 +219,7 @@ def lock(spec, step, rng, hosts):
         raise ValueError("ends: two of round, point, flat")
     # Dense evaluation, then rings spaced along the outer surface so blunt tips stay covered.
     u = np.linspace(0,1,801)
-    line = CubicSpline(t,c,axis=0,bc_type="natural")(u) if len(c)>2 else c[0]+(c[1]-c[0])*u[:,None]
+    line = PchipInterpolator(t,c,axis=0)(u) if len(c)>2 else c[0]+(c[1]-c[0])*u[:,None]
     out = np.stack([np.interp(u,t,facing[:,k]) for k in range(3)],1)
     curve = lambda v: PchipInterpolator(knots,v)(u) if n>2 else np.interp(u,knots,v)
     s = np.r_[0,np.cumsum(np.linalg.norm(np.diff(line,axis=0),axis=1))]
@@ -266,6 +266,9 @@ def lock(spec, step, rng, hosts):
     section = spec.get("section","round")
     if section not in ("round","ridge"):
         raise ValueError("section: round, or ridge for a flat lock with a crest along its middle")
+    if "around" in spec and "section" not in spec:
+        # A band is as thick at its edges as in its middle, or the body comes through there.
+        section = "band"
     cup = float(spec.get("cup",0))
     if not -1<=cup<=1:
         raise ValueError("cup: -1..1, how far both sides rise toward face as a share of the half width")
@@ -276,6 +279,11 @@ def lock(spec, step, rng, hosts):
         """Height of the section over its flat middle, and its outward direction, both for a unit of half width."""
         if section=="round":
             return b[i]*si,np.stack([co*max(b[i],1e-6),si*max(a[i],1e-6)],1)
+        if section=="band":
+            # A flat band keeps full thickness to its edges; a cord narrower than it is thick stays round.
+            p = 2.+2.*np.clip(a[i]/max(b[i],1e-6)-1.,0.,1.)
+            high = (1-abs(co)**p)**(1/p)
+            return b[i]*np.sign(si)*high,np.stack([np.sign(co)*abs(co)**(p-1)*max(b[i],1e-6),np.sign(si)*high**(p-1)*max(a[i],1e-6)],1)
         # The crest is slightly rounded, so that light does not jump there.
         soft = np.sqrt(co**2+.03)
         top = np.sqrt(1.03)
@@ -365,13 +373,14 @@ def strands(item, step, rng, hosts):
     """Several locks in one part share a color, a bone and a layer."""
     keys = ("width","thickness","face","ends","grooves","groove_depth","edge","section","host","lift","side","outline","cup","line_width")
     common = {k:item[k] for k in keys if k in item}
-    given = [k for k in ("path","locks","around") if k in item]
+    from .repeat import mark
+    given = [k for k in ("path","locks","around","ring","frame","dot") if k in item]
     if len(given)!=1:
-        raise ValueError("strand: give one of path, locks or around")
+        raise ValueError("strand: give one of path, locks, around, ring, frame or dot")
     specs = item["locks"] if "locks" in item else [{given[0]:item[given[0]]}]
     if not specs:
         raise ValueError("strand: empty locks")
-    parts = [lock({**common,**spec},step,rng,hosts) for spec in specs]
+    parts = [lock(mark({**common,**spec}),step,rng,hosts) for spec in specs]
     q,n,along,angle,radius,crease,pitch,mass,line,side,half = [np.concatenate(v) for v in zip(*parts)]
     typical = float(np.percentile(radius,75))
     frame = dict(mass=mass,line=line,across=side,half=half,pitch=pitch,along=along,angle=angle,radius=radius,normal=n,active=np.ones(len(q),bool),

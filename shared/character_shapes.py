@@ -1,6 +1,7 @@
 """Character surface primitives in image x, y and forward depth."""
 import numpy as np
 from scipy.spatial.transform import Rotation
+from .bones import splats
 from .geometry import Profile
 from .cloth import cloth
 from .form import creases, planes
@@ -160,10 +161,26 @@ def facing_out(host, x, y, g):
     return out / np.linalg.norm(out, axis=1)[:, None]
 
 
+def decal_pixels(runs, x, y):
+    """Sheet coordinates are half-open pixel intervals, including holes."""
+    rows,left,right=np.asarray(runs,int).T
+    top,low=rows.min(),left.min()
+    mask=np.zeros((rows.max()-top+1,right.max()-low),bool)
+    for row,a,b in runs:
+        mask[row-top,a-low:b-low]=True
+    i,j=np.floor(y).astype(int)-top,np.floor(x).astype(int)-low
+    inside=(i>=0)&(j>=0)&(i<len(mask))&(j<mask.shape[1])
+    inside[inside]=mask[i[inside],j[inside]]
+    return inside
+
+
 def cover(it, x, y, clear):
-    """1 where a decal hides what lies below it, falling to 0 at its rim over twice the clearance."""
+    """1 where a decal hides what lies below it, falling to 0 at its rim over twice the clearance (at most 35% of its smaller radius)."""
     (cx, cy), (rx, ry) = it["center"], it["radii"]
-    k = ((1 - np.hypot((x - cx) / rx, (y - cy) / ry)) * min(rx, ry) / (2 * clear)).clip(0, 1)
+    if "decal_runs" in it:
+        return decal_pixels(it["decal_runs"],x,y).astype(float)
+    band = min(2 * clear, 0.35 * min(rx, ry))
+    k = ((1 - np.hypot((x - cx) / rx, (y - cy) / ry)) * min(rx, ry) / max(band, 1e-6)).clip(0, 1)
     return k * k * (3 - 2 * k)
 
 
@@ -197,6 +214,15 @@ def decal(it, step, rng, hosts):
     xs, ys = np.meshgrid(np.arange(cx - rx, cx + rx + g, g), np.arange(cy - ry, cy + ry + g, g))
     m = ((xs - cx) / rx) ** 2 + ((ys - cy) / ry) ** 2 <= 1
     x, y = xs[m] + rng.random(m.sum()) * g * .3, ys[m]
+    if "decal_runs" in it:
+        # Sample the measured intervals directly, including thin features outside the ellipse.
+        pitch=min(1.,g)
+        y=np.arange(cy-ry+pitch/2,cy+ry,pitch)
+        x=np.arange(cx-rx+pitch/2,cx+rx,pitch)
+        x,y=np.meshgrid(x,y)
+        keep=decal_pixels(it["decal_runs"],x,y)
+        x,y=x[keep],y[keep]
+        g=pitch
     # The grid is even as seen from the front. Where the host turns away, fill the stretched gaps between its points.
     side = lambda dx, dy: (host.front(x + dx, y + dy, False) - host.front(x - dx, y - dy, False)) / 2 / (dx + dy)
     nx, ny = (np.rint(np.hypot(1, side(*d))).astype(int) for d in ((g / 2, 0), (0, g / 2)))
@@ -206,12 +232,19 @@ def decal(it, step, rng, hosts):
         more += [np.c_[x[k] + g * u / i, y[k] + g * v / j] for u in range(i) for v in range(j) if u or v]
     if more:
         more = np.concatenate(more)
-        more = more[((more[:, 0] - cx) / rx) ** 2 + ((more[:, 1] - cy) / ry) ** 2 <= 1]
+        if "decal_runs" in it:
+            more=more[decal_pixels(it["decal_runs"],*more.T)]
+        else:
+            more = more[((more[:, 0] - cx) / rx) ** 2 + ((more[:, 1] - cy) / ry) ** 2 <= 1]
         x, y = np.r_[x, more[:, 0]], np.r_[y, more[:, 1]]
     # Lift follows the direction the skin faces. Moving points only toward the viewer makes a bump where the host turns away.
     q = np.c_[x, y, host.front(x, y)] + it["lift"] * facing_out(host, x, y, g)
-    return q, np.tile(rgb(it["color"]), (len(q), 1)), np.ones(len(q), bool)
-
+    colors=np.tile(rgb(it["color"]), (len(q), 1))
+    if "decal_runs" in it:
+        from PIL import Image
+        with Image.open(it["decal_sheet"]) as sheet:
+            colors=np.asarray(sheet.convert("RGB"))[y.astype(int),x.astype(int)].astype(float)
+    return q, colors, np.ones(len(q), bool)
 
 
 def domed(item, rows):
@@ -434,7 +467,13 @@ def shape(item, rows, step, rng, hosts, sections):
     """Points, colors, front side, paintable points and the surface frame (None for profile and decal)."""
     kind = item.get("kind","profile")
     paint = frame = None
-    if kind in ("profile","shell"):
+    if "bones" in item:
+        if kind not in ("profile","bones"): raise ValueError(item["id"]+": bones shape a profile or stand alone")
+        q,frame = splats(item,rows,step)
+        c = np.tile(rgb(item["color"]),(len(q),1))
+        fr = frame["normal"][:,2]>0
+        paint = np.ones(len(q),bool)
+    elif kind in ("profile","shell"):
         if kind=="shell":
             positive(item["thickness"])
             q,c,fr,paint = shell(dict(item,rows=rows),step,rng,sections)
@@ -449,6 +488,24 @@ def shape(item, rows, step, rng, hosts, sections):
             c = np.vstack((c,np.tile(rgb(item.get("cap_color",item["color"])),(len(cap),1))))
             fr = np.r_[fr,np.zeros(len(cap),bool)]
             paint = np.r_[paint,np.zeros(len(cap),bool)]
+    elif kind=="panel":
+        outside = np.asarray(item["samples"],float)
+        sign = 1 if item["side"]=="front" else -1
+        inside = outside-[0,0,sign*item["thickness"]]
+        q = np.vstack((outside,inside))
+        paint = np.arange(len(q))<len(outside)
+        fr = paint if sign==1 else ~paint
+        c = np.tile(rgb(item["color"]),(len(q),1)).astype(float)
+        c[~paint] *= .87
+        if item.get("side_walls"):
+            wall = np.asarray(item["side_walls"],float)
+            outer = wall[:,:3]
+            lining = wall[:,[3,1,2]]
+            q = np.vstack((q,outer,lining))
+            paint = np.r_[paint,np.ones(len(wall),bool),np.zeros(len(wall),bool)]
+            fr = np.r_[fr,np.zeros(2*len(wall),bool)]
+            tone = np.tile(rgb(item["color"]),(len(wall),1)).astype(float)
+            c = np.vstack((c,tone,tone*.87))
     elif kind=="cloth":
         q,c,fr,paint,frame,level = cloth(item,hosts[item["id"]],step)
         frame["level"] = level
