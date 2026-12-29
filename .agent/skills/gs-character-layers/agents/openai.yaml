@@ -1,0 +1,4 @@
+interface:
+  display_name: "GS Character Layers"
+  short_description: "Measure, plan and generate interchangeable 3DGS character parts"
+  default_prompt: "Use $gs-character-layers to build a character from measured design views."

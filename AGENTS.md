@@ -36,3 +36,31 @@ Run `python check_env.py` first to inspect environment readiness. See `docs/SETU
 - Never hardcode user-specific absolute paths or character-specific constants into scripts.
 - Keep all generated `.ply`, `.stl`, `.blend`, `.png`, `.gif`, `.mp4`, and temporary frames inside a gitignored `work/<character>/` directory.
 - When editing any file under `skills/`, run `python install_skills.py --sync-repo` to keep `.agents/skills/`, `.claude/skills/`, and `.agent/skills/` synchronized.
+
+## gs-character-layers のルール
+
+利用と改修では、次のルールを守る。
+
+### 利用するとき
+
+- 新しい `work/<character>/` に原画だけを置いて始める。以前の測定、素体、設定、生成物は使わない。
+- 計測 → 論理配置 → 生成 の順に進める。
+- 原画に見えている部分の数値は、必ず原画から測る。推論で決めない。
+- 推論は、パーツの特定、配置の決定、見えない部分の補完に使う。
+- 服や髪に隠れた素体など、見えない部分は推論と推定で作る。推定は、その原画の関節、見えている肌、服の輪郭、人体の構造をもとに、原画ごとに行う。
+- 図どうしが合わないときは正面図を優先し、厚みは側面図から取る。
+- 図だけで決まらない所は、解剖学とイラストレーションの知識で補完する。
+- 描かれているパーツはすべて作る。省く必要があるときは、先にユーザーに確認する。
+- 生成したモデルを個別に直さない。
+- 合否は、生成結果の画像を原画と比べて決める。
+
+### 改修するとき
+
+- 計測、論理配置、生成の処理を混ぜない。生成の処理で測定や配置の判断をしない。
+- 点は図に合わせて立体に配置する。配置した点を削る処理を入れない。
+- 特定のデザインの情報、キャラクター専用の処理を入れない。
+- 見えない部分を推定する処理は残す。推定した結果の値を固定して、どの原画にも一律に当てはめない。
+- 計測できるものは、ローカルモデルかスクリプトで処理し、エージェントの判断に頼らない。CPU で動くものを優先する。
+- 不合格の原因がどの工程にあるかを特定し、計画を立ててから直す。
+- 改修が終わってから生成する。確認は、新しい `work/<character>/` で計測からやり直す。
+- コードを変えたら、`SKILL.md` と `references/` の手順も同じ内容に直す。
