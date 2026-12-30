@@ -25,7 +25,7 @@ def compare(sheet, parts, builder, out, step):
             pic[m] = (220,30,30)
             if a==0 and b:
                 # Two views can disagree, as about the corners of a hem. What another view does show there is no mistake.
-                n = names[np.bincount(who[m]).argmax()-1]; q = parts[n]; x_,y_ = sheet.place(v,q["p"])
+                n = names[np.bincount(who[m]).argmax()-1]; q = builder.parts[n]; x_,y_ = sheet.place(v,q["p"])
                 c,r = np.clip(x_.astype(int),0,want.shape[1]-1),np.clip(y_.astype(int),0,want.shape[0]-1); on = m[r,c]
                 if on.any() and own(n) in sheet.id:
                     face = q["n"][on]; votes = []
@@ -47,10 +47,26 @@ def compare(sheet, parts, builder, out, step):
                 continue
             rows_ = np.flatnonzero(m.any(1)&h.any(1)); wide = lambda q: np.array([np.ptp(np.flatnonzero(q[y]))+1 for y in rows_])
             if len(rows_)<.5*m.any(1).sum(): wrong.append(f"side: {n} is mostly missing"); continue
-            a,b = wide(m),wide(h); d = float(np.median(b-a))
+            a,b = wide(m),wide(h); d = float(np.median(b-a)); span = lambda q,k: int(np.ptp(np.flatnonzero(q.any(k))))+1
+            if builder.role(n)["shape"]=="flare" and span(m,0)>span(m,1):
+                # A leaning plate is wider than high: one row up or down changes the width of a row much, although nothing is thicker. Its whole depth and height are compared.
+                lab,_ = nd.label(h,np.ones((3,3))); h = np.isin(lab,np.setdiff1d(lab[m],[0])) # Only what is joined to the drawn place. The same skin shows elsewhere too.
+                a = np.array([span(m,0)]); d = max((float(span(h,k)-span(m,k)) for k in (0,1)),key=abs)
             if abs(d)>max(2*builder.line+2,.1*np.median(a)): wrong.append(f"side: {n} is {abs(d):.0f} px too {'thick' if d>0 else 'thin'}, {np.median(a):.0f} px are drawn")
     Image.fromarray(np.concatenate(tiles,1)).save(out/"differences.png")
     return wrong
+
+
+def bare_head(parts, rows, file, zoom=4.):
+    """The head before hair and clothes are laid over it, from the front, 30 and 60 degrees and the side, with light from above in front.
+    The shape shows in the light, not in the drawn colors."""
+    from shared.gaussian_preview import _tile
+    p,n,rgb = (np.vstack([q[k] for q in parts]).astype(float) for k in ("p","n","rgb")); size = np.concatenate([np.full(len(q["p"]),q["step"]*.8*zoom) for q in parts]); y0,y1 = rows
+    keep = (p[:,1]>y0-5)&(p[:,1]<y1+5); p,n,rgb,size = p[keep],n[keep],rgb[keep],size[keep]; mid = (p.min(0)+p.max(0))/2; r = np.hypot(np.ptp(p[:,0]),np.ptp(p[:,2]))/2; out = []
+    for turn in np.radians((0,30,60,90)):
+        c,s = np.cos(turn),np.sin(turn); q = p-mid; x,ahead = q[:,0]*c-q[:,2]*s,q[:,0]*s+q[:,2]*c; light = .4+.6*np.clip((n[:,0]*s+n[:,2]*c)*.75-n[:,1]*.45,0,1)
+        out.append(np.asarray(_tile((int(2*r*zoom)//2*2,int((y1-y0)*zoom)//2*2,np.argsort(ahead,kind="stable")[::-1],(x+r)*zoom,(p[:,1]-y0)*zoom,size,np.clip(rgb*light[:,None],0,255),np.full(len(p),.98)))))
+    Image.fromarray(np.concatenate(out,1)).save(file)
 
 
 def beside(sheet, parts, file, rows=None, zoom=1., step=1.25, skip=()):

@@ -37,7 +37,7 @@ def target(path, count):
     return d
 
 
-def sections(p, edges, a, b, count=11, face=False, reach=None):
+def sections(p, edges, a, b, count=11, face=False, reach=None, solid=False):
     """Oval sections across a bone, read where the edges of the body cross the plane."""
     _,size,e,u,v = axes(dict(a=a,b=b))
     q = p-a; s = q@e/size
@@ -69,6 +69,9 @@ def sections(p, edges, a, b, count=11, face=False, reach=None):
         # Read sections stop short of a joint. The bone itself does not.
         first,last = out[0].copy(),out[-1].copy(); first[0],last[0] = 0,1
         out = np.vstack([first]*int(out[0,0]>0)+[out]+[last]*int(out[-1,0]<1))
+    if solid:
+        # Its flesh ends on a slant below the jaw. Above the last whole section it goes on into the head as thick as that.
+        i = int(out[:,2].argmax()); out[:i,1:] = out[i,1:]
     t,w,d,cu,cv = out.T
     return dict(t=t,w=w,d=d,cu=cu,cv=cv)
 
@@ -124,7 +127,10 @@ def main():
                 trunk = dict(torso=(.03,1.),hips=(0.,1.1)).get(n)
                 mine = edges[np.isin(owner[edges],[names.index(k) for k in (("torso","hips") if trunk else (n,))]).all(1)]
                 a,b = np.asarray(a,float),np.asarray(b,float)
-                limbs[n] = dict(a=a,b=b,**sections(p,mine,a,b,face=n=="head",reach=trunk))
+                if n.startswith("thigh"):
+                    # The flesh at the root of a thigh moves with the pelvis in the mesh, but it is thigh. Up to the middle of the body all of it counts.
+                    side = np.sign(b[0]); mine = edges[np.isin(owner[edges],[names.index(k) for k in (n,"hips","shin"+n[-2:])]).all(1)&(p[edges][...,0]*side>=-1e-6).all(1)]; trunk = (0.,1.)
+                limbs[n] = dict(a=a,b=b,**sections(p,mine,a,b,face=n=="head",reach=trunk,solid=n=="neck"))
             read.append((j,limbs,dict(chin=chin,ground=ground,head_width=np.ptp(head[:,0]))))
         (j,limbs,extra),(_,thin,_) = read
         extra["slim"] = {n:min(1.,float(np.sqrt(np.median(thin[n]["w"])*np.median(thin[n]["d"])/(np.median(limbs[n]["w"])*np.median(limbs[n]["d"]))))) for n in limbs}

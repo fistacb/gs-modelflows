@@ -19,7 +19,7 @@ p.add_argument("--comfy",type=Path,required=True)
 p.add_argument("--checkpoint",type=Path)
 p.add_argument("--device",choices=("cpu","cuda"),default="cpu")
 a = p.parse_args()
-sys.argv = [sys.argv[0]]+(["--cpu"] if a.device=="cpu" else [])
+sys.argv = [sys.argv[0],"--cpu"] if a.device=="cpu" else [sys.argv[0],"--force-fp32"] # The same precision on both. With half of it the regions fray.
 sys.path.insert(0,str(a.comfy.resolve()))
 import comfy.options
 comfy.options.enable_args_parsing()
@@ -89,15 +89,16 @@ def main():
                     k = torch.where(s>KEEP)[0]
                     if not len(k): continue
                     size = box[3]-box[1],box[2]-box[0]
-                    y = torch.nn.functional.interpolate(q["masks"][:,k].float(),size=size,mode="bicubic",align_corners=False)[0]>0
-                    for one,score in zip(y.cpu().numpy(),s[k].tolist()):
+                    y = torch.nn.functional.interpolate(q["masks"][:,k].float(),size=size,mode="bicubic",align_corners=False)[0]
+                    firm = ((y>1).flatten(1).sum(1)/(y>-1).flatten(1).sum(1).clamp(min=1)).tolist() # How much of the answer stays when the limit is moved, as in the mask generator of SAM.
+                    for one,score,stable in zip((y>0).cpu().numpy(),s[k].tolist(),firm):
                         if not one.any(): continue
                         full = np.zeros((b-t,r-l),bool); full[box[1]:box[3],box[0]:box[2]] = one
-                        masks.append(full); rows.append(dict(word=w,score=round(score,4),scope=label,box=list(box)))
+                        masks.append(full); rows.append(dict(word=w,score=round(score,4),stable=round(stable,4),scope=label,box=list(box)))
                 say(f"{name} {label}: {len(rows)} candidates")
-            search((0,0,*pic.size),words[name]["whole"],"whole")
-            for zoom in words[name].get("zooms",[]):
-                box = around(rows,masks,zoom["around"],pic.size)
+            if words.get(name,{}).get("whole"): search((0,0,*pic.size),words[name]["whole"],"whole")
+            for zoom in words.get(name,{}).get("zooms",[]):
+                box = zoom.get("box") or around(rows,masks,zoom["around"],pic.size) # A box is where an agent saw it.
                 if box: search(box,zoom["words"],"+".join(zoom["around"]))
             np.savez_compressed(a.out/f"{name}.npz",bits=np.packbits(np.array(masks,bool).reshape(len(masks),b-t,r-l),axis=2))
             found[name] = rows

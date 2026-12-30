@@ -1,12 +1,7 @@
-"""Turn placed parts into splats. Every shape is first a volume, so it has no gaps, and its surface is read off after.
+"""The drawing as a table of pixels with an owner each, and shapes as volumes on a grid. No splat is laid here.
 
 Coordinates are sheet pixels: X to the viewer's right from the middle of the front view, Y down the sheet,
 Z toward the viewer. All views share Y, so a row of one view is the same height in every other.
-
-- layered: one oval per row. Its sides come from the front and back view, its front and back from the side view.
-           It always holds the parts inside it with some air, and each view cuts away what it shows to be open.
-- inflate: an outline of one view, as thick everywhere as it is wide there.
-- brim:    a sheet between the foot of a hat and its outer edge, a closed curve in the front view.
 """
 import numpy as np
 from scipy import ndimage as nd
@@ -17,12 +12,12 @@ VIEWS = ("front","side","back")
 class Sheet:
     """The drawing with an owner for every pixel and the axes that place its views in space."""
     def __init__(self, image, owner, names, axes, hides, alien=None):
-        self.alien,self.skin = alien or {},[]
+        self.alien,self.skin,self.flares,self.skull,self.grown = alien or {},[],[],{},{}; self.borders = {}
         self.image,self.owner,self.names = {v:np.asarray(q,float) for v,q in image.items()},owner,list(names)
-        self.axes,self.hides = axes,hides  # hides[a,b]: part a is drawn over part b
+        self.axes = axes; self.hides = hides if isinstance(hides,dict) else {v:hides for v in owner}  # hides[view][a,b]: part a is drawn over part b in that view
         self.id = {n:i+1 for i,n in enumerate(self.names)}
         self.facing = axes["side"]["facing"] if "side" in axes else -1
-        self.fields,self.inks,self.hems,self.spread,self.slack = {},{},{},None,2.
+        self.fields,self.inks,self.spread = {},{},None; self.line = 1. # How wide the drawn line is. Whoever measured it writes it here.
         # Signed distance to the outline of the whole figure. Nothing at all can lie on the background.
         self.solid = {v:nd.distance_transform_edt(np.pad(o>0,1))[1:-1,1:-1]-nd.distance_transform_edt(np.pad(o==0,1,constant_values=True))[1:-1,1:-1] for v,o in owner.items()}
 
@@ -47,10 +42,29 @@ class Sheet:
     def seen(self, view, name): return view in self.owner and (self.owner[view]==self.id[name]).any()
 
     def allowed(self, view, name, inner=()):
-        """Pixels where the part may lie: its own, and those of parts drawn over it. Everything else proves a gap."""
+        """Pixels where the part may lie: its own, and those of parts that are not known to lie behind it. The paper, and what lies behind it, prove a gap."""
         own = self.id[name]-1
-        ok = np.array([False]+[n==name or (self.hides[i,own] and n not in inner) for i,n in enumerate(self.names)])
-        return ok[self.owner[view]]
+        # What grows out of it, as a brim out of its crown, shares a real edge with it and still covers the rest of it.
+        ok = np.array([False]+[n==name or n in self.grown.get(name,()) or (not self.hides[view][own,i] and n not in inner) for i,n in enumerate(self.names)])
+        return ok[self.owner[view]]&~self.behind(view,name)
+
+    def behind(self, view, name):
+        """Pixels of a brim that show left and right of a part in the same row. A brim runs all around, so that is its far side."""
+        o = self.owner[view]; own = o==self.id[name]; out = np.zeros(o.shape,bool); x = np.arange(o.shape[1])[None]; there = own.any(1)
+        lo,hi = np.where(own,x,o.shape[1]).min(1),np.where(own,x,-1).max(1)
+        if view=="side":
+            # From the side a brim covers what hangs below its near half. In a column where nothing of the part comes out below, its far half is seen past the part.
+            below = np.logical_or.accumulate(own[::-1],0)[::-1]
+            for n in self.flares:
+                if n==name or n not in self.id or n in self.grown.get(name,()): continue
+                # Its near half hides all that it hangs over. Where hair or face shows above a pixel of the brim, that pixel is its far half as well.
+                under = np.r_[False,[bool(self.hides[view][self.id[n]-1,i]) or k==name for i,k in enumerate(self.names)]]; above = np.logical_or.accumulate(under[o],0)
+                out |= (o==self.id[n])&(~below|above)&there[:,None]
+            return out
+        for n in self.flares:
+            if n==name or n not in self.id: continue
+            q = o==self.id[n]; both = there&(q&(x<lo[:,None])).any(1)&(q&(x>hi[:,None])).any(1); out |= q&both[:,None]
+        return out&~self.skull[view] if view in self.skull else out # Over the head it is the near half: the hair goes on below it.
 
     def stray(self):
         """How far front and back usually disagree about the same edge, in pixels, over all parts that both show."""
@@ -59,7 +73,7 @@ class Sheet:
             for n in self.names:
                 if "back" not in self.owner or not self.seen("front",n) or not self.seen("back",n): continue
                 ys = range(self.owner["front"].shape[0]); q = np.concatenate([abs(edge(self,("front",),n,ys,k)-edge(self,("back",),n,ys,k)) for k in (0,1)])
-                if np.isfinite(q).sum()>5: d.append(np.nanmedian(q))
+                if np.isfinite(q).any(): d.append(np.nanmedian(q))
             self.spread = float(np.median(d)) if d else 0.
         return self.spread
 
@@ -69,8 +83,7 @@ class Sheet:
         if key not in self.fields:
             ok = self.allowed(view,name,inner)
             y,x = np.nonzero(self.owner[view]==self.id[name])
-            d = nd.distance_transform_edt(np.pad(ok,1))[1:-1,1:-1]-nd.distance_transform_edt(~np.pad(ok,1))[1:-1,1:-1]
-            self.fields[key] = np.where(d>0,d-.5,d+.5)
+            self.fields[key] = evened(ok,self.line)
         return self.fields[key]
 
     def look(self, table, view, p, order=1):
@@ -88,13 +101,28 @@ class Sheet:
             box = slice(max(0,y.min()-pad),y.max()+pad+1),slice(max(0,x.min()-pad),x.max()+pad+1)
             m = own[box]; deep = nd.distance_transform_edt(np.pad(m,1))[1:-1,1:-1]
             # Against another part the drawn line may lie on either side of the border, so more of it is left out there.
-            over = np.r_[False,self.hides[:,self.id[name]-1]][self.owner[view][box]]
+            over = np.r_[False,self.hides[view][:,self.id[name]-1]][self.owner[view][box]]
             if name not in self.skin: over = over|np.isin(self.owner[view][box],[self.id[n] for n in self.skin]) # Skin shines through at the tips of hair.
             if view in self.alien: over = over|(self.alien[view][box]&m)
             cover = nd.distance_transform_edt(np.pad(~over,1,constant_values=True))[1:-1,1:-1]
-            core = (deep>line+1)&(cover>2*(line+1)+1)
-            if core.sum()<.2*m.sum(): core = deep>=min(line,np.quantile(deep[m],.6))
+            # Where a part is so thin that hardly anything lies clear of the lines, the fifth of it that lies clearest gives the color.
+            clear = np.minimum(deep/(line+1),cover/(line+2)); core = m&(clear>=min(np.nextafter(1,2),np.quantile(clear[m],.8)))
             pic = self.image[view][box]
+            # The line is not everywhere as thin as usual. Near an edge, what is closer in tone to that line than to the surface beside it is still line.
+            tone = pic.mean(-1); rim = m&(deep<=line)
+            if rim.any() and core.any():
+                wide = int(4*(line+1))+1; calm = nd.rank_filter(np.where(core,tone,np.median(tone[core])),wide*wide//4,size=wide); dark = float(np.median(tone[rim]))
+                off = (calm>dark)&(tone<(calm+dark)/2); blank = self.owner[view]==0
+                if blank.any(): # Nor is the paper, which mixes into the pixels at a tip.
+                    # Mixed with paper a color comes closer to it and loses its hue alike. A bright trim is as bright, but keeps a hue of its own.
+                    paper = np.median(self.image[view][blank],axis=0); gone = np.linalg.norm(pic-paper,axis=-1); hue = np.ptp(pic-paper,axis=-1); off |= (gone<np.median(gone[core])/2)&(hue<np.median(hue[core])/2)
+                # The pixel next to the line is half line, also where a bright trim makes it lighter than the cloth. Such a mixed color is not carried on.
+                near_ = nd.binary_dilation(off&m)&m; off |= near_&(tone<nd.maximum_filter(np.where(m,tone,0),3)-(calm-dark)/4)
+                clean = core&~((deep<=4*(line+1))&off)
+                if clean.any(): core = clean
+                # That margin is wide enough for any line. What lies in it and is no line, such as a bright trim along the edge, is a color of the part.
+                # Next to the paper the line itself is half paper, and as bright as a trim.
+                clear_ = nd.distance_transform_edt(~blank)[box]>line+1 if blank.any() else True; core = core|(m&(deep>1)&(cover>1)&~off&clear_)
             _,(j,i) = nd.distance_transform_edt(~core,return_indices=True)
             full = pic[j,i]
             # Copied colors run in streaks away from the edge. They are smoothed the further they are carried.
@@ -144,54 +172,13 @@ class Volume:
         box = np.s_[i[1]:j[1],i[2]:j[2],i[0]:j[0]]
         np.maximum(self.v[box],np.clip(.5+(grow-away)/(2*self.h),0,1),out=self.v[box])
 
-    def surface(self, step, soft=1., where=None):
-        """Points where the volume passes one half, with outward normals. where(points) tells the stretch of the
-        surface that belongs to the part, such as that between its two ends. Points are laid there only."""
-        v = nd.gaussian_filter(np.pad(self.v,3),soft) if soft else np.pad(self.v,3)
-        out = []
-        for k in range(3):
-            a = np.moveaxis(v,k,0); lo,hi = a[:-1],a[1:]
-            i = np.nonzero((lo>=.5)!=(hi>=.5))
-            t = (.5-lo[i])/(hi[i]-lo[i])
-            q = list(i); q[0] = q[0]+t; q.insert(k,q.pop(0))
-            out.append(np.stack(q,-1))
-        q = np.vstack(out)
-        if where is not None: q = q[where((q[:,[2,0,1]]-3)*self.h+self.low)]
-        if not len(q): raise ValueError("a part came out empty")
-        slope = [np.gradient(v,axis=k) for k in range(3)]
-        look = lambda q: np.stack([nd.map_coordinates(g,q.T,order=1) for g in slope],-1)
-        n = look(q); m = int(np.ceil(1.5*self.h/step))
-        if m>1:
-            # A coarse grid crosses the surface too seldom. More points are laid beside each and moved onto the surface.
-            e = unit(n); a = unit(np.cross(e,np.eye(3)[abs(e).argmin(1)])); c = np.cross(e,a); d = (np.arange(m)+.5)/m-.5
-            q = (q[:,None]+(d.repeat(m)[None,:,None]*a[:,None]+np.tile(d,m)[None,:,None]*c[:,None])).reshape(-1,3)
-            for _ in range(2):
-                n = look(q); q = q-n*((nd.map_coordinates(v,q.T,order=1)-.5)/np.maximum((n*n).sum(1),1e-3))[:,None].clip(-1,1)
-            n = look(q); ok = abs(nd.map_coordinates(v,q.T,order=1)-.5)<.1; q,n = q[ok],n[ok]
-        q = (q-3)*self.h
-        p = np.stack([q[:,2],q[:,0],q[:,1]],-1)+self.low; n = -unit(np.stack([n[:,2],n[:,0],n[:,1]],-1))
-        return thin(p,n,step)
-
-
-def thin(p, n, step):
-    """One point per cell of the surface, at the middle of those that fell into it."""
-    key = np.floor(p/step).astype(np.int64)
-    # Two sides of a thin sheet stay apart.
-    side = (n*[1,1.01,1.02]).sum(1)>0
-    key -= key.min(0); size = key.max(0)+1
-    key = ((key[:,0]*size[1]+key[:,1])*size[2]+key[:,2])*2+side # One number per cell is much faster to sort than a row.
-    _,i,c = np.unique(key,return_inverse=True,return_counts=True); i = i.ravel()
-    mean = lambda q: np.stack([np.bincount(i,q[:,k]) for k in range(3)],-1)/c[:,None]
-    return mean(p),unit(mean(n))
-
-
 def fill_gaps(t, value, known, ends=(None,None)):
     """Known values joined smoothly. Past the last known one the curve runs to the given end, or stays level."""
     x,y = list(t[known]),list(value[known])
     if not x: return None
     if ends[0] is not None and x[0]>t[0]: x.insert(0,t[0]); y.insert(0,ends[0])
     if ends[1] is not None and x[-1]<t[-1]: x.append(t[-1]); y.append(ends[1])
-    if len(x)<3: return np.interp(t,x,y)
+    if len(x)<2: return np.full(len(t),float(y[0]))
     from scipy.interpolate import PchipInterpolator
     return PchipInterpolator(x,y)(np.clip(t,x[0],x[-1]))
 
@@ -207,7 +194,17 @@ def runs(sheet, view, name, y):
     ids = [sheet.id[n] for n in ([name] if isinstance(name,str) else name)]
     row = o[y]; own = np.flatnonzero(np.isin(row,ids))
     if not len(own): return []
-    over = np.r_[False,sheet.hides[:,np.array(ids)-1].all(1)]; over[ids] = False
+    over = np.r_[False,sheet.hides[view][:,np.array(ids)-1].all(1)]
+    # The border to a brim is the slanted foot of a crown. It is no left or right end of it.
+    over[[sheet.id[k] for n in ([name] if isinstance(name,str) else name) for k in sheet.grown.get(n,())]] = True; over[ids] = False
+    far = np.zeros(len(row),bool)
+    if view=="side":
+        for n in ([name] if isinstance(name,str) else name): far |= sheet.behind(view,n)[y]
+    else:
+        for n in sheet.flares:
+            k = sheet.id[n]
+            if k not in ids and (row[:own[0]]==k).any() and (row[own[-1]+1:]==k).any(): far |= row==k # As behind() does.
+        if view in sheet.skull: far &= ~sheet.skull[view][y]
     out = []
     # A piece one pixel wide is a crumb of the border, not a shape.
     for q in np.split(own,np.flatnonzero(np.diff(own)>1)+1):
@@ -216,25 +213,61 @@ def runs(sheet, view, name, y):
     done = []
     for a,b in out:
         if b-a<2: continue
-        seen = [not (0<=x<len(row)) or not over[row[x]] for x in (a-1,b)]
+        seen = [not (0<=x<len(row)) or not over[row[x]] or far[x] for x in (a-1,b)]
         c = sheet.across(view,np.array([a,b],float))
         done.append((c[0],c[1],*seen) if c[0]<c[1] else (c[1],c[0],*seen[::-1]))
     return sorted(done)
 
 
+def evened(mask, line):
+    """Distance to the border of a mask, positive inside, without the steps that pixels make along a slanting edge.
+    The edge lies somewhere within the drawn line, so it moves by half of the width of that at most. A thin tip loses no more than that either."""
+    d = signed(mask); wide = max(line,1.); block = np.ones((int(np.ceil(wide))+1,)*2,bool)
+    # What is thinner than the line, a tip or a gap, stays whole. Otherwise a strand would fall to pieces.
+    pad = len(block); thin,gap = (q&~nd.binary_opening(np.pad(q,pad,mode="edge"),block)[pad:-pad,pad:-pad] for q in (d>0,d<0)); return d+np.clip(nd.gaussian_filter(d,wide)-d,np.where(thin,0,-wide/2),np.where(gap,0,wide/2))
+
+
+def signed(mask):
+    """Distance to the border of a mask in pixels, positive inside."""
+    d = nd.distance_transform_edt(np.pad(mask,1))[1:-1,1:-1]-nd.distance_transform_edt(~mask); return np.where(d>0,d-.5,d+.5)
+
+
+def borders(sheet, view, name):
+    """What the picture shows of both ends of a part, row by row, [row, end, (where it lies in space, what lies beyond it as a number of the
+    regions, the column of that pixel, whether that is the far half of a brim)]. Whether something hides the rest there is not said here."""
+    o = sheet.owner[view]; me = sheet.id[name]; out = np.full((len(o),2,4),np.nan); far = np.zeros(o.shape,bool); own = o==me
+    if view=="side": far = sheet.behind(view,name)
+    else:
+        for n in sheet.flares:
+            for y in np.flatnonzero(own.any(1)):
+                x = np.flatnonzero(own[y]); k = sheet.id[n]
+                if k!=me and (o[y,:x[0]]==k).any() and (o[y,x[-1]+1:]==k).any(): far[y] |= o[y]==k # As behind() does.
+    for y in np.flatnonzero(own.any(1)):
+        x = np.flatnonzero(own[y]); gaps = [q for q in np.flatnonzero(np.diff(x)>1) if (o[y,x[q]+1:x[q+1]]==0).any()]
+        # A piece one pixel wide is a crumb of the border, not a shape.
+        pieces = [(a,b) for a,b in zip(x[[0]+[q+1 for q in gaps]],x[gaps+[len(x)-1]]+1) if b-a>=2]
+        if not pieces: continue
+        ends = [(pieces[0][0],pieces[0][0]-1),(pieces[-1][1],pieces[-1][1])]; at = [float(sheet.across(view,float(q[0]))) for q in ends]
+        for k,i in enumerate((0,1) if at[0]<at[1] else (1,0)):
+            c = ends[i][1]; inside = 0<=c<o.shape[1]; out[y,k] = at[i],o[y,c] if inside else 0,c,inside and far[y,c]
+    return out
+
+
 def edge(sheet, views, name, ys, k, least=False):
-    """One end of the part in every row, from the first of the views that really shows it.
+    """One end of the part in every row, from the first of the views that really shows it: what lies beyond it is not drawn over the part.
     least: also how far the part is seen to reach at any rate, where something may hide the rest."""
-    value,seen = np.full(len(ys),np.nan),np.full(len(ys),np.nan)
+    value,seen = np.full(len(ys),np.nan),np.full(len(ys),np.nan); ys = np.asarray(ys,int)
     for v in views:
         if v not in sheet.owner: continue
-        for i,y in enumerate(ys):
-            if np.isfinite(value[i]) and not least: continue
-            r = runs(sheet,v,name,int(y))
-            if not r: continue
-            e = r[0] if k==0 else r[-1]
-            if e[2+k] and np.isnan(value[i]): value[i] = e[k]
-            seen[i] = e[k] if np.isnan(seen[i]) else (min if k==0 else max)(seen[i],e[k])
+        if (v,name) not in sheet.borders: sheet.borders[v,name] = borders(sheet,v,name)
+        q = sheet.borders[v,name]; i = np.flatnonzero((ys>=0)&(ys<len(q))); i = i[np.isfinite(q[ys[i],k,0])]
+        if not len(i): continue
+        at,met,col,far = q[ys[i],k].T; over = np.r_[False,sheet.hides[v][:,sheet.id[name]-1]]
+        # The border to a brim is the slanted foot of a crown. It is no left or right end of it.
+        over[[sheet.id[n] for n in sheet.grown.get(name,())]] = True; over[sheet.id[name]] = False; far = far>0
+        if v in sheet.skull: far &= ~sheet.skull[v][ys[i],np.clip(col.astype(int),0,sheet.skull[v].shape[1]-1)]
+        real = ~over[met.astype(int)]|far; new = real&np.isnan(value[i]); value[i[new]] = at[new]
+        seen[i] = (np.fmin if k==0 else np.fmax)(seen[i],at)
     return (value,seen) if least else value
 
 
@@ -280,35 +313,10 @@ def swell(mask):
     return out
 
 
-def inflate(sheet, view, mask, middle, step, thick=None, flat=1., fine=2):
-    """A round body behind an outline. middle is the depth of its centre at every pixel, thick a limit on its half depth."""
-    y,x = np.nonzero(mask); pad = 3
-    box = np.s_[max(0,y.min()-pad):y.max()+pad+1,max(0,x.min()-pad):x.max()+pad+1]
-    m = nd.zoom(np.pad(mask[box],0).astype(float),fine,order=1,mode="grid-constant",grid_mode=True)
-    m = nd.gaussian_filter(m,fine*.6)>.5
-    if not m.any(): raise ValueError("a part is too small to shape")
-    half = swell(m)/fine*flat
-    if thick is not None: half = thick*np.tanh(half/thick)
-    rows,cols = np.indices(m.shape)
-    px,py = box[1].start+(cols+.5)/fine,box[0].start+(rows+.5)/fine
-    c = np.full(m.shape,float(middle)) if np.isscalar(middle) else nd.map_coordinates(middle,[py-.5,px-.5],order=1,mode="nearest")
-    across = sheet.across(view,px)
-    out = []
-    dy,dx = (np.gradient(half,1/fine,axis=k) for k in (0,1))
-    my,mx = (np.gradient(c,1/fine,axis=k) for k in (0,1))
-    way = 1 if view=="front" else -1 if view=="back" else sheet.facing
-    for s in (1,-1):
-        n = np.stack([-(s*dx+mx)*s*way,-(s*dy+my)*s,np.full(half.shape,float(s))],-1)[m]
-        depth = (c+s*half)[m]
-        p = np.stack([across[m],py[m],depth],-1)
-        if view=="side": p,n = p[:,[2,1,0]],n[:,[2,1,0]]
-        out.append(thin(p,unit(n),step))
-    return np.vstack([q for q,_ in out]),np.vstack([q for _,q in out])
-
-
-def paint(sheet, name, p, n, line, only=None, side=None):
-    """Colors from every view that shows the part, the one looking straight at a point first."""
-    near = -sheet.facing
+def paint(sheet, name, p, n, line, only=None, side=None, row=None):
+    """Colors from every view that shows the part, the one looking straight at a point first. Front and back come before the side:
+    the front is what the figure is compared with. They give way where one of their pixels would be spread over more than the width of a drawn line."""
+    near = -sheet.facing; least = 1/max(line,2**.5); behind = (least/(1-least**2)**.5)**6
     total = np.zeros((len(p),3)); weight = np.zeros(len(p))
     for view in sheet.views():
         if only and view not in only: continue
@@ -317,12 +325,12 @@ def paint(sheet, name, p, n, line, only=None, side=None):
         box,full,own = got
         face = n[:,2] if view=="front" else -n[:,2] if view=="back" else abs(n[:,0])
         x,y = sheet.place(view,p)
-        if name in sheet.hems: y = sheet.hems[name](view,x,y)
+        if row: y = row(view,p)
         at = [np.clip(y-.5-box[0].start,0,full.shape[0]-1),np.clip(x-.5-box[1].start,0,full.shape[1]-1)]
         color = np.stack([nd.map_coordinates(full[...,k],at,order=1) for k in range(3)],-1)
         shown = nd.map_coordinates(own.astype(float),[y-.5,x-.5],order=1,mode="constant")
         w = np.clip(face,1e-3,1)**6*(.05+shown)
-        if view=="side": w = w*np.where(p[:,0]*near>=0,1.,.7)
+        if view=="side": w = w*np.where(p[:,0]*near>=0,1.,.7)*behind
         total += w[:,None]*color; weight += w
     if not weight.any(): raise ValueError(f"{name}: no view shows its color")
     return total/weight[:,None]

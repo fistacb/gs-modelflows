@@ -1,0 +1,443 @@
+{
+ "about": "Every comparison by size that decides which way the scripts go, by the reason why it is needed. None of them tells how a certain garment is made. checks.py refuses any other.",
+ "reasons": {
+  "bounds": "inside of the picture, the rows or the list, or between the two ends of a stretch",
+  "enough": "the calculation needs that many values, or a value above zero, or it has no answer",
+  "side": "left or right, front or back, up or down",
+  "order": "which of two comes first, lies nearer, is larger or has more pixels",
+  "step": "a step of the calculation: the search goes on until it has met its end",
+  "published": "a threshold that the author of the model published, or one half for a model that answers yes or no",
+  "exact": "finer than what is measured can tell: the width of the drawn line, one answer of SAM 3, or the distance of two splats"
+ },
+ "conditions": {
+  "order": {
+   "draft.py": {
+    "regions": [
+     "2 * (owner == i + 1).sum() < k['mask'].sum()"
+    ]
+   },
+   "gauge.py": {
+    "clearance": [
+     "share > 0.5"
+    ],
+    "front": [
+     "0 < three[j] <= known",
+     "three[k] <= known"
+    ],
+    "other_half": [
+     "(ring & near).sum() > ring.sum() / 2"
+    ]
+   },
+   "place.py": {
+    "around_axis": [
+     "np.median(a + b) > top + low"
+    ],
+    "attached": [
+     "max(share) > 0"
+    ],
+    "body_config": [
+     "(far, ys.max() - ys.min()) < best[:2]"
+    ],
+    "confine": [
+     "far[ok[-1]] < long_"
+    ],
+    "describe": [
+     "a >= b",
+     "i > j",
+     "layer[m] < layer[n]",
+     "total > 0",
+     "y[-1] >= end[-1] - (end[-1] - max((s[3][1] for s in chains['leg']))) / 2"
+    ],
+    "inside": [
+     "roles[base(n)]['layer'] < r['layer']"
+    ],
+    "openings": [
+     "self.role(n)['layer'] < self.role(name)['layer']"
+    ],
+    "profile": [
+     "shared > 0",
+     "shared > best[0]"
+    ],
+    "rows": [
+     "hid < 0"
+    ]
+   },
+   "mesh.py": {
+    "__init__": [
+     "a < b"
+    ],
+    "wrap": [
+     "j <= i"
+    ]
+   },
+   "make.py": {
+    "below": [
+     "a['parts'][k]['layer'] < q['layer']"
+    ],
+    "closed_hand": [
+     "solid.radius(m)[0].max() ** 2 / m.sum() > best[1]"
+    ],
+    "fit": [
+     "len(main) < len(inner)"
+    ],
+    "measure": [
+     "girl > boy",
+     "i > j",
+     "np.isin(rim, mine).sum() > (rim == host).sum()"
+    ]
+   },
+   "label.py": {
+    "named": [
+     "win[i] > 0"
+    ]
+   }
+  },
+  "published": {
+   "draft.py": {
+    "regions": [
+     "firm(q) >= SURE",
+     "q['score'] >= SURE",
+     "same(k['mask'], m) >= SURE"
+    ],
+    "words": [
+     "s >= SAID"
+    ]
+   },
+   "label.py": {
+    "name_views": [
+     "get(best, *words) >= 0.35",
+     "get(k, 'no_humans') < 0.5"
+    ],
+    "named": [
+     "q['score'] >= SURE"
+    ]
+   },
+   "make.py": {
+    "measure": [
+     "boy >= drafts.SAID",
+     "girl >= drafts.SAID"
+    ]
+   }
+  },
+  "exact": {
+   "draft.py": {
+    "regions": [
+     "nd.distance_transform_edt(np.pad(lab == j + 1, 1)).max() >= cell",
+     "nd.distance_transform_edt(np.pad(lab[s] == i + 1, 1)).max() < cell"
+    ],
+    "thick": [
+     "2 * d >= cell"
+    ]
+   },
+   "gauge.py": {
+    "front": [
+     "len(q) >= line",
+     "min((deep[around_][owner[around_] == i].max(initial=0) for i in three if i)) < line + 1"
+    ],
+    "nearest": [
+     "far(k) <= reach"
+    ]
+   },
+   "place.py": {
+    "body": [
+     "most <= self.step",
+     "out_ > self.step"
+    ],
+    "head": [
+     "inside_[m].min() <= self.line + 1"
+    ],
+    "sections_of": [
+     "wide <= self.step"
+    ]
+   },
+   "mesh.py": {
+    "over": [
+     "lack > 0.05 * size"
+    ]
+   },
+   "make.py": {
+    "fit": [
+     "left > size / 2"
+    ],
+    "line_width": [
+     "level[k] > (calm + dark) / 2"
+    ],
+    "measure": [
+     "nd.distance_transform_edt(np.pad(lab[box] == i, 1)).max() < cell / 2",
+     "nd.distance_transform_edt(np.pad(m, 1)).max() < 2 * cell"
+    ]
+   }
+  },
+  "enough": {
+   "draft.py": {
+    "regions": [
+     "owner > 0"
+    ]
+   },
+   "gauge.py": {
+    "around": [
+     "q[0] > 0"
+    ],
+    "follow": [
+     "len(points) < 2"
+    ],
+    "iris": [
+     "a.shape[0] < 2",
+     "a.shape[1] < 4"
+    ],
+    "one_feature": [
+     "len(q) < 2"
+    ]
+   },
+   "label.py": {
+    "name_views": [
+     "len(left) > 1"
+    ]
+   },
+   "joints.py": {
+    "complete": [
+     "len(y) > 1"
+    ],
+    "drawn_wrists": [
+     "np.linalg.norm(way) > 0"
+    ],
+    "raster": [
+     "len(v) > 1"
+    ]
+   },
+   "place.py": {
+    "blend": [
+     "scale > 0"
+    ],
+    "body_config": [
+     "whole(g) >= 3"
+    ],
+    "drawn_neck": [
+     "q[1] > q[0]"
+    ],
+    "fit_body": [
+     "shows < 3"
+    ],
+    "head": [
+     "close <= 0",
+     "g(deep_) > 0"
+    ],
+    "sections_of": [
+     "j0 > 0"
+    ],
+    "sockets": [
+     "len(keep) < 2"
+    ],
+    "tapers": [
+     "len(q) < 2"
+    ],
+    "level_arm": [
+     "np.diff(a) <= 0",
+     "np.diff(b) <= 0"
+    ]
+   },
+   "solid.py": {
+    "add": [
+     "min((b - a for (a, b) in zip(i, j))) <= 1"
+    ],
+    "fill_gaps": [
+     "len(x) < 2"
+    ],
+    "oval": [
+     "b - a < 0.5"
+    ],
+    "runs": [
+     "b - a < 2"
+    ],
+    "borders": [
+     "b - a >= 2"
+    ]
+   },
+   "make.py": {
+    "measure": [
+     "data['side']['owner'] > 0"
+    ],
+    "named": [
+     "len(set(names)) < len(names)"
+    ]
+   }
+  },
+  "side": {
+   "gauge.py": {
+    "beyond": [
+     "step < 0"
+    ],
+    "clearance": [
+     "way > 0"
+    ]
+   },
+   "place.py": {
+    "describe": [
+     "at_ < 2"
+    ],
+    "drawn_limbs": [
+     "sheet.facing < 0"
+    ],
+    "far_limbs": [
+     "axes['side'].get('facing', -1) < 0"
+    ],
+    "hand": [
+     "thumb > 0"
+    ],
+    "hiding": [
+     "facing < 0"
+    ],
+    "level_arm": [
+     "near < 0"
+    ],
+    "sections": [
+     "sign > 0"
+    ],
+    "sideways": [
+     "self.sheet.facing < 0"
+    ],
+    "split": [
+     "facing < 0"
+    ],
+    "strips": [
+     "beyond[0] < inside_[0]"
+    ],
+    "table_of": [
+     "axes[v]['facing'] < 0"
+    ]
+   },
+   "solid.py": {
+    "runs": [
+     "c[0] < c[1]"
+    ],
+    "borders": [
+     "at[0] < at[1]"
+    ]
+   },
+   "make.py": {
+    "measure": [
+     "np.nonzero(m)[1].mean() < np.nonzero((data['side']['owner'] > 0) & rows_[:, None])[1].mean()"
+    ],
+    "divide": [
+     "axes['side']['facing'] < 0"
+    ]
+   }
+  },
+  "bounds": {
+   "gauge.py": {
+    "clearance": [
+     "0 <= k < owner.shape[1]",
+     "0 <= r < len(owner)"
+    ],
+    "differs": [
+     "{'front', 'back'} <= set(d)"
+    ],
+    "ends": [
+     "0 <= beyond < len(o)"
+    ],
+    "under_plate": [
+     "end + 1 < len(o)",
+     "r[0] + 1 < len(o)"
+    ]
+   },
+   "joints.py": {
+    "slide": [
+     "r > l"
+    ]
+   },
+   "place.py": {
+    "attached": [
+     "min(b, np.nonzero(q)[0].max() + 1) > max(a, np.nonzero(q)[0].min())"
+    ],
+    "describe": [
+     "y[-1] > max((s[3][1] for s in chains['leg']))"
+    ],
+    "drawn_neck": [
+     "k <= last"
+    ],
+    "figure_row": [
+     "0 <= c < o.shape[1]",
+     "0 <= r < len(o)",
+     "off < c",
+     "off > c"
+    ],
+    "head": [
+     "a_ <= xx.max() + 1",
+     "b_ <= yy.max() + 1",
+     "xx.min() <= c_",
+     "y < ys[0]",
+     "yy.min() <= d_"
+    ],
+    "roundness": [
+     "0 < s < 1",
+     "0 < u < 1",
+     "hi < len(ys)",
+     "q['rows'][0] < low",
+     "q['rows'][1] > t"
+    ],
+    "sections_of": [
+     "c < 0",
+     "c >= w",
+     "j1 < len(line) - 1",
+     "r < 0",
+     "r >= h"
+    ],
+    "sockets": [
+     "0 < s < 1",
+     "0 < u < 1"
+    ],
+    "table_of": [
+     "0 <= x < o.shape[1]"
+    ],
+    "tapers": [
+     "knee <= y <= ankle"
+    ]
+   },
+   "solid.py": {
+    "fill_gaps": [
+     "x[-1] < t[-1]",
+     "x[0] > t[0]"
+    ],
+    "oval": [
+     "d - c < 0.5",
+     "y < ys[0]",
+     "y > ys[-1]"
+    ],
+    "runs": [
+     "0 <= y < o.shape[0]"
+    ]
+   },
+   "make.py": {
+    "measure": [
+     "0 <= y - t - lift < len(q)"
+    ]
+   }
+  },
+  "step": {
+   "place.py": {
+    "head": [
+     "(hull[-1][1] - hull[-2][1]) * (q[0] - hull[-2][0]) <= (q[1] - hull[-2][1]) * (hull[-1][0] - hull[-2][0])",
+     "len(hull) > 1"
+    ],
+    "roundness": [
+     "f(2.0) <= 0",
+     "f(hi) > 0",
+     "f(m) > 0"
+    ],
+    "slope_of_shoulders": [
+     "(hull[-1][1] - hull[-2][1]) * (e[0] - hull[-2][0]) >= (e[1] - hull[-2][1]) * (hull[-1][0] - hull[-2][0])",
+     "len(hull) > 1"
+    ],
+    "sockets": [
+     "u > keep[-1][0] + 0.001",
+     "w > keep[-1][1] + 0.001"
+    ]
+   },
+   "mesh.py": {
+    "over": [
+     "turn < turns // 2"
+    ]
+   }
+  }
+ }
+}
