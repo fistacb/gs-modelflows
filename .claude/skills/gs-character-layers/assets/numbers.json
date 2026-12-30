@@ -18,7 +18,8 @@
   "17": "filter width in pixels, smallest piece that is read, or layout of the output",
   "23": "filter width in pixels, smallest piece that is read, or layout of the output",
   "24": "filter width in pixels, smallest piece that is read, or layout of the output",
-  "28": "filter width in pixels, smallest piece that is read, or layout of the output"
+  "28": "filter width in pixels, smallest piece that is read, or layout of the output",
+  "1e-06": "keeps a division by nothing from failing"
  },
  "solid.py": {
   "1e-12": "keeps a division from running into zero",
@@ -33,7 +34,10 @@
   "4.0": "first guess of a radius for the solver",
   "4": "margin of a box, or length of a median filter",
   "6": "how fast a view stops counting as the surface turns away, and width of the filter for shaded color",
-  "12": "width of the fade to the typical color"
+  "12": "width of the fade to the typical color",
+  "1e-09": "keeps a division by nothing from failing",
+  "5": "how many times the reach of a color is doubled, until it goes across a part",
+  "255.0": "white, the brightest color of an image"
  },
  "place.py": {
   "1e-09": "keeps a division from running into zero",
@@ -65,9 +69,8 @@
   "255": "range of a color",
   "721": "directions around a crown, fine",
   "6000000.0": "largest number of cells of a grid, for memory",
-  "288": "cells along a picture in which SAM 3 answers",
-  "0.001": "keeps a division from running into zero where nothing lies near",
-  "0.01": "share of the points of a part from which crossing() reports it; it shapes nothing"
+  "0.01": "share of the points of a part from which crossing() reports it; it shapes nothing",
+  "0.001": "keeps a division from running into zero"
  },
  "build.py": {
   "0.28209479": "format of the PLY file: scale, column, opacity and color constant",
@@ -108,5 +111,110 @@
   "0.5": "middle of a pixel, or of the range of a color",
   "0.25": "share of the contrast at which a dark line ends",
   "0.28209479": "constant term of the spherical harmonics, by which the PLY format scales colors"
+ },
+ "form.py": {
+  "1e-06": "keeps a division by nothing from failing",
+  "3": "a step without a corner at its ends, 3t^2-2t^3, or the three directions",
+  "4": "margin of a stretch beyond the rows of a part",
+  "0.5": "middle of a pixel, half of a cell, or the border between full and empty",
+  "6000000.0": "largest number of cells of a grid, for memory",
+  "6": "margin of a grid",
+  "1.5": "spacing of the surface around the face, end of a cut and fade of the line around the face, in pixels"
+ },
+ "joints.py": {
+  "0.5": "half a pixel, or halfway between two values",
+  "1e-09": "keeps a division by nothing from failing",
+  "3": "the 3 x 3 pixels around one, or the three colors or directions, or three decimals",
+  "6": "the number of a joint in the list of the pose model",
+  "15": "how many pixels to both sides of the best shift by columns are tried exactly",
+  "16": "the end of that range"
+ },
+ "label.py": {
+  "0.5": "half a pixel, or halfway between two values; a tag counts from an even chance on",
+  "0.35": "the threshold the makers of the tagger use; elsewhere only how a picture for people looks",
+  "3": "the 3 x 3 pixels around one, or the three colors or directions",
+  "255": "white",
+  "0.381966": "only how a picture for people looks",
+  "0.4": "only how a picture for people looks",
+  "0.55": "only how a picture for people looks",
+  "0.65": "only how a picture for people looks",
+  "64": "only how a picture for people looks",
+  "150": "only how a picture for people looks",
+  "8": "only how a picture for people looks",
+  "18": "only how a picture for people looks",
+  "20": "only how a picture for people looks",
+  "26": "only how a picture for people looks"
+ },
+ "assign.py": {
+  "32": "bins of a color histogram",
+  "1.5": "assumption: by how many bins one color varies",
+  "0.05": "assumption: how often SAM 3 misses a place, not measured; squared where the part does not go on there either",
+  "0.2": "step of a calculation, stable below 1/4",
+  "0.98": "assumption: a drawn line stops nearly all, never all",
+  "1e-06": "keeps a division by nothing from failing",
+  "1e-09": "keeps a division by nothing from failing",
+  "3": "the 3 x 3 pixels around one, or the three colors or directions",
+  "5": "the 5 x 5 pixels around one",
+  "0.5": "half a pixel, or halfway between two values",
+  "0.75": "the upper quarter, so that gaps in the outline do not count",
+  "255": "white",
+  "255.0": "white",
+  "256": "the number of steps of a color",
+  "4": "the four directions",
+  "1000000.0": "stands for a part that shows nowhere, so that sums stay finite"
+ },
+ "rim.py": {
+  "0.1": "the front counts ten times as much as the other views, since the finished figure is compared with it",
+  "3": "the 3 x 3 pixels around one, or the three colors or directions",
+  "4": "four kinds of edges",
+  "8": "how many waves describe a rim",
+  "9": "range of the strengths of smoothing that are tried",
+  "19": "how many strengths of smoothing are tried",
+  "12": "steps from root to rim",
+  "30": "turns of a calculation",
+  "720": "half degrees of a circle",
+  "0.5": "the square root",
+  "0.7": "damping of a calculation, does not change what it ends at"
+ },
+ "sam3_words.py": {
+  "0.2": "assumption: from this score on an answer of SAM 3 is kept for the agent to look at",
+  "1008": "the input size of SAM 3",
+  "0.5": "an even chance",
+  "0.1": "room left around a cutout",
+  "255": "white",
+  "3": "the 3 x 3 pixels around one, or the three colors or directions",
+  "4": "decimals of a record"
+ },
+ "review.py": {
+  "30": "from this distance two colors look different at a glance; elsewhere only how a picture for people looks",
+  "0.02": "assumption: the share of a part where single pixels may differ",
+  "0.0005": "a difference smaller than this share of the figure is not reported",
+  "0.005": "a part smaller than this share of the figure is not judged from this view",
+  "0.5": "half a pixel, or halfway between two values",
+  "0.7": "faces the viewer: the cosine of 45 degrees",
+  "0.9": "nearly all of the other views agree",
+  "0.1": "a tenth of the drawn width",
+  "3": "the 3 x 3 pixels around one, or the three colors or directions",
+  "255": "white",
+  "0.35": "only how a picture for people looks",
+  "160": "only how a picture for people looks",
+  "220": "only how a picture for people looks",
+  "4.0": "only how a picture for people looks",
+  "0.8": "only how a picture for people looks",
+  "5": "only how a picture for people looks",
+  "6": "only how a picture for people looks",
+  "60": "only how a picture for people looks",
+  "90": "only how a picture for people looks",
+  "0.4": "only how a picture for people looks",
+  "0.45": "only how a picture for people looks",
+  "0.6": "only how a picture for people looks",
+  "0.75": "only how a picture for people looks",
+  "0.98": "only how a picture for people looks",
+  "1.25": "only how a picture for people looks"
+ },
+ "relate.py": {
+  "0.5": "middle of a pixel, half of a cell, or the border between full and empty",
+  "3": "axes, colors, neighbours, the fewest rows from which a line is read, or width of the stretch in which the waist is looked for",
+  "288": "cells along a picture in which SAM 3 answers"
  }
 }

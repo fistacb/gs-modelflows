@@ -10,6 +10,7 @@ Clothes are changed with gs-character-rig: wardrobe.py dress, on OUT/set.
 
 Folders of the models: --comfy or GS_COMFYUI_DIR, --comfy-python or GS_COMFYUI_PYTHON, --pose or GS_POSE_DIR.
 """
+from concurrent.futures import ThreadPoolExecutor
 import argparse
 import hashlib
 import json
@@ -26,6 +27,7 @@ import draft as drafts
 import figures
 import label
 import place
+import relate
 import joints
 
 read = label.read
@@ -148,8 +150,9 @@ def measure(work):
     names = [q["id"] for q in own]; kind = {q["id"]:q["shape"] for q in own}
     of_region = {(v,r):to[q["id"]] for q in parts for v,rs in q["regions"].items() for r in rs}|loose; eye = {(v,r) for q in parts if q.get("shape")=="eye" for v,rs in q["regions"].items() for r in rs}
     look = {n:dict(shape=kind[n],skin=kind[n] in ("ear","neck","hand","skin"),limb=kind[n] in ("tube","hand","ear")) for n in names}
-    im = Image.open(src/"sheet.png").convert("RGB"); fg,_,_ = figures.foreground(im); floor = cfg[views["front"]]["box"][3]; data = {}
-    for k in cfg["figures"]:
+    im = Image.open(src/"sheet.png").convert("RGB"); fg,_,_ = figures.foreground(im); floor = cfg[views["front"]]["box"][3]
+    def divided(k):
+        """One figure of the sheet: its pixels, each with the part it shows."""
         v = of.get(k,"item"); l,t,r,b = cfg[k]["crop"]; pic,solid_ = im.crop((l,t,r,b)),fg[t:b,l:r]; cell = max(pic.size)/288
         # A glint as light as the paper is no gap. What the figure encloses and is thinner than one answer of SAM 3 is drawn.
         solid_ = solid_.copy(); lab,c = nd.label(~solid_); rim = set(np.r_[lab[0],lab[-1],lab[:,0],lab[:,-1]].tolist())
@@ -170,8 +173,7 @@ def measure(work):
                 lab,c = nd.label(rest,np.ones((3,3))); size = np.bincount(lab.ravel()); size[0] = 0
                 bits = [m for i in range(1,c+1) if i!=size.argmax() for m in [lab==i] if nd.distance_transform_edt(np.pad(m,1)).max()<2*cell]
                 # The drawn outline may still hang together with the larger region. There it is thinner than one answer of SAM 3.
-                body = lab==size.argmax(); core = nd.distance_transform_edt(np.pad(body,1))[1:-1,1:-1]>=cell/2
-                if core.any(): lab,c = nd.label(body&(nd.distance_transform_edt(~core)>cell/2),np.ones((3,3))); bits += [lab==i for i in range(1,c+1)]
+                body = lab==size.argmax(); lab,c = nd.label(body&~solid.opened(body,cell),np.ones((3,3))); bits += [lab==i for i in range(1,c+1)] if solid.opened(body,cell).any() else []
                 for m in bits:
                     rim = o[nd.binary_dilation(m,np.ones((3,3)))&~m]; rim = rim[rim>0]
                     if np.isin(rim,mine).sum()>(rim==host).sum(): o[m] = np.bincount(rim[np.isin(rim,mine)]).argmax()
@@ -180,8 +182,9 @@ def measure(work):
         # Rows are counted from the same place in every view: the floor.
         lift = floor-cfg[k]["box"][3] if v!="item" else 0
         shift = lambda q,fill: np.stack([q[y-t-lift] if 0<=y-t-lift<len(q) else np.full_like(q[0],fill) for y in range(im.height)])
-        data[k if v=="item" else v] = dict(cell=cell,owner=shift(o,0),far=shift(far,False),alien=shift(alien,False),eye=shift(np.any([np.zeros(o.shape,bool),*eyes],0),False),image=shift(np.asarray(pic),255),left=l,
+        return k if v=="item" else v,dict(cell=cell,owner=shift(o,0),far=shift(far,False),alien=shift(alien,False),eye=shift(np.any([np.zeros(o.shape,bool),*eyes],0),False),image=shift(np.asarray(pic),255),left=l,
                                           eyes=[[float(np.nonzero(m)[1].mean()+.5),float(np.nonzero(m)[0].mean()+.5+t+lift)] for m in eyes])
+    with ThreadPoolExecutor() as many: data = dict(many.map(divided,cfg["figures"])) # The figures do not depend on each other.
     seen = [v for v in ("front","side","back") if v in data]; left = data["front"]["left"]
     pts = {k:[p[0]-left,p[1],p[2]] for k,p in read(src/"points/landmarks.json")["points"].items()}; axes = joints.origins({v:data[v]["owner"]>0 for v in seen})
     if "side" in axes:
@@ -213,7 +216,7 @@ def measure(work):
             if f is not None: tally[a-1,b-1] += (2*f-1)*n[0]; tally[b-1,a-1] -= (2*f-1)*n[0]
     # Which of two parts lies in front takes knowing how things are worn. The agent who saw the drawing says so. The outlines decide only what it left open.
     said = agent.read_relations(work/"relations.json",names,{k:v for k,v in to.items() if k!=v}) if (work/"relations.json").exists() else {}
-    for a,b in place.in_front(said,names,{k for q in edges.values() for k in q["contacts"]})[0]: i,j = names.index(a),names.index(b); tally[i,j],tally[j,i] = 1,-1
+    for a,b in relate.in_front(said,names,{k for q in edges.values() for k in q["contacts"]})[0]: i,j = names.index(a),names.index(b); tally[i,j],tally[j,i] = 1,-1
     flat = solid.Sheet(flat.image,flat.owner,names,axes,tally>0,{v:data[v]["alien"] for v in seen}); flat.line = line
     drawn = {}
     for v in ("front","side"):
@@ -310,19 +313,34 @@ def divide(work):
     seen = {v:dict(owner=data[v]["owner"],contacts={(a,b):q for a,b,*q in e["contacts"]},front={(a,b):q for a,b,q in e["front"]},around=[tuple(q) for q in e["around"]],host=dict(e["host"])) for v,e in read(src/"overlaps.json").items()}
     said = agent.read_relations(work/"relations.json",names,read(src/"called.json")) if (work/"relations.json").exists() else {}
     o = axes["front"]["origin"]; pts,raster,sex,added,lean,moved = (found[k] for k in ("points","raster","build","estimated","lean","wrists"))
-    table,note = place.describe(parts,seen,{k:[p[0]+o,*p[1:]] for k,p in pts.items()},said)
+    table,note = relate.describe(parts,seen,{k:[p[0]+o,*p[1:]] for k,p in pts.items()},said)
     apart = {n for v in items for i,n in enumerate(names) if (data[v]["owner"]==i+1).any()}
     # An item that has no picture of its own is built where the figure holds it.
     figure = [n for n in names if table[n]["on"]!="prop" or n not in apart and any((data[v]["owner"]==names.index(n)+1).any() for v in views)]; back = np.array([0]+[figure.index(n)+1 if n in figure else 0 for n in names])
-    owner,new = place.split({v:back[data[v]["owner"]] for v in views},figure,table,left,axes.get("side",{}).get("facing",-1),data["side"]["far"] if "side" in data else None)
+    owner,new = relate.split({v:back[data[v]["owner"]] for v in views},figure,table,left,axes.get("side",{}).get("facing",-1),data["side"]["far"] if "side" in data else None)
     drawn = {v:data[v]["image"] for v in views}; image = dict(drawn); alien = {v:data[v]["alien"] for v in views}
-    if "side" in owner: owner["side"],image["side"],alien["side"] = place.level_arm(owner,image["side"],alien["side"],new,table,-1 if axes["side"]["facing"]<0 else 1)
-    hides = {v:place.hiding(new,table,v,axes[v].get("facing",1)) for v in views}; sheet = solid.Sheet(image,owner,new,axes,hides,alien); place.brims(sheet,table)
-    ends = tool.beyond(sheet,line,[n for n in new if table[place.base(n)]["shape"]=="attached"])
-    closed_ = [n for n in new if table[place.base(n)]["shape"]=="closed"]; groups = [[n] for n in new]+[[n,*b] for n in closed_ for b in [place.bands_of(new,table,n)] if b]
-    rims = {n:tool.under_plate(sheet,n,[k for k in sheet.flares if table[place.base(k)].get("host") in (place.base(n),None)]) for n in closed_ if "front" in owner}
-    save(src/"described.json",dict(table=table,note=note,said=said,names=new,rims=rims,chin_tip=tool.tip(owner["front"]==sheet.id["face"]),ends=[[*k,row,met] for k,(row,met) in ends.items()]))
-    np.savez_compressed(src/"figure.npz",**{f"{v}/{k}":q for v in views for k,q in (("owner",owner[v]),("image",image[v]),("drawn",drawn[v]),("alien",alien[v]))},
+    if "side" in owner: owner["side"],image["side"],alien["side"] = relate.level_arm(owner,image["side"],alien["side"],new,table,-1 if axes["side"]["facing"]<0 else 1)
+    hides = {v:relate.hiding(new,table,v,axes[v].get("facing",1)) for v in views}; sheet = solid.Sheet(image,owner,new,axes,hides,alien); relate.brims(sheet,table); sheet.skin = [n for n in new if table[relate.base(n)].get("skin") or n=="face"]
+    shown = [(v,n) for v in views for n in new if sheet.seen(v,n)]
+    with ThreadPoolExecutor() as many: tints = dict(zip(shown,many.map(lambda q: sheet.ink(*q,line),shown)))
+    ends = tool.beyond(sheet,line,[n for n in new if table[relate.base(n)]["shape"]=="attached"])
+    closed_ = [n for n in new if table[relate.base(n)]["shape"]=="closed"]; groups = [[n] for n in new]+[[n,*b] for n in closed_ for b in [relate.bands_of(new,table,n)] if b]
+    rims = {n:tool.under_plate(sheet,n,[k for k in sheet.flares if table[relate.base(k)].get("host") in (relate.base(n),None)]) for n in closed_ if "front" in owner}
+    boxes = [q["box"] for q in num["features"].values() if q]; tables = tool.tables(sheet,lambda n: table[relate.base(n)]["shape"],line,boxes,num["brows"],
+                         {n:[k for k in new if (k in relate.inside(n,new,table) or table[relate.base(k)].get("skin") or k=="face") and (table[relate.base(k)]["layer"]<table[relate.base(n)]["layer"] or table[relate.base(k)].get("skin"))] for n in new if table[relate.base(n)].get("open") or table[relate.base(n)]["shape"]=="closed"},sheet.skin,{(v,n):q for (v,k),q in strands.items() for n in new if relate.base(n)==k})
+    for n in closed_:
+        whole = [n,*relate.bands_of(new,table,n)]; there = [v for v in views if any(sheet.seen(v,k) for k in whole)]; low = max(int(np.flatnonzero(np.isin(owner[v],[sheet.id[k] for k in whole]).any(1))[-1]) for v in there)
+        for v in there: tables[f"{v}/strips/{n}"] = tool.strips(sheet,v,whole,low)
+    for v in items:
+        # Something drawn once, on its own.
+        o = data[v]["owner"]; alone = solid.Sheet({"front":data[v]["image"]},{"front":o},names,{"front":dict(origin=float(np.nonzero(o)[1].mean()))},np.zeros((len(names),)*2,bool)); tables[f"{v}/origin/all"] = np.array(alone.axes["front"]["origin"])
+        for n in names:
+            if alone.seen("front",n): own = o==alone.id[n]; tables[f"{v}/shape/{n}"],tables[f"{v}/round/{n}"] = own,solid.swell(own); tints[v,n] = alone.ink("front",n,line)
+    save(src/"described.json",dict(runs=relate.table_of(owner,new,table,axes),closed_hand=closed_hand(owner,new),table=table,note=note,said=said,names=new,rims=rims,chin_tip=tool.tip(owner["front"]==sheet.id["face"]),ends=[[*k,row,met] for k,(row,met) in ends.items()]))
+    np.savez_compressed(src/"tables.npz",**tables)
+    # For the last check only: the drawing and the regions that the finished figure is compared with.
+    np.savez_compressed(src/"views.npz",names=np.array(new),**{f"{v}/{k}":q for v in views for k,q in (("owner",owner[v]),("image",image[v]),("drawn",drawn[v]),("alien",alien[v]),("hides",hides[v]))})
+    np.savez_compressed(src/"figure.npz",**{f"{v}/tint/{n}":q[1].astype(np.float32) for (v,n),q in tints.items()},**{f"{v}/corner/{n}":np.array([q[0][0].start,q[0][1].start]) for (v,n),q in tints.items()},
                         **{f"{v}/border/{n}":solid.borders(sheet,v,n) for v in views for n in new if sheet.seen(v,n)},
                         **{f"{v}/columns/{'+'.join(g)}":tool.columns(sheet,v,g) for v in views for g in groups if any(sheet.seen(v,n) for n in g)})
 
@@ -336,9 +354,9 @@ def settle(work):
     names = [q["id"] for q in parts]; axes,floor,line = num["axes"],num["floor"],num["line"]; found,told = read(src/"joints.json"),read(src/"described.json"); table,note,said,new = (told[k] for k in ("table","note","said","names"))
     pts,raster,sex,added,lean,moved = (found[k] for k in ("points","raster","build","estimated","lean","wrists"))
     split = lambda z,mark: {(k.split("/")[0],k.split("/")[2]):z[k] for k in z.files if f"/{mark}/" in k}
-    with np.load(src/"regions.npz") as z: strands,halves = split(z,"groove"),split(z,"half"); data = {}; [data.setdefault(v,{}).__setitem__(k,z[f"{v}/{k}"]) for v,k in (q.split("/") for q in z.files if q.count("/")==1)]
-    views = [v for v in ("front","side","back") if v in data]; items = [v for v in data if v not in views]
-    with np.load(src/"figure.npz") as z: owner,image,drawn,alien = ({v:z[f"{v}/{k}"] for v in views} for k in ("owner","image","drawn","alien")); borders,columns = split(z,"border"),split(z,"columns")
+    with np.load(src/"tables.npz") as z: tables = {k:z[k] for k in z.files}
+    views = [v for v in ("front","side","back") if f"{v}/figure/all" in tables]; items = [k.split("/")[0] for k in tables if k.endswith("/origin/all")]
+    with np.load(src/"figure.npz") as z: borders,columns,tints,corners = (split(z,k) for k in ("border","columns","tint","corner"))
     marks = {}
     for v in views:
         hit = [tool.nearest(num["marks"].get(v,[]),e,line+1) for e in guess["eyes"][v]]
@@ -346,12 +364,13 @@ def settle(work):
         # Both ends of every eye and of its iris.
         marks[v]["span"] = [dict(y=q["at"][1],rows=[q["box"][1],q["box"][3]],**{k:sorted((x-axes[v]["origin"])*axes[v].get("facing",1) for x in e) if e else None for k,e in (("eye",[q["box"][0],q["box"][2]]),("iris",q.get("iris")))}) for q in hit if q]
         marks[v]["marks"] = [dict(rows=[q["box"][1],q["box"][3]],z=sorted((x-axes[v]["origin"])*axes[v].get("facing",1) for x in (q["box"][0],q["box"][2]))) for q in num["marks"].get(v,[])]
-    body,shapes,report,problems = place.fit_body(owner,new,table,pts,axes,[0,floor,floor],1.,sex,raster)
+    body,shapes,report,problems = place.fit_body(told["runs"],new,table,pts,axes,[0,floor,floor],1.,sex,raster)
     at_ = {k:np.asarray(q["final"]) for k,q in report["joints"].items()}; neck = shapes["neck"]["own"][0]
     at_.update(chin=[0.,num["face"]["chin"]],neck=neck["b"],skull=neck["a"],waist=shapes["torso"]["own"][0]["b"]); at_["hip"] = (at_["hip_right"]+at_["hip_left"])/2
-    hides = {v:place.hiding(new,table,v,axes[v].get("facing",1)) for v in views}
-    sheet = solid.Sheet(image,owner,new,axes,hides,alien); sheet.line = line; sheet.borders = borders
-    b = place.Placer(sheet,table,shapes,at_,marks,1.,line,{n:min(1.,q["start"]*q["slimmest"]/q["final"]) for n,q in report["girth"].items()},{n:num["clearance"][place.base(n)] for n in new if place.base(n) in num["clearance"]},num["features"]); b.ends = {(v,n,key):(row,met) for v,n,key,row,met in told["ends"]}; b.columns,b.rims = columns,told["rims"]; b.chin_tip = told["chin_tip"]; b.brows = num["brows"]; b.strands = {(v,n):q for (v,k),q in strands.items() for n in new if place.base(n)==k}; b.half,b.lines = halves,{n:{v:q["lines"] for v,q in num["parts"][place.base(n)].items()} for n in new}; made = b.run(); save(out/"outlines.json",b.outlines()); unit = {n:b.unit_of(n) for n in made}
+    hides = {v:relate.hiding(new,table,v,axes[v].get("facing",1)) for v in views}; inks = {}
+    for (v,n),q in tints.items(): r,c = corners[v,n]; inks[v,n] = (slice(r,r+q.shape[0]),slice(c,c+q.shape[1])),q.astype(float),None
+    sheet = solid.Views({v:axes[v] for v in views},new,hides,{v:{n for n in new if f"{v}/shape/{n}" in tables} for v in views},line,inks,borders,[n for n in new if table[relate.base(n)].get("skin") or n=="face"])
+    b = place.Placer(sheet,table,shapes,at_,marks,1.,line,{n:min(1.,q["start"]*q["slimmest"]/q["final"]) for n,q in report["girth"].items()},{n:num["clearance"][relate.base(n)] for n in new if relate.base(n) in num["clearance"]},num["features"],tables); b.ends = {(v,n,key):(row,met) for v,n,key,row,met in told["ends"]}; b.columns,b.rims = columns,told["rims"]; b.chin_tip = told["chin_tip"]; b.brows = num["brows"]; b.lines = {n:{v:q["lines"] for v,q in num["parts"][relate.base(n)].items()} for n in new}; made = b.run(); save(out/"outlines.json",b.outlines()); unit = {n:b.unit_of(n) for n in made}
     layer = {n:0 if unit[n]=="body" else b.role(n)["layer"] for n in made}
     crossing = [f"{a} comes out of {b} by up to {d} px, over {s:.1%} of it" for a,b,s,d in b.crossing()]; problems = problems+crossing+[f"{n} could not be made: {why}" for n,why in b.failed.items()]
     if added: note["joints"] = "estimated: "+", ".join(added)
@@ -359,32 +378,32 @@ def settle(work):
     if moved: note["wrists"] = {k:f"moved {q} px onto the line of the drawn hand" for k,q in moved.items()}
     for v in items:
         # An item stands on the floor beside the hand that takes it.
-        q = data[v]; got = place.item(q["owner"],q["image"],names,1.,line)
-        there = {place.base(k.split(".")[0]) for k in made}; worn = sorted(set(got)&there); got = {n:k for n,k in got.items() if n not in there} # What the figure wears is built from the figure.
+        got = place.item(tables,inks,v,names,1.,line)
+        there = {relate.base(k.split(".")[0]) for k in made}; worn = sorted(set(got)&there); got = {n:k for n,k in got.items() if n not in there} # What the figure wears is built from the figure.
         if worn: b.notes.setdefault("items",{})[v] = "also worn on the figure, built from there: "+", ".join(worn)
         if not got: continue
-        low = max(k["p"][:,1].max() for k in got.values()); wide = max(abs(k["p"][:,0]).max() for k in got.values()); said_ = [table[n]["hand"] for n in got if table[n].get("hand")]; which = said_[0] if said_ else closed_hand(owner,new); hand = made.get(which,made.get("body_"+which))["p"]
+        low = max(k["p"][:,1].max() for k in got.values()); wide = max(abs(k["p"][:,0]).max() for k in got.values()); said_ = [table[n]["hand"] for n in got if table[n].get("hand")]; which = said_[0] if said_ else told["closed_hand"]; hand = made.get(which,made.get("body_"+which))["p"]
         if not said_: note["undecided"] += [(n,"hand_R or hand_L") for n in got]
         for n in got: b.notes.setdefault(n,{})["hand"] = which+(": agent" if said_ else ": estimated, the hand that is drawn more closed")
         for n,k in got.items(): k["p"] = k["p"]+[(hand[:,0].min()-wide if which=="hand_R" else hand[:,0].max()+wide),floor-low,hand[:,2].mean()]; made[n] = k; unit[n] = table[n]["unit"]; layer[n] = max(layer.values())+1; k["bone"] = which
-    bone = lambda n: dict(face="head",body_torso="chest",body_hips="pelvis",body_neck="neck").get(n) or ("head" if place.base(n.removeprefix("body_"))=="ear" else n.removeprefix("body_"))
+    bone = lambda n: dict(face="head",body_torso="chest",body_hips="pelvis",body_neck="neck").get(n) or ("head" if relate.base(n.removeprefix("body_"))=="ear" else n.removeprefix("body_"))
     bodies = [n for n in made if unit[n]=="body"]; tree = cKDTree(np.vstack([made[n]["p"] for n in bodies])); whose = np.repeat(np.arange(len(bodies)),[len(made[n]["p"]) for n in bodies])
     rows = {}
     for n,q in made.items():
         if unit[n]=="body": rows[n] = dict(shape="body",unit="body",bone=bone(n),layer=0,covers=[],host=None,spacing=q.get("step",1.)); continue
         # It moves with the bone that most of it lies next to, and covers the parts of the body it goes around.
-        near = np.bincount(whose[tree.query(q["p"][::1+len(q["p"])//2000])[1]],minlength=len(bodies)); under = [k for k in b.within(n) if k in made and unit[k]!=unit[n]] if n in b.solids or table[place.base(n.split(".")[0])]["shape"]=="flare" else []
+        near = np.bincount(whose[tree.query(q["p"][::1+len(q["p"])//2000])[1]],minlength=len(bodies)); under = [k for k in b.within(n) if k in made and unit[k]!=unit[n]] if n in b.solids or table[relate.base(n.split(".")[0])]["shape"]=="flare" else []
         # It is one of those of the limb the part is worn on: an arm that hangs beside a skirt does not carry it.
-        limb = dict(head=("head",),torso=("chest","pelvis","neck"),arm=("upper_arm","forearm","hand"),leg=("thigh","shin","foot")).get(table.get(place.base(n.split(".")[0]),{}).get("on")); near = near if limb is None else np.where([bone(k).startswith(limb) for k in bodies],near,-1)
-        grown = b.root_of(n) if table.get(place.base(n.split(".")[0]),{}).get("shape")=="flare" else None # A plate goes along with what it grows from.
-        rows[n] = dict(shape=table[place.base(n.split(".")[0])]["shape"],unit=unit[n],bone=q.get("bone") or bone(bodies[int(near.argmax())]),layer=int(layer[n]),covers=under,host=q.get("host"),grows=grown if grown in made and grown!=n else None,spacing=q.get("step",1.),gap=float(b.gap_of(n)) if place.base(n.split(".")[0]) in table and table[place.base(n.split(".")[0])]["shape"]!="separate" else 0.)
+        limb = dict(head=("head",),torso=("chest","pelvis","neck"),arm=("upper_arm","forearm","hand"),leg=("thigh","shin","foot")).get(table.get(relate.base(n.split(".")[0]),{}).get("on")); near = near if limb is None else np.where([bone(k).startswith(limb) for k in bodies],near,-1)
+        grown = b.root_of(n) if table.get(relate.base(n.split(".")[0]),{}).get("shape")=="flare" else None # A plate goes along with what it grows from.
+        rows[n] = dict(shape=table[relate.base(n.split(".")[0])]["shape"],unit=unit[n],bone=q.get("bone") or bone(bodies[int(near.argmax())]),layer=int(layer[n]),covers=under,host=q.get("host"),grows=grown if grown in made and grown!=n else None,spacing=q.get("step",1.),gap=float(b.gap_of(n)) if relate.base(n.split(".")[0]) in table and table[relate.base(n.split(".")[0])]["shape"]!="separate" else 0.)
     for n in rows:
         # Measured is what a view shows. What was mirrored, or has a place, a depth or a form that no view tells, is estimated in that respect; the notes say which.
         said_ = [str(v) for v in b.notes.get(n,{}).values()]; guessed = any("estimated" in v or "mirror image" in v for v in said_); told = any(v.startswith("measured") for v in said_)
         rows[n]["origin"] = "estimated" if guessed or n.startswith("body_") and not told else "measured"; rows[n]["estimated"] = sorted(k for k,v in b.notes.get(n,{}).items() if "estimated" in str(v) or "mirror image" in str(v)) or (["shape"] if n.startswith("body_") and not told else [])
     save(out/"placement.json",dict(floor=floor,parts=rows,axes=axes,table=table,decided=note,said=said,plan=b.plan(),joints=at_,body=body,report=report,problems=problems,notes=b.notes,line=line))
     np.savez(out/"surfaces.npz",**{f"{n}/{k}":made[n][k].astype(np.float32 if k!="f" else np.int32) for n in made for k in ("p","n","f","rgb")})
-    np.savez_compressed(out/"views.npz",names=np.array(new),**{f"{v}/{k}":q for v in views for k,q in (("owner",owner[v]),("image",image[v]),("drawn",drawn[v]),("alien",alien[v]),("hides",hides[v]))})
+    for f in ("open.json","owners.png","views.npz"): (out/f).write_bytes((work/"measured"/f).read_bytes()) # The last check reads nothing older than this folder.
     for q in problems: print("NOTE",q)
     print("undecided:",note["undecided"]); print("said, but against the outlines:",[(a,b) for a,q in note["source"].items() for b,w in (q.get("in_front_of") or {}).items() if w=="agent, against the outlines"]," said of parts that do not touch, not used:",note["unused"]); print({n:(q["unit"],q["bone"],len(made[n]["p"])) for n,q in rows.items()})
 
@@ -480,13 +499,17 @@ def check(work, out):
         for n,f in read(out/"units"/u/"unit.json")["files"].items():
             with np.load(out/"units"/u/f) as z: d = z["data"]
             made[n] = dict(p=np.c_[d[:,0]*100,floor-d[:,2]*100,-d[:,1]*100],n=np.c_[d[:,3],-d[:,5],-d[:,4]],rgb=np.clip((d[:,6:9]*.28209479+.5)*255,0,255),step=float(np.exp(d[0,10])*100/.8),host=cfg["parts"][n]["host"])
-    b = place.Placer.__new__(place.Placer); b.sheet,b.roles,b.parts,b.line,b.step = sheet,cfg["table"],made,cfg["line"],1.
+    b = place.Placer.__new__(place.Placer); b.sheet,b.roles,b.parts,b.line,b.step = sheet,cfg["table"],made,cfg["line"],1.; b.tables = {f"{v}/figure/all":sheet.owner[v]>0 for v in views}
     alone = [n for n in made if n in cfg["table"] and cfg["table"][n]["on"]=="prop"]; crown = min(q["p"][:,1].min() for n,q in made.items() if n not in alone); chin = cfg["joints"]["chin"][1]
     review.beside(sheet,made,out/"compare.png",None,2.,1.,alone); review.beside(sheet,made,out/"compare_head.png",(max(0,crown-5),chin+.35*(chin-crown)),4.,1.,alone)
     skull = made["face"]["p"][:,1]; review.bare_head([q for n,q in made.items() if cfg["parts"][n]["unit"]=="body"],(skull.min()-5,skull.max()+.35*np.ptp(skull)),out/"bare_head.png")
     raw = lambda f: (lambda q:np.stack([q[k] for k in q.dtype.names],1).astype(np.float32))(read_ply(f)[0])
     preview(raw(out/"full/static.ply"),out/"preview.png",angles=(0,45,90,180)); preview(raw(out/"units/body/static.ply"),out/"body.png",angles=(0,45,90,180))
-    bad = cfg["problems"]+sum(read(work/"measured/open.json").values(),[])+review.compare(sheet,{n:q for n,q in made.items() if n not in alone},b,out,1.); save(out/"check.json",bad); print("\n".join(["DIFFERENCES",*bad]) if bad else "no differences found")
+    (out/"parts.png").write_bytes((work/"placed/owners.png").read_bytes()) # Which part every pixel was given to, those without a name as well.
+    bad = cfg["problems"]+sum(read(work/"placed/open.json").values(),[])+review.compare(sheet,{n:q for n,q in made.items() if n not in alone},b,out,1.); tone = review.colors(sheet,{n:q for n,q in made.items() if n not in alone},b,out); save(out/"colors.json",tone)
+    bad += [f"{v}: the color of {n} is off, {s:.0%} of it is plainly another color" for v,e in tone.items() for n,(_,_,s) in e.items() if s>review.SHARE]
+    with np.load(work/"placed/surfaces.npz") as z: away = review.on_surface(made,{n:z[f"{n}/p"] for n in made})
+    bad += [f"the splats of {n} lie up to {d:.1f} px off its surface" for n,d in away.items() if d>cfg["parts"][n]["spacing"]]; save(out/"check.json",bad); print("\n".join(["DIFFERENCES",*bad]) if bad else "no differences found")
 
 
 if __name__=="__main__":

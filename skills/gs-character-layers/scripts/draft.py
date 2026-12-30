@@ -4,6 +4,7 @@ Nothing here knows any kind of garment. The words to look for are the tagger's o
 later the nouns an agent adds. Every pixel of a figure ends up in a numbered region, so nothing drawn can get lost.
 """
 import numpy as np
+import solid as solid_
 from PIL import Image,ImageDraw
 from scipy import ndimage as nd
 
@@ -49,11 +50,9 @@ def regions(rows, masks, solid, cell):
         # Smaller answers took most of it, as of one for the whole figure. What is left is not one thing.
         if 2*(owner==i+1).sum()<k["mask"].sum(): owner[owner==i+1] = 0
     # Thinner than one answer of the model it is only the seam beside an answer, also where it hangs on something wider.
-    def thick(m):
-        d = nd.distance_transform_edt(np.pad(m,1))[1:-1,1:-1]; return m&(nd.distance_transform_edt(2*d<cell)<cell/2+1) if (2*d>=cell).any() else np.zeros_like(m)
-    for i in range(len(kept)): m = owner==i+1; owner[m&~thick(m)] = 0
+    for i in range(len(kept)): m = owner==i+1; owner[m&~solid_.opened(m,cell)] = 0
     out = [dict(words=k["words"]) for k in kept]
-    lab,n = nd.label(thick(solid&(owner==0)),np.ones((3,3)))
+    lab,n = nd.label(solid_.opened(solid&(owner==0),cell),np.ones((3,3)))
     for i,s in enumerate(nd.find_objects(lab)):
         # Where drawn lines meet, a blot is left that is hardly wider than one answer. What is smaller than two and still a thing is looked for by its name.
         if nd.distance_transform_edt(np.pad(lab[s]==i+1,1)).max()<cell: continue

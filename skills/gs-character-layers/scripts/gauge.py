@@ -87,6 +87,138 @@ def under_plate(sheet, name, plates):
     return out
 
 
+def face_colors(sheet, line, usual, boxes, brows):
+    """The colors of the face as one picture, without what lies on it: skin with its blush, carried on under the hair, and on it eyes, brows, nose and mouth as they are drawn. usual: the color of the skin. boxes: eyes, nose and mouth. brows: the pixels their lines run through."""
+    pic = sheet.image["front"]; own = sheet.owner["front"]==sheet.id["face"]; tone = pic.mean(-1); pale = float(np.mean(usual)); deep = nd.distance_transform_edt(own)
+    # A dark spot that touches the line around the skin and is no eye, brow, nose or mouth is the tip of a strand over it: nearer to the color of what lies over the face than to skin.
+    lies = np.r_[False,sheet.hides["front"][:,sheet.id["face"]-1]][sheet.owner["front"]]&nd.binary_dilation(own,iterations=int(np.ceil(line))+1); dark = own&(tone<(pale+(float(np.median(tone[lies])) if lies.any() else float(tone[own].min())))/2)
+    lab,_ = nd.label(dark,np.ones((3,3))); stray = np.zeros(own.shape,bool)
+    for i,(r,c) in enumerate(nd.find_objects(lab),1):
+        m = lab==i
+        if deep[m].min()<=line+1 and not any(a<=c.stop and c.start<=x and b<=r.stop and r.start<=y for a,b,x,y in boxes): stray |= m
+    stray = nd.binary_dilation(stray,iterations=max(1,round(line)))&own; brow = np.zeros(own.shape,bool)
+    for q in brows.values():
+        for x,y in q or []: brow[y,x] = True
+    # A brow is a line of the face. It has the color it is drawn with on the skin, and goes on under the hair that lies over it.
+    bare = brow&own; hue = np.median(pic[bare if bare.any() else brow],0) if brow.any() else np.asarray(usual,float); share = np.clip(line/2+1-nd.distance_transform_edt(~brow),0,1) if brow.any() else np.zeros(own.shape)
+    # What is skin and nothing else gives the even color with its blush. The less of it shows around a place, the nearer it is to the usual color.
+    kept = np.zeros(own.shape,bool)
+    for a,b,x,y in boxes: kept[max(int(b),0):int(y)+1,max(int(a),0):int(x)+1] = True
+    plain = own&~kept&~stray&~dark&(share==0)&(deep>line+1); even = np.stack([nd.gaussian_filter(np.where(plain,pic[...,k],usual[k]).astype(float),2*line) for k in range(3)],-1)
+    # Beside the hair thin lines belong to it, as far as the line around the skin reaches. What is drawn further in belongs to the face.
+    box,full,_ = sheet.ink("front","face",line); drawn = even.copy(); drawn[box] = full; beside = stray|own&~kept&~dark&(deep<=line+1); w = (np.clip((deep-1)/(line+1),0,1)*~beside)[...,None]
+    return (drawn*w+even*(1-w))*(1-share[...,None])+hue*share[...,None]
+
+def pieces(own):
+    """The separate pieces of a part in a view: a number for every pixel, and [piece, row, middle column, width] for every row of each."""
+    lab,k = nd.label(own,np.ones((3,3))); rows_ = []
+    for i in range(1,k+1):
+        y,x = np.nonzero(lab==i); rows_ += [[i,t,x[y==t].mean()+.5,np.ptp(x[y==t])+1] for t in np.unique(y)]
+    return lab,np.array(rows_,float).reshape(-1,4)
+
+
+def cuff(sheet, name):
+    """The pixels around a hand in front that belong to what lies over it, as far from it as half its height."""
+    own = sheet.owner["front"]==sheet.id[name]; over = np.flatnonzero(sheet.hides["front"][:,sheet.id[name]-1])+1
+    return np.isin(sheet.owner["front"],over)&nd.binary_dilation(own,iterations=max(1,int(np.ptp(np.flatnonzero(own.any(1)))/2)))
+
+
+def opening(sheet, view, name, inner, small, line, closed):
+    """Where a part that may be open shows what lies inside it: signed distance in pixels, positive in the opening. None if it shows nothing. inner: what
+    lies inside it. small: what may sit on that, such as a buckle on a belt, and shows in the opening as it does. closed: its foot goes on behind the head, below its last drawn row."""
+    o = sheet.owner[view]; me = sheet.id[name]; sits = [n for n in small if n not in inner and sheet.hides[view][me-1,sheet.id[n]-1]]
+    own = o==me; seen = np.isin(o,[sheet.id[n] for n in [*inner,*sits]]); r = np.flatnonzero(own.any(1)); seen[:r[0]] = False
+    if not closed: seen[r[-1]+1:] = False
+    seen = nd.binary_opening(seen,iterations=max(1,round(line/2))) # A drawn line lies between two parts. What is thinner than that is no opening.
+    return nd.gaussian_filter(nd.distance_transform_edt(seen)-nd.distance_transform_edt(~seen),1.) if seen.any() else None
+
+
+def strips(sheet, view, names, low):
+    """The strips of a shape together with what is wound around it: [strip, row, then for the left and the right end: its place in columns, whether it is a real
+    end and not hidden, whether a band lies there]. low: the last row of the shape in any view."""
+    import branch
+    o = sheet.owner[view]; ids = [sheet.id[n] for n in names]; over = np.r_[False,sheet.hides[view][:,np.array(ids)-1].all(1)]; over[ids] = False; band = np.isin(o,ids[1:]); wide = o.shape[1]
+    # Where it meets another part below it does not end, and what lies in the middle of it lies on it. It goes on there, down to its last row.
+    m = np.isin(o,ids); y0 = np.flatnonzero(m.any(1))[0]; cols = np.flatnonzero(m.any(0)); last = len(m)-1-m[::-1][:,cols].argmax(0)
+    for c,r in zip(cols,last): m[r+1:low+1,c] |= o[min(r+1,len(o)-1),c]>0
+    m = nd.binary_fill_holes(m); out = []
+    for i,(a,l,r) in enumerate(branch.strips(m[y0:np.flatnonzero(m.any(1))[-1]+1])):
+        y = y0+a+np.arange(len(l)); at = lambda table,x: table[y,np.clip(x,0,wide-1).astype(int)]
+        out.append(np.stack([np.full(len(y),i),y,l,~over[at(o,np.floor(l)-1)],at(band,np.floor(l)),r,~over[at(o,np.ceil(r))],at(band,np.ceil(r)-1)],1))
+    return np.vstack(out)
+
+
+def big(m):
+    """The largest piece of a region."""
+    lab,k = nd.label(m); return lab==1+np.argmax(np.bincount(lab.ravel())[1:]) if k else m
+
+
+def hand(sheet, name, side, line, groove):
+    """A hand that two views show: the side view shows its back with the fingers, the front view how thick it is and the thumb. All at the heights of the front view.
+    shape: its outline from the side. row: for every row the depth of its middle and half its thickness, across. half: half its thickness at every pixel, thinner at the line beside a finger.
+    thumb: where it stands out past the palm in front, how thick it is there. at: the depth of the thumb, how far the outline in front reaches across. turn: first row and height in both views."""
+    import solid
+    flat = big(sheet.owner["side"]==sheet.id[side]); edgewise = big(sheet.owner["front"]==sheet.id[name]); fy = np.flatnonzero(edgewise.any(1)); sy = np.flatnonzero(flat.any(1)); thumb = 1 if name.endswith("_R") else -1; mid,thick = [],[]
+    for y in fy:
+        e = np.flatnonzero(edgewise[y]); q = np.split(e,np.flatnonzero(np.diff(e)>1)+1); q = q[0] if thumb>0 else q[-1] # The thumb points toward the body, the fingers hang on the outside.
+        c = sheet.across("front",np.array([q[0],q[-1]+1.])); mid.append(c.mean()); thick.append(abs(c[1]-c[0])/2)
+    mid,thick = np.array(mid),np.array(thick)
+    # The fingers tell how thick the hand is where the thumb makes the row wider.
+    outer = mid-thumb*thick; thick = np.minimum(thick,np.median(thick[-len(thick)//2:])); mid = outer+thumb*thick
+    soft = lambda q: nd.gaussian_filter1d(q,line,mode="nearest"); rows = np.arange(len(flat)); src = np.rint(sy[0]+(rows-fy[0])/max(np.ptp(fy),1)*np.ptp(sy)).astype(int); ok = (rows>=fy[0])&(rows<=fy[-1]); here = lambda t: np.where(ok[:,None],t[np.clip(src,0,len(flat)-1)],False)
+    shape = here(flat); own = shape&~here(groove) if groove is not None else shape; t = np.interp(rows,fy,soft(thick))[:,None]; half = t*np.tanh(solid.swell(own)/t); half = np.maximum(half,nd.gaussian_filter(half,line/2)); m = np.interp(rows,fy,soft(mid))
+    cols = sheet.across("front",np.arange(edgewise.shape[1])+.5)[None]; rest = nd.binary_opening(edgewise&((cols-m[:,None])*thumb>t)); z = 0.; near = np.zeros_like(edgewise) # What stands out past the palm.
+    if rest.any():
+        # The thumb grows from the front edge of the palm: there its own round side ends.
+        near = nd.binary_dilation(big(rest),iterations=2)&edgewise; palm = np.nonzero(shape[:(fy[0]+fy[-1])//2])[1]; z = float(sheet.across("side",palm+.5).max()-solid.swell(near).max())
+    return {"side/shape":shape,"side/row":np.stack([m,t[:,0]]),"side/half":half,"front/thumb":np.where(near,np.maximum(solid.swell(near),1e-6),0),"all/at":np.array([z,np.ptp(cols[0][edgewise.any(0)])]),"all/turn":np.array([fy[0],np.ptp(fy),sy[0],np.ptp(sy)],float)}
+
+
+def tables(sheet, shape, line, boxes, brows, inner, skin, grooves):
+    """What the views show of whole parts, as {"view/kind/part": numbers}. shape: how each part is built.
+    inner: for every part that can be open, what lies inside it. skin: the parts that are skin.
+    may: where a part can lie, brim: where that is the far half of a brim, cover: which part lies over it, rows: its first and last row."""
+    out = {}
+    for v,o in sheet.owner.items():
+        out[f"{v}/figure/all"] = o>0; out[f"{v}/bare/all"] = np.isin(o,[sheet.id[n] for n in sheet.names if n=="face" or shape(n) in ("ear","neck")])
+        out[f"{v}/skin/all"] = np.isin(o,[sheet.id[n] for n in skin])
+        for n in sheet.names:
+            if not sheet.seen(v,n): continue
+            me = sheet.id[n]; ok = np.array([False]+[k==n or k in sheet.grown.get(n,()) or not sheet.hides[v][me-1,i] for i,k in enumerate(sheet.names)]); r = np.flatnonzero((o==me).any(1))
+            out[f"{v}/may/{n}"],out[f"{v}/brim/{n}"],out[f"{v}/cover/{n}"],out[f"{v}/rows/{n}"] = ok[o],sheet.behind(v,n),np.where(np.r_[False,sheet.hides[v][:,me-1]][o],o,0),np.array([r[0],r[-1]])
+            gap = opening(sheet,v,n,inner[n],[k for k in sheet.names if shape(k)=="attached"],line,shape(n)=="closed") if n in inner else None
+            if gap is not None: out[f"{v}/opening/{n}"] = gap
+        near = o[tuple(nd.distance_transform_edt(o==0,return_distances=False,return_indices=True))]; bare = [n for n in sheet.names if shape(n)=="skin"]
+        for n in sheet.names:
+            if sheet.seen(v,n) and shape(n) in ("wrap","tube"): out[f"{v}/beside/{n}"] = (o==0)&(near==sheet.id[n]) # The paper that lies nearest to this part.
+            if sheet.seen(v,n) and n in bare: # An edge of skin is real beside the paper, or beside something that lies behind it. The other leg may cover it.
+                me = sheet.id[n]; out[f"{v}/clear/{n}"] = np.array([True]+[not sheet.hides[v][i,me-1] and k[:-2 if k[-2:] in ("_R","_L") else None]!=n[:-2 if n[-2:] in ("_R","_L") else None] and k not in bare for i,k in enumerate(sheet.names)])[o]
+        for n in sheet.names:
+            if sheet.seen(v,n) and shape(n) in ("attached","strand"): out[f"{v}/piece/{n}"],out[f"{v}/course/{n}"] = pieces(o==sheet.id[n])
+            if v=="front" and sheet.seen(v,n) and shape(n)=="hand": out[f"{v}/cuff/{n}"] = cuff(sheet,n)
+    out["all/stray/all"] = np.array(sheet.stray())
+    import solid
+    for v,o in sheet.owner.items():
+        for n in sheet.names:
+            if not sheet.seen(v,n): continue
+            out[f"{v}/shape/{n}"] = o==sheet.id[n]
+            if shape(n) not in ("ear","hand","strand","attached","separate","closed"): continue
+            m = o==sheet.id[n]; m = big(m) if shape(n) in ("ear","hand") else m; y,x = np.nonzero(m); at = sheet.across(v,x+.5); groove = grooves.get((v,n)) if shape(n)=="strand" else None
+            out[f"{v}/shape/{n}"] = m; out[f"{v}/round/{n}"] = solid.swell(m) # As deep as it is wide.
+            if shape(n)=="strand": out[f"{v}/locks/{n}"] = solid.swell(m&~groove) if groove is not None and (m&~groove).any() else out[f"{v}/round/{n}"] # The same, but every lock of hair for itself.
+            low,high = nd.minimum(at,y,np.arange(len(m))),nd.maximum(at,y,np.arange(len(m))); have = m.any(1); out[f"{v}/span/{n}"] = np.stack([np.where(have,low,np.nan)-.5,np.where(have,high,np.nan)+.5]) # Its two sides at every height.
+    for n in sheet.names:
+        pair = n[-2:] in ("_R","_L"); near = "_L" if sheet.facing<0 else "_R" # The near hand of the side view stands for both.
+        for s in ([k for k in (n[:-2]+near,n[:-2]+("_R" if near=="_L" else "_L")) if k in sheet.id] if pair else [n]):
+            if shape(n)=="hand" and sheet.seen("front",n) and sheet.seen("side",s):
+                for q,t in hand(sheet,n,s,line,grooves.get(("side",s))).items(): out[f"{q.split('/')[0]}/hand_{q.split('/')[1]}/{n}"] = t
+                break
+    if "front" in sheet.owner and sheet.seen("front","face"):
+        box,full,own = sheet.ink("front","face",line); usual = np.median(full[own[box]],axis=0); out["front/usual/face"] = usual
+        out["front/picture/face"] = face_colors(sheet,line,usual,boxes,brows)
+    return out
+
+
 def tip(own):
     """The middle of the last row of a region, as (column, row)."""
     y = np.flatnonzero(own.any(1))[-1]; return [float(np.flatnonzero(own[y]).mean()+.5),float(y+.5)]
@@ -214,7 +346,7 @@ def cuts_into(owner, a, b, line):
     m = owner==a; y,x = np.nonzero((owner==b)&nd.binary_dilation(m,iterations=int(line)+2)); inside = np.argwhere(m)[:,::-1]
     try: hull = np.c_[x,y][ConvexHull(np.c_[x,y]).vertices]; n = (Delaunay(hull).find_simplex(inside)>=0).sum()
     except (QhullError,ValueError): return False # Too few pixels, or all in one row.
-    return bool(n>(line+1)*np.ptp(np.c_[x,y],axis=0).max())
+    return bool(n>len(x)) # Along an even border no more than the strip of pixels beside it lies there.
 
 
 def again(owner, round_):
@@ -284,8 +416,11 @@ def grooves(image, own, line):
     yy,xx,xy = (nd.gaussian_filter(a,s,order=o) for o in ((2,0),(0,2),(1,1)))
     ridge = np.clip((yy+xx)/2+np.sqrt(((yy-xx)/2)**2+xy**2),0,None)*own
     v = np.sort(ridge[own]); n = np.arange(1,len(v)); left = np.cumsum(v)[:-1]; total = v.sum()
-    cut = v[(left**2/n+(total-left)**2/(len(v)-n)).argmax()]; lab,k = nd.label((ridge>cut)&own,ROUND); long = np.zeros(k+1,bool)
-    for i,q in enumerate(nd.find_objects(lab)): long[i+1] = max(q[0].stop-q[0].start,q[1].stop-q[1].start)>4*(line+1)
+    cut = v[(left**2/n+(total-left)**2/(len(v)-n)).argmax()]; lab,k = nd.label((ridge>cut)&own,ROUND); long = np.zeros(k+1,bool); size = np.array([0]+[max(q[0].stop-q[0].start,q[1].stop-q[1].start) for q in nd.find_objects(lab)])
+    # What parts two strands is longer than a strand is wide there: from one side, or the next line at least as long as itself, to the other.
+    far = nd.distance_transform_edt(np.pad(own,1))[1:-1,1:-1]
+    for n in np.unique(size[1:])[::-1]:
+        same = np.flatnonzero(size==n); wide = 2*nd.median(far,lab,same); long[same] = n>wide+line; far = np.minimum(far,nd.distance_transform_edt(~np.isin(lab,same)))
     return long[lab]
 
 
@@ -310,13 +445,13 @@ def hair_and_skin(image, owner, skin, hair, keep, line):
     """Settles by color what lies along the border of hair and skin. Returns the owners.
     A spot in the skin that is as dark as hair and hangs together with the hair is the tip of a strand. A spot in the hair that has
     the color of skin and hangs together with the skin is skin that shows between the strands.
-    keep: the eyes. A spot that is part of one stays, and so does the fold of its lid, which runs along above it while strands run down.
+    keep: the eyes. A spot that is part of one stays, and so does the fold of its lid: a line that runs across, nearer to the eye than to the hair.
     The line around the face stays with the face as well: only what reaches further in than a line is wide is a tip."""
     a = np.asarray(image,float); s,h = owner==skin,owner==hair; out = owner.copy()
     if not s.any() or not h.any(): return out
     one,two = np.median(a[s],0),np.median(a[h],0); d = two-one; like = (a-one)@d/(d@d)>.5
     tone = a.mean(-1); yy,xx = (nd.gaussian_filter(tone,max(line/2,.7),order=o) for o in ((2,0),(0,2))); lids = np.zeros(s.shape,bool); lab,_ = nd.label(keep,ROUND)
-    for i,q in enumerate(nd.find_objects(lab),1): high = (q[0].stop-q[0].start)/2; lids |= nd.distance_transform_edt(lab!=i)<=high
+    for i in range(1,lab.max()+1): lids |= nd.distance_transform_edt(lab!=i)<nd.distance_transform_edt(~h)
     past = nd.distance_transform_edt(~h)>line; edge = nd.binary_dilation((owner!=skin)&~h,iterations=int(np.ceil(line))+1); deep = s&like&past&~edge&~(lids&(yy>xx)); tip = s&like&~edge&~(lids&(yy>xx))&nd.binary_dilation(deep,ROUND,iterations=int(np.ceil(line)))
     for spot,other,to in ((tip,h,hair),(h&~like,s,skin)):
         lab,_ = nd.label(spot,ROUND); touch = np.unique(lab[nd.binary_dilation(other,ROUND)&spot]); held = np.unique(lab[spot&keep]); out[np.isin(lab,np.setdiff1d(touch,np.r_[0,held]))] = to

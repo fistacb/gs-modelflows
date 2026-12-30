@@ -10,6 +10,7 @@ import skeleton
 from shared.bones import rings
 
 PAPER,INK = 255,(40,30,40)
+TRIM,GEM = (225,180,80),(250,190,60) # The hem of the coat has a trim, and the right half of the plate another color. Both belong to their part.
 COLORS = dict(head=(240,205,180),neck=(236,200,176),hand=(238,202,178),hair=(150,90,60),coat=(60,90,160),sleeve=(90,120,190),stocking=(190,190,210),shoe=(90,60,50),belt=(200,170,60),plate=(210,70,70),cord=(70,170,110),hat=(110,60,140),plume=(150,90,180),staff=(160,130,90))
 SHAPES = dict(head="head",neck="neck",hand="hand",hair="strand",coat="wrap",sleeve="tube",stocking="tube",shoe="tube",belt="band",plate="attached",cord="strand",hat="closed",plume="flare",staff="separate")
 
@@ -42,7 +43,7 @@ def solids(scale, wide, legs):
     hat = big(1.42); hat = hat[hat[:,1]<brow]; out["hat"] = np.vstack([hat*[1,1,1]]); foot = hat[hat[:,1]>brow-2]; w,d = np.ptp(foot[:,0])/2,np.ptp(foot[:,2])/2
     out["plume"] = np.vstack([np.c_[w*s*np.cos(a),0*a+brow+(s-1)*scale*.03,mid[2]+d*s*np.sin(a)] for s in np.linspace(1,1.6,90)])
     wr = j["tip_right"]; r = scale*.008; h = np.arange(ground-scale*.75,ground,.7); out["staff"] = (np.c_[0*h+wr[0],h,0*h+wr[2]+scale*.02][:,None]+np.stack([r*np.cos(a_),0*a_,r*np.sin(a_)],1)[None]).reshape(-1,3)
-    return out,j,dict(ground=ground,eye=eye,chin=chin,top=top,half=np.ptp(head[:,0])/2,front=head[:,2].max(),g=g)
+    return out,j,dict(ground=ground,eye=eye,chin=chin,top=top,half=np.ptp(head[:,0])/2,front=head[:,2].max(),g=g,trim=hem-1.5*g,hem=hem)
 
 
 def draw(folder, scale=380., wide=1., legs=1.):
@@ -55,7 +56,7 @@ def draw(folder, scale=380., wide=1., legs=1.):
         deep = np.full((h,w),-np.inf); own = np.zeros((h,w),int)
         for k,n in enumerate(names):
             q = parts[n]; c,r = np.floor(q[:,across[0]]*across[1]+reach).astype(int),np.floor(q[:,1]-y0).astype(int); d = np.full((h,w),-np.inf); np.maximum.at(d,(r,c),q[:,depth[0]]*depth[1]); d = nd.grey_closing(np.where(np.isfinite(d),d,-1e6),size=(3,3)); m = (d>-1e5)&(d>deep); deep[m] = d[m]; own[m] = k+1
-        tone = np.array([(PAPER,)*3,*COLORS.values()],np.uint8)[own]; edge = np.zeros(own.shape,bool)
+        tone = np.array([(PAPER,)*3,*COLORS.values()],np.uint8)[own]; row,col = np.indices(own.shape); tone[(own==1+names.index("coat"))&(row+y0+.5>known["trim"])] = TRIM; tone[(own==1+names.index("plate"))&(col+.5>reach)] = GEM; edge = np.zeros(own.shape,bool)
         for a,b in ((np.s_[1:],np.s_[:-1]),(np.s_[:,1:],np.s_[:,:-1])): m = own[a]!=own[b]; edge[a] |= m; edge[b] |= m
         tone[edge&(own>0)] = INK
         eyes = []; e = int(round(known["eye"]-y0)); s = max(2,int(scale*.008))

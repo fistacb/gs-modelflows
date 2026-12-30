@@ -2,7 +2,41 @@
 import numpy as np
 from PIL import Image
 from scipy import ndimage as nd
-from place import base
+from relate import base
+
+
+PLAIN = 30 # From this distance on two colors are seen as different at a glance.
+SHARE = .02 # Up to this share of a part single pixels may differ, such as a shine.
+
+
+def colors(sheet, parts, builder, out):
+    """How far the color of the model is from the drawn one: {view: {part: (pixels, how far off on average, share of them that is plainly another color)}}.
+    Only pixels count that show the same part in both, away from the drawn line around it. A place may be off by the width of that line."""
+    found = {}; tiles = []; reach = 2*int(np.ceil(builder.line))+1
+    for v in sheet.views():
+        _,who,names = builder.outermost(v); pic = sheet.drawn[v].astype(float); h,w = who.shape; tot = np.zeros((h,w,3)); n_ = np.zeros((h,w)); k = 0 if v=="side" else 2; sign = dict(front=1,back=-1,side=-sheet.facing)[v]
+        deep = np.full((h,w),-np.inf); at = []
+        for n in names:
+            q = parts[n]; x,y = sheet.place(v,q["p"]); c,r = np.floor(x).astype(int),np.floor(y).astype(int); ok = (c>=0)&(r>=0)&(c<w)&(r<h); at.append((r[ok],c[ok],sign*q["p"][ok,k],q["rgb"][ok])); np.maximum.at(deep,at[-1][:2],at[-1][2])
+        for r,c,d,rgb in at: top = d>=deep[r,c]-1.; np.add.at(tot,(r[top],c[top]),rgb[top]); np.add.at(n_,(r[top],c[top]),1)
+        model = tot/np.maximum(n_,1)[...,None]; own = lambda n: "neck" if n.startswith("body_") else n.split(".")[0]; ids = np.array([0]+[sheet.id.get(own(n),0) for n in names])[who]
+        off = np.full((h,w),np.inf); half = reach//2
+        for dy in range(-half,half+1):
+            for dx in range(-half,half+1): off = np.minimum(off,np.linalg.norm(np.roll(pic,(dy,dx),(0,1))-model,axis=-1))
+        mark = pic*.35+160; found[v] = {}
+        for i,n in enumerate(sheet.names):
+            m = sheet.owner[v]==i+1; inner = nd.distance_transform_edt(np.pad(m,1))[1:-1,1:-1]>builder.line+1; m = inner&(ids==i+1)&(n_>0)
+            if m.sum()<reach**2: continue
+            bad = m&(off>PLAIN); found[v][n] = int(m.sum()),round(float(off[m].mean()),1),round(float(bad.sum()/m.sum()),3); mark[m] = model[m]; mark[bad] = (220,30,30)
+        tiles.append(np.concatenate([pic,mark],1).clip(0,255).astype(np.uint8))
+    if out: Image.fromarray(np.concatenate(tiles,1)).save(out/"colors.png")
+    return found
+
+
+def open_rows(owner, me, hides):
+    """The rows in which both ends of a part are its own, and not where something that lies over it begins. me: its number."""
+    m = owner==me; rows = np.flatnonzero(m.any(1)); wide = m.shape[1]; l,r = m[rows].argmax(1),wide-1-m[rows][:,::-1].argmax(1); over = np.r_[False,hides[:,me-1]]
+    beyond = lambda x: np.where((x>=0)&(x<wide),owner[rows,np.clip(x,0,wide-1)],0); return rows[~over[beyond(l-1)]&~over[beyond(r+1)]]
 
 
 def compare(sheet, parts, builder, out, step):
@@ -47,6 +81,8 @@ def compare(sheet, parts, builder, out, step):
                 continue
             rows_ = np.flatnonzero(m.any(1)&h.any(1)); wide = lambda q: np.array([np.ptp(np.flatnonzero(q[y]))+1 for y in rows_])
             if len(rows_)<.5*m.any(1).sum(): wrong.append(f"side: {n} is mostly missing"); continue
+            rows_ = np.intersect1d(np.intersect1d(rows_,open_rows(want,i+1,sheet.hides[v])),open_rows(np.where(h,i+1,got),i+1,sheet.hides[v])) # How thick it is shows only where nothing covers one of its ends.
+            if not len(rows_): continue
             a,b = wide(m),wide(h); d = float(np.median(b-a)); span = lambda q,k: int(np.ptp(np.flatnonzero(q.any(k))))+1
             if builder.role(n)["shape"]=="flare" and span(m,0)>span(m,1):
                 # A leaning plate is wider than high: one row up or down changes the width of a row much, although nothing is thicker. Its whole depth and height are compared.
@@ -86,3 +122,9 @@ def beside(sheet, parts, file, rows=None, zoom=1., step=1.25, skip=()):
         size = got.shape[1],got.shape[0]
         top.append(np.asarray(Image.fromarray(sheet.drawn[v][int(y0):int(y1),l:r].astype(np.uint8)).resize(size,Image.Resampling.LANCZOS))); low.append(got)
     Image.fromarray(np.concatenate([np.concatenate(top,1),np.concatenate(low,1)],0)).save(file)
+
+
+def on_surface(made, surfaces):
+    """How far the splats of every part lie from the surface that was settled for it, at most, in pixels."""
+    from scipy.spatial import cKDTree
+    return {n:float(cKDTree(surfaces[n]).query(q["p"])[0].max()) for n,q in made.items()}

@@ -1,6 +1,7 @@
 """Which part every drawn pixel shows: the one that fits best, by one calculation for all parts.
 
 Two things speak for a part at a pixel: how near the coarse answer of SAM 3 for it is, and how usual the color of the pixel is in that part, nearby and as a whole.
+A place does not speak for itself: its color counts for a part only as far as the part shows that color elsewhere.
 Both are chances, so they are multiplied. Pixels of one color that lie side by side are judged together, so that a border comes to lie on a change of color."""
 from __future__ import annotations
 import numpy as np
@@ -11,7 +12,6 @@ SPREAD = 1.5
 MISSED = .05
 STEP = .2
 LEAK = .98
-TURNS = 2
 
 
 def guided(guide, r):
@@ -46,27 +46,92 @@ def spread(m, stop, cell):
     return q
 
 
-def chances(image, first, solid_, count, cell):
-    """The two chances for every part at every pixel, multiplied, as logarithms."""
-    a = np.asarray(image,float); q = np.minimum((a/256*BINS).astype(int),BINS-1); h,w = first.shape; out = np.zeros((count+1,h,w),np.float32); least = 1/first.size; stop = np.where(solid_,ink(image,solid_),1.)*LEAK; total = (first>0).sum()
-    for k in range(count+1):
-        m = first==k
-        if not m.any(): out[k] = -np.inf; continue
-        # An answer of SAM 3 is off by about one cell. Now and then it misses a place altogether, and then a large part is as much likelier to show there as it is larger.
-        near = (1-MISSED)*spread(m,stop,cell)+MISSED*m.sum()/total
-        H = np.zeros((BINS,)*3); np.add.at(H,tuple(q[m].T),1); H = nd.gaussian_filter(H,SPREAD)
-        out[k] = np.log(near)+np.log(H[tuple(np.moveaxis(q,-1,0))]/m.sum()+least)
+def connected(inner, alike):
+    """Numbers for the pixels of inner that hang together over neighbours that are alike, -1 elsewhere. alike: takes the two sides of all pairs of neighbours, as index expressions."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    at = np.arange(inner.size).reshape(inner.shape); pairs = []
+    for p,q in ((np.s_[1:],np.s_[:-1]),(np.s_[:,1:],np.s_[:,:-1])): ok = inner[p]&inner[q]&alike(p,q); pairs.append((at[p][ok],at[q][ok]))
+    i,j = (np.concatenate([k[n] for k in pairs]) for n in (0,1)); lab = connected_components(coo_matrix((np.ones(len(i),bool),(i,j)),(inner.size,)*2),directed=False)[1]
+    return np.where(inner.ravel(),lab,-1)
+
+
+def areas(image, solid_):
+    """Places of one color, numbered: neighbours that differ by no more than one bin of the histogram, without the drawn lines."""
+    a = np.asarray(image,float); return connected(solid_&(ink(image,solid_)<=.5),lambda p,q: np.linalg.norm(a[p]-a[q],axis=-1)<=256/BINS)
+
+
+def narrow(lab, shape, cell):
+    """The parts of the places of one color that are nowhere wider than the error of SAM 3 on both sides, numbered, -1 elsewhere: small places, and what runs out of a wide place, as skin does between two strands."""
+    at = lab.reshape(shape); rim = np.zeros(shape,bool); down,right = at[1:]!=at[:-1],at[:,1:]!=at[:,:-1]; rim[1:] |= down; rim[:-1] |= down; rim[:,1:] |= right; rim[:,:-1] |= right
+    core = nd.distance_transform_edt(np.pad(~rim,1,constant_values=False))[1:-1,1:-1]+1>cell; far,(j,i) = nd.distance_transform_edt(~core,return_indices=True) if core.any() else (np.full(shape,np.inf),np.indices(shape))
+    return connected((at>=0)&~((far<=cell)&(at[j,i]==at)),lambda p,q: at[p]==at[q])
+
+
+def across(owner, count):
+    """For every part the pixels from which it is reached up, down, left or right as the next part, or as the one behind that. There it may go on under its neighbour."""
+    out = np.zeros((count+1,*owner.shape),bool); rows,cols = np.indices(owner.shape)
+    for turn in range(4):
+        o = np.rot90(owner,turn); h,w = o.shape; first = np.zeros(o.shape,int); second = np.zeros(o.shape,int)
+        for x in range(1,w):
+            new = o[:,x]!=o[:,x-1]; first[:,x] = np.where(new,o[:,x-1],first[:,x-1]); second[:,x] = np.where(new,first[:,x-1],second[:,x-1])
+        for near in (first,second): out[np.rot90(near,-turn),rows,cols] = True
     return out
 
 
-def owners(image, first, solid_, count, cell, turns=None):
-    """first: the coarse regions, 0 where none is known. solid_: the pixels that are drawn at all."""
+def nearness(image, first, solid_, count, cell):
+    """How likely each part is at every pixel by the answer of SAM 3 alone. It is off by about one cell. Now and then it misses a place altogether, and then a large part is as much likelier to show there as it is larger.
+    Where the part does not go on behind a neighbour either, two things had to go wrong."""
+    stop = np.where(solid_,ink(image,solid_),1.)*LEAK; total = (first>0).sum(); joined = across(first,count); out = np.zeros((count+1,*first.shape))
+    for k in range(count+1):
+        m = first==k
+        if m.any(): out[k] = (1-MISSED)*spread(m,stop,cell)+np.where(joined[k]|m,MISSED,MISSED**2)*m.sum()/total
+    return out
+
+
+def tones(image, lab):
+    """What stays the same however the parts are divided: which color of which place every pixel has, and how alike the colors of one place are. lab: the places of one color."""
+    from scipy.sparse import csr_matrix
+    q = np.minimum((np.asarray(image,float).reshape(-1,3)/256*BINS).astype(int),BINS-1); code = ((lab.astype(np.int64)+1)*BINS+q[:,0])*BINS**2+q[:,1]*BINS+q[:,2]; kinds,of = np.unique(code,return_inverse=True); of = of.ravel()
+    place,tint = kinds//BINS**3-1,np.stack([kinds//BINS**2%BINS,kinds//BINS%BINS,kinds%BINS],1); d = np.zeros(2*BINS+1); d[BINS] = 1; bell = nd.gaussian_filter1d(d,SPREAD,mode="constant"); rows,cols,much = [],[],[]
+    start = np.flatnonzero(np.r_[True,np.diff(place)!=0]); end = np.r_[start[1:],len(place)]
+    for i,j in zip(start,end):
+        if place[i]<0: continue
+        k = np.prod(bell[BINS+tint[i:j,None]-tint[None,i:j]],-1); r,c = np.nonzero(k); rows.append(r+i); cols.append(c+i); much.append(k[r,c])
+    number = np.cumsum(np.r_[True,np.diff(place)!=0])-1; none = place<0
+    return dict(of=of,tint=tint,number=np.where(none,-1,number),alike=csr_matrix((np.concatenate(much),(np.concatenate(rows),np.concatenate(cols))),(len(kinds),)*2) if much else csr_matrix((len(kinds),)*2))
+
+
+def chances(near, now, tone):
+    """The two chances for every part at every pixel, multiplied, as logarithms. near: from nearness, which stays the same. now: the parts as they are divided so far, which tell their colors. tone: from tones."""
+    of,tint,number = tone["of"],tone["tint"],tone["number"]; count = len(near)-1; many = len(tint); out = np.zeros((count+1,*now.shape),np.float32); least = 1/now.size
+    have = np.bincount(of*(count+1)+now.ravel(),minlength=many*(count+1)).reshape(many,-1).astype(float); sizes = have.sum(0); placed = number>=0; n = number.max()+1
+    # What a place adds to the color of the part it was given to is taken off again there. Only the largest place of a part stands for the part itself.
+    held = np.stack([np.bincount(number[placed],have[placed,k],n) for k in range(count+1)],1); largest = n-1-held[::-1].argmax(0); own = tone["alike"]@have
+    for k in range(count+1):
+        if not sizes[k]: out[k] = -np.inf; continue
+        H = np.bincount(np.ravel_multi_index(tint.T,(BINS,)*3),have[:,k],BINS**3).reshape((BINS,)*3); hit = nd.gaussian_filter(H,SPREAD,mode="constant")[tuple(tint.T)]; less = placed&(number!=largest[k])
+        out[k] = np.log(near[k])+np.log(np.maximum(hit-np.where(less,own[:,k],0),0)/np.maximum(sizes[k]-np.where(less,held[number,k],0),1)+least)[of].reshape(now.shape)
+    return out
+
+
+def as_one(owner, L, thin):
+    """What is no wider than the error of SAM 3 goes to one part as a whole: the one that all of its pixels together speak for most. No border inside of it could be told from that error. thin: from narrow."""
+    ok = thin>=0; total = np.stack([np.bincount(thin[ok],np.nan_to_num(l.ravel()[ok],neginf=-1e6),thin.max()+1) for l in L])
+    out = owner.ravel().copy(); out[ok] = total.argmax(0)[thin[ok]]; return out.reshape(owner.shape)
+
+
+def owners(image, first, solid_, count, cell):
+    """first: the coarse regions, 0 where none is known. solid_: the pixels that are drawn at all. Goes on until nothing changes any more, or a division comes up again."""
     solid_ = halfway(image,solid_)
     a = nd.gaussian_filter(np.asarray(image,float),(.5,.5,0))/255; run = guided(a,int(np.ceil(cell))); o = np.where(solid_,first,0)
-    for _ in range(turns or TURNS):
-        L = chances(image,o,solid_,count,cell); L[0] = -np.inf; top = L.max(0); P = np.exp(L-top); P /= P.sum(0)
-        o = np.where(solid_,np.stack([run(p) if p.any() else p-1 for p in P]).argmax(0),0)
-    o = beside_lines(image,o,solid_); kept = worth(o,L,solid_); return enclosed(kept),kept!=o # A shine or a speck does not show the color of the part it lies on.
+    lab = areas(image,solid_); thin = narrow(lab,o.shape,cell); near = nearness(image,o,solid_,count,cell); tone = tones(image,lab); met = set()
+    from concurrent.futures import ThreadPoolExecutor
+    many = ThreadPoolExecutor(); each = lambda p: run(p) if p.any() else p-1 # The parts do not depend on each other.
+    while o.tobytes() not in met:
+        met.add(o.tobytes()); L = chances(near,o,tone); L[0] = -np.inf; top = L.max(0); P = np.exp(L-top); P /= P.sum(0)
+        o = as_one(np.where(solid_,np.stack(list(many.map(each,P))).argmax(0),0),L,thin)
+    many.shutdown(); o = beside_lines(image,o,solid_); kept = worth(o,L,solid_,lab); return enclosed(kept),kept!=o # A shine or a speck does not show the color of the part it lies on.
 
 
 def beside_lines(image, owner, solid_):
@@ -76,15 +141,15 @@ def beside_lines(image, owner, solid_):
     j,i = nd.distance_transform_edt(~area,return_indices=True)[1]; return np.where(dark,owner[j,i],owner)
 
 
-def worth(owner, L, solid_):
-    """Every separate piece has to explain the drawing better by more than it takes to describe it: its place, and one of three directions for every step along its outline.
-    Otherwise it is a shine or a speck of the part around it. Both ways are summed up over the piece, and the better one is taken."""
-    out = owner.copy(); place = np.log(solid_.sum())
+def worth(owner, L, solid_, lab):
+    """Every separate piece has to explain the drawing better by more than it takes to describe it: its place, and one of three directions for every step of its outline that no change of color shows already. lab: the places of one color.
+    Otherwise it is a shine or a speck of the part around it. Both ways are summed up over the piece, and the better one is taken. The drawn lines in it do not count: their color is that of no part."""
+    out = owner.copy(); place = np.log(solid_.sum()); at = lab.reshape(owner.shape); told = at>=0; same = [(at[1:]==at[:-1])&(at[1:]>=0),(at[:,1:]==at[:,:-1])&(at[:,1:]>=0)]
     for k in np.unique(owner[owner>0]):
         lab,n = nd.label(owner==k,np.ones((3,3))); size = np.bincount(lab.ravel()); size[0] = 0
         for i,s in enumerate(nd.find_objects(lab),1):
-            s = tuple(slice(max(q.start-1,0),q.stop+1) for q in s); m = lab[s]==i; p = np.pad(m,1).astype(int); rim = np.abs(np.diff(p,axis=0)).sum()+np.abs(np.diff(p,axis=1)).sum()
-            near = np.unique(owner[s][nd.binary_dilation(m)&~m]); near = near[near>0]; total = {int(j):float(L[j][s][m].sum()) for j in near}; total[int(k)] = float(L[k][s][m].sum())-(size.argmax()!=i)*(place+rim*np.log(3))
+            s = tuple(slice(max(q.start-1,0),q.stop+1) for q in s); m = lab[s]==i; rim = sum(int((np.diff(m.astype(int),axis=k)!=0)[same[k][tuple(slice(q.start,q.stop-(j==k)) for j,q in enumerate(z))]].sum()) for z in [tuple(slice(q.start,min(q.stop,n_)) for q,n_ in zip(s,owner.shape))] for k in (0,1))
+            near = np.unique(owner[s][nd.binary_dilation(m)&~m]); near = near[near>0]; total = {int(j):float(L[j][s][m&told[s]].sum()) for j in near}; total[int(k)] = float(L[k][s][m&told[s]].sum())-(size.argmax()!=i)*(place+rim*np.log(3))
             out[s][m] = max(total,key=total.get)
     return out
 

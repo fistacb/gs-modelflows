@@ -5,6 +5,7 @@ A shape that is changed is changed here, or before it gets here. Splats are laid
 """
 import numpy as np
 from scipy import ndimage as nd
+import solid
 
 
 def unit(v): return v/np.maximum(np.linalg.norm(v,axis=-1,keepdims=True),1e-12)
@@ -162,7 +163,7 @@ def over(m, own, new, gap, scale, size, turns=16):
     from scipy import ndimage as nd
     p = m["p"].copy(); out = own>=0; room = np.where(out,np.minimum(own,gap)*scale,-np.inf); wide = 4.
     for turn in range(turns):
-        d,way = new(p); lack = np.maximum(room-d,0)
+        d,way = new(p); lack = solid.over(d,room,np.inf)-d
         if not (lack>.05*size).any(): break
         push = lack[:,None]*way
         if turn<turns//2: # The last turns only make sure of the room.

@@ -9,7 +9,35 @@ from scipy import ndimage as nd
 VIEWS = ("front","side","back")
 
 
-class Sheet:
+class Views:
+    """Where the views lie in space, which parts they show, and the colors and edges that were measured in them. It has neither the picture nor the regions, so whoever gets only this cannot read the drawing."""
+    def __init__(self, axes, names, hides, shown, line, inks, borders, skin=()):
+        self.axes,self.names,self.hides,self.shown,self.line,self.inks,self.borders,self.skin = axes,list(names),hides,shown,line,inks,borders,list(skin); self.flares,self.skull,self.grown = [],{},{}
+        self.id = {n:i+1 for i,n in enumerate(self.names)}; self.facing = axes["side"]["facing"] if "side" in axes else -1
+
+    def views(self): return [v for v in VIEWS if v in self.axes and v in self.shown]
+
+    def place(self, view, p):
+        """Column and row of points in a view, in pixel edges."""
+        o = self.axes[view]["origin"]
+        x = p[...,0]+o if view=="front" else o-p[...,0] if view=="back" else o+self.facing*p[...,2]
+        return x,p[...,1]
+
+    def across(self, view, col):
+        """The coordinate a column of a view stands for: X in front and back, Z at the side."""
+        o = self.axes[view]["origin"]
+        return col-o if view=="front" else o-col if view=="back" else self.facing*(col-o)
+
+    def seen(self, view, name): return name in self.shown.get(view,())
+
+    def look(self, table, view, p, order=1):
+        x,y = self.place(view,p)
+        return nd.map_coordinates(table,[y-.5,x-.5],order=order,mode="nearest")
+
+    def ink(self, view, name, line): return self.inks.get((view,name))
+
+
+class Sheet(Views):
     """The drawing with an owner for every pixel and the axes that place its views in space."""
     def __init__(self, image, owner, names, axes, hides, alien=None):
         self.alien,self.skin,self.flares,self.skull,self.grown = alien or {},[],[],{},{}; self.borders = {}
@@ -23,23 +51,12 @@ class Sheet:
 
     def views(self): return [v for v in VIEWS if v in self.owner]
 
-    def place(self, view, p):
-        """Column and row of points in a view, in pixel edges."""
-        o = self.axes[view]["origin"]
-        x = p[...,0]+o if view=="front" else o-p[...,0] if view=="back" else o+self.facing*p[...,2]
-        return x,p[...,1]
-
-    def across(self, view, col):
-        """The coordinate a column of a view stands for: X in front and back, Z at the side."""
-        o = self.axes[view]["origin"]
-        return col-o if view=="front" else o-col if view=="back" else self.facing*(col-o)
-
     def pixels(self, view, name):
         """Centres of the pixels a part owns, as (X or Z, Y)."""
         y,x = np.nonzero(self.owner[view]==self.id[name])
         return np.c_[self.across(view,x+.5),y+.5]
 
-    def seen(self, view, name): return view in self.owner and (self.owner[view]==self.id[name]).any()
+    def seen(self, view, name): return view in self.owner and bool((self.owner[view]==self.id[name]).any())
 
     def allowed(self, view, name, inner=()):
         """Pixels where the part may lie: its own, and those of parts that are not known to lie behind it. The paper, and what lies behind it, prove a gap."""
@@ -86,57 +103,43 @@ class Sheet:
             self.fields[key] = evened(ok,self.line)
         return self.fields[key]
 
-    def look(self, table, view, p, order=1):
-        x,y = self.place(view,p)
-        return nd.map_coordinates(table,[y-.5,x-.5],order=order,mode="nearest")
-
     def ink(self, view, name, line):
         """The part's own colors in one view, continued over what hides it. The dark line around it belongs to the
         drawing and not to the surface, so the colors next to an edge come from just inside of it."""
         key = view,name
         if key not in self.inks:
-            own = self.owner[view]==self.id[name]
-            if not own.any(): self.inks[key] = None; return None
-            y,x = np.nonzero(own); pad = 4
-            box = slice(max(0,y.min()-pad),y.max()+pad+1),slice(max(0,x.min()-pad),x.max()+pad+1)
-            m = own[box]; deep = nd.distance_transform_edt(np.pad(m,1))[1:-1,1:-1]
-            # Against another part the drawn line may lie on either side of the border, so more of it is left out there.
-            over = np.r_[False,self.hides[view][:,self.id[name]-1]][self.owner[view][box]]
-            if name not in self.skin: over = over|np.isin(self.owner[view][box],[self.id[n] for n in self.skin]) # Skin shines through at the tips of hair.
-            if view in self.alien: over = over|(self.alien[view][box]&m)
-            cover = nd.distance_transform_edt(np.pad(~over,1,constant_values=True))[1:-1,1:-1]
-            # Where a part is so thin that hardly anything lies clear of the lines, the fifth of it that lies clearest gives the color.
-            clear = np.minimum(deep/(line+1),cover/(line+2)); core = m&(clear>=min(np.nextafter(1,2),np.quantile(clear[m],.8)))
-            pic = self.image[view][box]
-            # The line is not everywhere as thin as usual. Near an edge, what is closer in tone to that line than to the surface beside it is still line.
-            tone = pic.mean(-1); rim = m&(deep<=line)
-            if rim.any() and core.any():
-                wide = int(4*(line+1))+1; calm = nd.rank_filter(np.where(core,tone,np.median(tone[core])),wide*wide//4,size=wide); dark = float(np.median(tone[rim]))
-                off = (calm>dark)&(tone<(calm+dark)/2); blank = self.owner[view]==0
-                if blank.any(): # Nor is the paper, which mixes into the pixels at a tip.
-                    # Mixed with paper a color comes closer to it and loses its hue alike. A bright trim is as bright, but keeps a hue of its own.
-                    paper = np.median(self.image[view][blank],axis=0); gone = np.linalg.norm(pic-paper,axis=-1); hue = np.ptp(pic-paper,axis=-1); off |= (gone<np.median(gone[core])/2)&(hue<np.median(hue[core])/2)
-                # The pixel next to the line is half line, also where a bright trim makes it lighter than the cloth. Such a mixed color is not carried on.
-                near_ = nd.binary_dilation(off&m)&m; off |= near_&(tone<nd.maximum_filter(np.where(m,tone,0),3)-(calm-dark)/4)
-                clean = core&~((deep<=4*(line+1))&off)
-                if clean.any(): core = clean
-                # That margin is wide enough for any line. What lies in it and is no line, such as a bright trim along the edge, is a color of the part.
-                # Next to the paper the line itself is half paper, and as bright as a trim.
-                clear_ = nd.distance_transform_edt(~blank)[box]>line+1 if blank.any() else True; core = core|(m&(deep>1)&(cover>1)&~off&clear_)
-            _,(j,i) = nd.distance_transform_edt(~core,return_indices=True)
-            full = pic[j,i]
-            # Copied colors run in streaks away from the edge. They are smoothed the further they are carried.
-            far = nd.distance_transform_edt(~core)
-            soft = np.stack([nd.gaussian_filter(np.where(core,pic[...,c],0),6)/np.maximum(nd.gaussian_filter(core.astype(float),6),1e-6) for c in range(3)],-1)
-            typical = np.median(pic[core],axis=0)
-            reach = nd.gaussian_filter(core.astype(float),6)
-            soft = np.where(reach[...,None]>1e-3,soft,typical)
-            if name in self.skin: soft = np.broadcast_to(typical,soft.shape) # What is drawn on skin, such as an eye, ends where it ends.
-            k = np.clip((far-1)/3,0,1)[...,None]
-            k2 = np.clip((far-6)/12,0,1)[...,None] # Far from what is drawn only the usual color is left.
-            full = (full*(1-k)+soft*k)*(1-k2)+typical*k2
-            self.inks[key] = (box,full,own)
+            own = self.owner[view]==self.id[name]; self.inks[key] = tint(self,view,name,line) if own.any() else None
         return self.inks[key]
+
+
+def spread(value, weight, scales):
+    """Known colors carried on to where there are none. The closest ones count first, the wider scales fill in what is left."""
+    out = (value*weight[...,None]).sum((0,1))/max(float(weight.sum()),1e-9); out = np.broadcast_to(out,value.shape).copy()
+    for s in sorted(scales,reverse=True):
+        g = nd.gaussian_filter(weight,s); mean = np.stack([nd.gaussian_filter(value[...,c]*weight,s) for c in range(3)],-1)/np.maximum(g,1e-9)[...,None]; k = (g/(g+1e-3))[...,None]; out = out*(1-k)+mean*k
+    return out
+
+
+def tint(sheet, view, name, line):
+    """The colors of the surface of a part in one view: (box, colors, own pixels). A pixel at the edge is a mixture of the surface, the drawn line and the paper.
+    How much of it is line or paper follows from its color, and that share is replaced by the surface beside it. No pixel is taken or dropped as a whole."""
+    own = sheet.owner[view]==sheet.id[name]; y,x = np.nonzero(own); pad = int(np.ceil(4*(line+1)))
+    box = slice(max(0,y.min()-pad),y.max()+pad+1),slice(max(0,x.min()-pad),x.max()+pad+1); m = own[box]; pic = sheet.image[view][box].astype(float); blank = sheet.owner[view]==0
+    deep = nd.distance_transform_edt(np.pad(m,1))[1:-1,1:-1]; edge_ = np.exp(-(np.maximum(deep-1,0)/(line+1))**2); known = m.astype(float)
+    if view in sheet.alien: known = known*~sheet.alien[view][box]
+    if not known.any(): known = m.astype(float)
+    rim = m&(deep<=line); ink = np.median(pic[rim],axis=0); paper = np.median(sheet.image[view][blank],axis=0) if blank.any() else np.full(3,255.)
+    beside = np.exp(-np.maximum(nd.distance_transform_edt(~blank)[box]-1,0)**2) if blank.any() else np.zeros(m.shape)
+    scales = [(line+1)*2**k for k in range(5)]; clean = known*(1-edge_+1e-3)
+    def share(under, other, near):
+        """How much of another color is mixed in. Only a color that lies on the way from the surface to that one is a mixture. A trim has a hue of its own."""
+        way,off = other-under,pic-under; k = np.clip((way*off).sum(-1)/np.maximum((way**2).sum(-1),1.),0,1)
+        return k*np.exp(-(np.linalg.norm(off-k[...,None]*way,axis=-1)/uneven)**2)*near
+    for _ in range(4): # The surface tells what is mixed in, and that tells the surface.
+        under = spread(pic,clean,scales); uneven = max(float(np.sum(np.linalg.norm(pic-under,axis=-1)*clean)/clean.sum()),1.); mixed = 1-(1-share(under,ink,edge_))*(1-share(under,paper,beside)); clean = known*np.maximum(1-mixed,1e-3)**4
+    under = spread(pic,clean,scales)
+    if name in sheet.skin: under = np.where(m[...,None],under,np.median(pic[m],axis=0)) # What is drawn on skin, such as an eye, ends where it ends.
+    k = (known*(1-mixed))[...,None]; return box,pic*k+under*(1-k),own
 
 
 def unit(v): return v/np.maximum(np.linalg.norm(v,axis=-1,keepdims=True),1e-12)
@@ -258,7 +261,7 @@ def edge(sheet, views, name, ys, k, least=False):
     least: also how far the part is seen to reach at any rate, where something may hide the rest."""
     value,seen = np.full(len(ys),np.nan),np.full(len(ys),np.nan); ys = np.asarray(ys,int)
     for v in views:
-        if v not in sheet.owner: continue
+        if v not in sheet.views() or not sheet.seen(v,name): continue
         if (v,name) not in sheet.borders: sheet.borders[v,name] = borders(sheet,v,name)
         q = sheet.borders[v,name]; i = np.flatnonzero((ys>=0)&(ys<len(q))); i = i[np.isfinite(q[ys[i],k,0])]
         if not len(i): continue
@@ -281,6 +284,11 @@ def oval(volume, ys, x0, x1, z0, z1, power=2.):
         w,h = (b-a)/2,(d-c)/2
         r = (abs((X-(a+b)/2)/w)**power+abs((Z[:,None]-(c+d)/2)/h)**power)**(1/power)
         volume.v[i] = np.maximum(volume.v[i],np.clip(.5+(1-r)*min(w,h)/(2*volume.h),0,1))
+
+
+def opened(mask, width):
+    """The part of a mask that a disc of this width reaches without leaving the mask. What is thinner is left out."""
+    d = nd.distance_transform_edt(np.pad(mask,1))[1:-1,1:-1]; core = 2*d>=width; return mask&(nd.distance_transform_edt(~core)<width/2) if core.any() else np.zeros_like(mask)
 
 
 def radius(mask):
@@ -313,27 +321,27 @@ def swell(mask):
     return out
 
 
+def over(own, held, most):
+    """The one rule for all layers, from the inside out: a part has its own size, and where that is less than what it holds and its gap, it goes around that.
+    most: the measured outline, which holds for both, or no limit. All of them are distances outward, or all of them say how full space is."""
+    return np.maximum(np.minimum(own,most),np.minimum(held,most))
+
+
 def paint(sheet, name, p, n, line, only=None, side=None, row=None):
-    """Colors from every view that shows the part, the one looking straight at a point first. Front and back come before the side:
-    the front is what the figure is compared with. They give way where one of their pixels would be spread over more than the width of a drawn line."""
-    near = -sheet.facing; least = 1/max(line,2**.5); behind = (least/(1-least**2)**.5)**6
-    total = np.zeros((len(p),3)); weight = np.zeros(len(p))
+    """The color of every place, from the one view that looks at it most directly. Colors of two views are never mixed: they draw the same thing at slightly different places.
+    Front and back come before the side. They give way where one of their pixels would be spread over more than the width of a drawn line."""
+    least = 1/max(line,2**.5); behind = least/(1-least**2)**.5; out = np.zeros((len(p),3)); best = np.full(len(p),-np.inf)
     for view in sheet.views():
         if only and view not in only: continue
         got = sheet.ink(view,side if view=="side" and side else name,line)
         if got is None: continue
-        box,full,own = got
-        face = n[:,2] if view=="front" else -n[:,2] if view=="back" else abs(n[:,0])
+        box,full,_ = got; look = n[:,2] if view=="front" else -n[:,2] if view=="back" else abs(n[:,0])*behind
         x,y = sheet.place(view,p)
         if row: y = row(view,p)
         at = [np.clip(y-.5-box[0].start,0,full.shape[0]-1),np.clip(x-.5-box[1].start,0,full.shape[1]-1)]
-        color = np.stack([nd.map_coordinates(full[...,k],at,order=1) for k in range(3)],-1)
-        shown = nd.map_coordinates(own.astype(float),[y-.5,x-.5],order=1,mode="constant")
-        w = np.clip(face,1e-3,1)**6*(.05+shown)
-        if view=="side": w = w*np.where(p[:,0]*near>=0,1.,.7)*behind
-        total += w[:,None]*color; weight += w
-    if not weight.any(): raise ValueError(f"{name}: no view shows its color")
-    return total/weight[:,None]
+        color = np.stack([nd.map_coordinates(full[...,k],at,order=1) for k in range(3)],-1); m = look>best; out[m] = color[m]; best[m] = look[m]
+    if not np.isfinite(best).all(): raise ValueError(f"{name}: no view shows its color")
+    return out
 
 
 def depth_map(points, shape, sheet, view, sign):

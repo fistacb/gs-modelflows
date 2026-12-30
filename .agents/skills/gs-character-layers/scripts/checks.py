@@ -5,6 +5,7 @@ import tempfile
 import json
 import numpy as np
 import joints
+import relate
 import contextlib
 import io
 import flow as f
@@ -661,19 +662,19 @@ class Describe(unittest.TestCase):
 
     def test_table_follows_the_drawing(self):
         import place
-        parts,seen,p = self.figure("coat"); t,note = place.describe(parts,seen,p)
+        parts,seen,p = self.figure("coat"); t,note = relate.describe(parts,seen,p)
         self.assertEqual({n:r["on"] for n,r in t.items()},dict(head="head",coat="torso",belt="torso",sleeve="arm",stocking="leg",pin="torso"))
         self.assertIn("torso",t["coat"]["covers"]); self.assertEqual(t["sleeve"]["covers"],["arm"]); self.assertTrue(t["sleeve"]["limb"])
         self.assertGreater(t["coat"]["layer"],t["sleeve"]["layer"]); self.assertGreater(t["pin"]["layer"],t["coat"]["layer"])
         self.assertEqual((t["pin"]["host"],t["pin"]["unit"],t["belt"]["unit"]),("coat","coat","coat"))
-        parts,seen,p = self.figure("sleeve"); t,_ = place.describe(parts,seen,p); self.assertGreater(t["sleeve"]["layer"],t["coat"]["layer"])
+        parts,seen,p = self.figure("sleeve"); t,_ = relate.describe(parts,seen,p); self.assertGreater(t["sleeve"]["layer"],t["coat"]["layer"])
 
     def test_an_arm_that_hangs_before_a_coat_is_not_inside_of_it(self):
         """The coat gets wide below the waist, and the forearms hang in front of it. It goes around the trunk and the upper arms at most."""
         import gauge
         import place
         parts,seen,p = self.figure("coat"); o = seen["front"]["owner"].copy(); o[170:230,30:170] = 2; o[150:200,35:75] = o[150:200,125:165] = 4
-        t,_ = place.describe(parts,dict(front=gauge.overlaps(o,1.,gauge.hosts([o],[3,6]))),p)
+        t,_ = relate.describe(parts,dict(front=gauge.overlaps(o,1.,gauge.hosts([o],[3,6]))),p)
         self.assertEqual({"forearm_R","forearm_L"}&set(t["coat"]["beside"]),{"forearm_R","forearm_L"}); self.assertIn("torso",t["coat"]["covers"])
 
     def test_a_hat_goes_over_the_hair(self):
@@ -684,26 +685,26 @@ class Describe(unittest.TestCase):
         o[(i-100)**2/85**2+(j-32)**2/22**2<1] = 8; o[((i-100)**2+(j-40)**2<36**2)&(j>26)] = 9; o[(i-100)**2+(j-44)**2<24**2] = 1; o[top:16,80:120] = 7; o[16:20,75:125] = 10
         parts += [dict(id=n,shape=s) for n,s in (("hat","closed"),("brim","flare"),("hair","strand"),("ribbon","band"))]; flares = [8]
         host = gauge.hosts([o],[3,6,10],[3,10],flares); self.assertEqual(host[10],7) # A band has nothing to run around in a brim.
-        t,_ = place.describe(parts,dict(front=gauge.overlaps(o,1.,host)),p)
+        t,_ = relate.describe(parts,dict(front=gauge.overlaps(o,1.,host)),p)
         for n in ("hat","brim"): self.assertGreater(t[n]["layer"],t["hair"]["layer"],n)
         self.assertEqual(t["ribbon"]["host"],"hat"); self.assertGreater(t["ribbon"]["layer"],t["hat"]["layer"])
 
     def test_a_seam_ends_the_wrap(self):
         """Where nothing tells whether a wrap or a tube is in front, they are joined. The wrap does not go around the limb in the tube."""
         import place
-        parts,seen,p = self.figure("coat"); key = next(k for k in seen["front"]["front"] if set(k)=={2,4}); coat = {n:r["covers"] for n,r in place.describe(parts,seen,{**p,"elbow_right":[70,110],"elbow_left":[130,110]})[0].items()}["coat"]
+        parts,seen,p = self.figure("coat"); key = next(k for k in seen["front"]["front"] if set(k)=={2,4}); coat = {n:r["covers"] for n,r in relate.describe(parts,seen,{**p,"elbow_right":[70,110],"elbow_left":[130,110]})[0].items()}["coat"]
         self.assertIn("arm",coat); seen["front"]["front"][key] = .5
-        t,_ = place.describe(parts,seen,{**p,"elbow_right":[70,110],"elbow_left":[130,110]}); self.assertIn("sleeve",t["coat"]["unsure"]); self.assertNotIn("arm",t["coat"]["covers"])
+        t,_ = relate.describe(parts,seen,{**p,"elbow_right":[70,110],"elbow_left":[130,110]}); self.assertIn("sleeve",t["coat"]["unsure"]); self.assertNotIn("arm",t["coat"]["covers"])
 
     def test_the_agent_says_which_of_two_touching_parts_is_in_front(self):
         """What the agent says wins over the outlines, and the disagreement is kept. Of parts that do not touch it says nothing, and it cannot say both ways."""
         import place
-        parts,seen,p = self.figure("coat"); t,note = place.describe(parts,seen,p,dict(sleeve=dict(in_front_of=["coat"],reason="x")))
+        parts,seen,p = self.figure("coat"); t,note = relate.describe(parts,seen,p,dict(sleeve=dict(in_front_of=["coat"],reason="x")))
         self.assertGreater(t["sleeve"]["layer"],t["coat"]["layer"]); self.assertEqual(note["source"]["sleeve"]["in_front_of"]["coat"],"agent, against the outlines")
-        same,note = place.describe(parts,seen,p,dict(coat=dict(in_front_of=["sleeve"],reason="x"))); self.assertEqual(note["source"]["coat"]["in_front_of"]["sleeve"],"agent")
-        plain,_ = place.describe(parts,seen,p); far,note = place.describe(parts,seen,p,dict(stocking=dict(in_front_of=["pin"],reason="x")))
+        same,note = relate.describe(parts,seen,p,dict(coat=dict(in_front_of=["sleeve"],reason="x"))); self.assertEqual(note["source"]["coat"]["in_front_of"]["sleeve"],"agent")
+        plain,_ = relate.describe(parts,seen,p); far,note = relate.describe(parts,seen,p,dict(stocking=dict(in_front_of=["pin"],reason="x")))
         self.assertEqual(note["unused"],[("stocking","pin")]); self.assertEqual({n:q["layer"] for n,q in far.items()},{n:q["layer"] for n,q in plain.items()})
-        with self.assertRaises(ValueError): place.describe(parts,seen,p,dict(sleeve=dict(in_front_of=["coat"],reason="x"),coat=dict(in_front_of=["sleeve"],reason="x")))
+        with self.assertRaises(ValueError): relate.describe(parts,seen,p,dict(sleeve=dict(in_front_of=["coat"],reason="x"),coat=dict(in_front_of=["sleeve"],reason="x")))
 
 
 class Ends(unittest.TestCase):
@@ -751,7 +752,7 @@ class Stages(unittest.TestCase):
         return out
 
     def test_build_reads_only_the_placement(self):
-        self.assertFalse(self.imported("build.py")&{"label","gauge","place","figures","regions","landmarks","flow","skeleton"})
+        self.assertFalse(self.imported("build.py")&{"label","gauge","relate","place","figures","regions","landmarks","flow","skeleton"})
 
     def test_placement_does_not_open_the_drawing(self):
         self.assertFalse(self.imported("place.py")&{"PIL","figures","label","build"})
@@ -842,10 +843,10 @@ class Stages(unittest.TestCase):
 
     def test_a_shape_goes_on_under_what_hides_it(self):
         """A shape with a star on its lower edge and a brim below it is one strip. The tip that hangs beside it over the paper is a second one."""
-        import solid,place
+        import solid,place,gauge
         o = np.zeros((70,90),int); o[10:40,20:50] = 1; o[10:15,50:70] = 1; o[15:30,62:70] = 1; o[25:42,30:38] = 2; o[40:50,10:60] = 3; o[42:50,30:38] = 3; names = ["hat","star","brim"]
         b = place.Placer.__new__(place.Placer); b.gap = 1.; b.line = 1.; b.sheet = solid.Sheet({"front":np.zeros((70,90,3))},{"front":o},names,{"front":dict(origin=0)},np.array([[0,0,0],[1,0,1],[0,0,0]],bool))
-        q = sorted(b.strips("front",["hat"],np.arange(10,46)),key=lambda k:-k[1]); self.assertEqual(len(q),2); a,e,l,r = q[0]; self.assertGreaterEqual(e,45); self.assertAlmostEqual(l[25],20,delta=1.5); self.assertAlmostEqual(r[25],50,delta=1.5); self.assertEqual(q[1][1],29)
+        b.tables = {"front/strips/hat":gauge.strips(b.sheet,"front",["hat"],45)}; q = sorted(b.strips("front","hat",np.arange(10,46)),key=lambda k:-k[1]); self.assertEqual(len(q),2); a,e,l,r = q[0]; self.assertGreaterEqual(e,45); self.assertAlmostEqual(l[25],20,delta=1.5); self.assertAlmostEqual(r[25],50,delta=1.5); self.assertEqual(q[1][1],29)
 
     def test_a_hidden_column_tells_no_end(self):
         """Where an ornament hides a band from its upper to its lower edge, the band neither begins nor ends."""
@@ -859,7 +860,7 @@ class Stages(unittest.TestCase):
         def of(*boxes):
             m = np.zeros((40,40),bool)
             for a,b in boxes: m[10:20,a:b] = True
-            return place.two_sided(m,20.)
+            return relate.two_sided(m,20.)
         self.assertTrue(of((4,6),(25,38))); self.assertFalse(of((15,25))); self.assertFalse(of((4,10))); self.assertFalse(of((4,6),(15,38)))
 
     def test_the_placement_does_not_measure_the_joints(self):
@@ -872,14 +873,14 @@ class Stages(unittest.TestCase):
         import inspect
         import make
         import place
-        for n in ("split(","level_arm(","describe(","beyond("): self.assertNotIn(n.replace("split(","place.split("),inspect.getsource(make.settle)); self.assertNotIn("."+n if n!="split(" else "= split(",inspect.getsource(place.Placer))
+        for n in ("split(","level_arm(","describe(","beyond("): self.assertNotIn(n.replace("split(","relate.split("),inspect.getsource(make.settle)); self.assertNotIn("."+n if n!="split(" else "= split(",inspect.getsource(place.Placer))
 
     def test_right_and_left_go_by_the_nearer_limb(self):
         """Trousers that are one piece at the hip divide between the legs, also when both legs stand on one side of the middle of the picture."""
         import place
         pts = {k+"_"+s:[x+dx,y,1.] for s,dx in (("right",-8),("left",8)) for k,x,y in (("shoulder",20,5),("elbow",20,12),("wrist",20,18),("hip",20,20),("knee",20,40),("ankle",20,58),("ear",20,0),("eye",20,0))}
         o = np.zeros((60,60),int); o[20:30,25:56] = 1; o[30:58,28:36] = 1; o[30:58,44:52] = 1
-        q,names = place.split({"front":o},["trousers"],dict(trousers=dict(limb=True,on="leg")),{"front":joints.left_of(o.shape,pts,20.,1)},-1); self.assertEqual(names,["trousers_R","trousers_L"]); self.assertTrue((q["front"][40,28:36]==1).all()); self.assertTrue((q["front"][40,44:52]==2).all()); self.assertTrue((q["front"][25,41:56]==2).all())
+        q,names = relate.split({"front":o},["trousers"],dict(trousers=dict(limb=True,on="leg")),{"front":joints.left_of(o.shape,pts,20.,1)},-1); self.assertEqual(names,["trousers_R","trousers_L"]); self.assertTrue((q["front"][40,28:36]==1).all()); self.assertTrue((q["front"][40,44:52]==2).all()); self.assertTrue((q["front"][25,41:56]==2).all())
 
     def test_an_end_is_counted_by_what_lies_beyond_it(self):
         """A small thing on the edge says nothing: what goes on behind it counts. A column that ends far from the last row does not."""
@@ -922,14 +923,14 @@ class Stages(unittest.TestCase):
         roles = {"cape":dict(shape="wrap",layer=7),"dress":dict(shape="wrap",layer=3),"buckle":dict(shape="attached",layer=5),"brooch":dict(shape="attached",layer=8)}; names = list(roles)
         hides = np.zeros((4,4),bool); hides[0,1] = hides[0,2] = hides[2,1] = hides[3,0] = True
         b = place.Placer.__new__(place.Placer); b.line = 1.; b.sheet = SimpleNamespace(owner=dict(front=o),names=names,id={n:i+1 for i,n in enumerate(names)},hides=dict(front=hides),views=lambda:["front"],seen=lambda v,n:True)
-        b.role = roles.get; b.within = lambda n:{"dress":None}; q = b.openings("cape")["front"]; self.assertTrue((q[42:46,28:32]>0).all()); self.assertTrue((q[7:11,28:32]<0).all())
+        import gauge; b.tables = {"front/opening/cape":gauge.opening(b.sheet,"front","cape",["dress"],["buckle","brooch"],1.,False)}; b.sideways = lambda n:None; q = b.openings("cape")["front"]; self.assertTrue((q[42:46,28:32]>0).all()); self.assertTrue((q[7:11,28:32]<0).all())
 
     def test_what_a_cape_hides_stays_inside_of_it(self):
         """In the upper rows the cape hides all of the dress. The dress has no more room there than the cape has, less its cloth."""
         import place
         o = np.zeros((60,80),int); o[5:30,20:60] = 1; o[30:55,30:50] = 2; names = ["cape","dress"]
-        sheet = SimpleNamespace(owner=dict(front=o),names=names,id=dict(cape=1,dress=2),hides=dict(front=np.array([[False,True],[False,False]])),seen=lambda v,n:True,allowed=lambda v,n,inner=():o>0,place=lambda v,p:(p[:,0]+40,p[:,1]),across=lambda v,x:np.asarray(x,float)-40)
-        b = place.Placer.__new__(place.Placer); b.sheet = sheet; b.sideways = lambda n:None; b.gap_of = lambda n:3.; b.layers_over = lambda n,v:np.where(o==1,3.,0.)
+        sheet = SimpleNamespace(owner=dict(front=o),names=names,id=dict(cape=1,dress=2),hides=dict(front=np.array([[False,True],[False,False]])),seen=lambda v,n:True,views=lambda:["front"],place=lambda v,p:(p[:,0]+40,p[:,1]),across=lambda v,x:np.asarray(x,float)-40)
+        b = place.Placer.__new__(place.Placer); b.sheet = sheet; b.sideways = lambda n:None; b.gap_of = lambda n:3.; b.tables = {"front/shape/cape":o==1,"front/shape/dress":o==2}; b.allowed = lambda v,n:o>0; b.may = lambda v,n:np.where(o>0,1.,-1.); b.layers_over = lambda n,v:np.where(o==1,3.,0.)
         ys = np.arange(5,55.); left,right,_,_ = b.free("dress",ys,0*ys,0*ys); self.assertEqual((left[5],right[5],right[45]),(17.,17.,10.))
 
     def test_a_bright_trim_along_an_edge_keeps_its_color(self):
@@ -1001,6 +1002,13 @@ class Stages(unittest.TestCase):
         b = place.Placer.__new__(place.Placer); b.line = 2.; m = np.ones((40,60),bool); m[10:,20:22] = False; m[10:,40:52] = False
         q = b.no_slits(solid.signed(m))>0; self.assertTrue(q[14:36,18:24].all()); self.assertFalse(q[14:36,43:49].any())
 
+    def test_the_placement_cannot_read_the_drawing(self):
+        """It gets measured tables and a container that has neither the picture nor the regions, and nothing in it works on pixels of the drawing."""
+        import solid,stages,inspect,make
+        v = solid.Views({"front":dict(origin=0)},["coat"],{},{"front":{"coat"}},1.,{},{}); self.assertTrue(v.seen("front","coat"))
+        for k in ("owner","image","alien","drawn"): self.assertFalse(hasattr(v,k))
+        self.assertEqual(stages.left(self.HERE/"place.py"),{}); self.assertEqual(stages.mixed(self.HERE/"place.py"),{}); src = inspect.getsource(make.settle); self.assertNotIn("solid.Sheet",src); self.assertNotIn('"/owner"',src)
+
     def test_a_mouth_is_all_of_its_line(self):
         """Only the corners are dark enough to be found. The mouth is the way between them, and neither of the two."""
         import gauge
@@ -1034,7 +1042,7 @@ class Stages(unittest.TestCase):
         """Every number in these scripts is listed in assets/numbers.json with the reason why it is no size, ratio or angle of a shape."""
         import ast
         known = json.loads((self.HERE.parent/"assets/numbers.json").read_text(encoding="utf8")); left = []
-        for name in ("draft.py","gauge.py","place.py","build.py","solid.py","mesh.py","make.py"):
+        for name in ("draft.py","gauge.py","relate.py","place.py","build.py","solid.py","mesh.py","make.py","form.py","joints.py","label.py","assign.py","rim.py","branch.py","review.py","sam3_words.py"):
             tree = self.tree(name); index = {id(k) for n in ast.walk(tree) if isinstance(n,ast.Subscript) for k in ast.walk(n.slice)}
             for n in ast.walk(tree):
                 if isinstance(n,ast.Constant) and type(n.value) in (int,float) and n.value not in (0,1,2) and id(n) not in index:
@@ -1046,7 +1054,7 @@ class Stages(unittest.TestCase):
         import branches
         q = json.loads((self.HERE.parent/"assets/conditions.json").read_text(encoding="utf8")); self.assertEqual(set(q["conditions"]),set(q["reasons"]))
         known = {(f,w,c) for d in q["conditions"].values() for f,e in d.items() for w,v in e.items() for c in v}
-        found = {(f+".py",w,c) for f in "draft gauge label joints assign place form rim branch solid mesh build make".split() for w,c in branches.conditions(self.HERE/(f+".py"))}
+        found = {(f+".py",w,c) for f in "draft gauge label joints assign relate place form rim branch solid mesh build make review".split() for w,c in branches.conditions(self.HERE/(f+".py"))}
         self.assertEqual((sorted(found-known),sorted(known-found)),([],[]))
 
     def test_no_list_of_garments(self):

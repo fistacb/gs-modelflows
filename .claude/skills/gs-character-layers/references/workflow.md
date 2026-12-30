@@ -38,9 +38,9 @@ draft と find には、モデルの場所が要る。引数か環境変数で�
 | WORK/draft | figures.json（図の範囲）、tags.json（タグ）、words.json（探した言葉）、found（SAM 3 の答え）、points（関節と顔の点）、regions.json と figure番号.png（番号付きの領域） |
 | WORK/parts.json | エージェントが書く部品の一覧 |
 | WORK/relations.json | エージェントが書く、部品どうしの関係 |
-| WORK/measured | measurements.json（画素から測った値）、inferred.json（モデルの答え）、overlaps.json（接し方と前後）、regions.npz（画素ごとの部品と色）、owners.png |
-| WORK/placed | placement.json（関係、骨、推定の根拠）、surfaces.npz（部品ごとの面と色）、outlines.json（輪郭のずれ） |
-| OUT | units（部品ごとの点）、full（全部着せた姿）、set（着せ替え用）、compare.png、compare_head.png、preview.png、body.png、check.json |
+| WORK/measured | measurements.json（画素から測った値）、inferred.json（モデルの答え）、overlaps.json（接し方と前後）、regions.npz（画素ごとの部品と色）、tables.npz（配置が使う範囲・輪郭・厚み）、figure.npz（部品ごとの色と輪郭線）、described.json（部品どうしの関係と、行ごとの幅）、views.npz（最後の比較だけに使う図）、open.json（見つからない部品と名前のない領域）、owners.png |
+| WORK/placed | placement.json（関係、骨、推定の根拠）、surfaces.npz（部品ごとの面と色）、outlines.json（輪郭のずれ）、views.npz と open.json（計測の結果の写し） |
+| OUT | units（部品ごとの点）、full（全部着せた姿）、set（着せ替え用）、compare.png、compare_head.png、bare_head.png、preview.png、body.png、differences.png、colors.png、parts.png、check.json、colors.json |
 
 ## parts.json
 
