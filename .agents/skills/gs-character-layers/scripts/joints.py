@@ -1,10 +1,16 @@
-"""What the measurement says about the joints and the two sides of the body. The placement reads the result out of measured/ and never the drawing."""
+"""What the measurement says about the joints and the two sides of the body. The later stages read the result out of inferred/ and never the drawing."""
 import numpy as np
 from scipy import ndimage as nd
 
 SIDES = ("right","left")
 LIMBS = dict(arm=("shoulder","elbow","wrist"),leg=("hip","knee","ankle")) # The joints of the limbs that come in pairs, from the trunk outward.
 TWIN = {f"{k}_{a}":f"{k}_{b}" for k in ("ear","eye",*(j for q in LIMBS.values() for j in q)) for a,b in (SIDES,SIDES[::-1])}|{"face0_0":"face0_4","face0_4":"face0_0"}
+
+
+def told(found):
+    """What placement.json says of the joints. found: what joints.json holds."""
+    rows = (("joints",found["estimated"],"estimated: "+", ".join(found["estimated"])),("posture",found["lean"],{k:f"{q} px more than the pose model can tell apart" for k,q in found["lean"].items()}),("wrists",found["wrists"],{k:f"moved {q} px onto the line of the drawn hand" for k,q in found["wrists"].items()}))
+    return {"posture":"upright: left and right differ by less than the pose model can tell apart",**{k:q for k,some,q in rows if some}}
 
 
 def far(segs, q):

@@ -79,13 +79,16 @@ def part(n): return n[:-2] if n[-2:] in ("_R","_L") else n
 
 def crossings(faces, layer):
     """[(inner, outer, points, largest distance, first and last height, whether it leaves through the side)] for all pairs. faces: {built piece: dict(p, f)}. layer: {built piece: its place in the order from the inside out}."""
-    cuts = {n:cut(q["p"],q["f"]) for n,q in faces.items()}; out = []; whole = {}
+    cuts = {n:cut(q["p"],q["f"]) for n,q in faces.items()}; span = {n:(int(r.min()),int(r.max())) if len(r) else (1,0) for n,(r,_) in cuts.items()}; out = []; whole = {}
     for n in faces: whole.setdefault(part(n),[]).append(n)
     for a in faces:
+        a0,a1 = span[a]
         for b,q in whole.items():
             if layer[a]<layer[q[0]]:
-                d,y,leaves = out_of(cuts[a],[cuts[n] for n in q],[faces[n] for n in q])
-                if len(d): out.append((a,b,len(d),float(d.max()),float(y.min()),float(y.max()),bool(leaves)))
+                near = [n for n in q if a0<=span[n][1] and span[n][0]<=a1]
+                if near:
+                    d,y,leaves = out_of(cuts[a],[cuts[n] for n in near],[faces[n] for n in near])
+                    if len(d): out.append((a,b,len(d),float(d.max()),float(y.min()),float(y.max()),bool(leaves)))
     return sorted(out,key=lambda q:-q[3])
 
 

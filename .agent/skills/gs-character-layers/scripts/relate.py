@@ -4,11 +4,12 @@ tell it, and what follows from that for the regions: right and left limbs, and t
 The placement gets the tables that come out of this. It does not run it."""
 import numpy as np
 from scipy import ndimage as nd
+import schema
 import solid
 from agent import HANDS
 from joints import LIMBS,bones,nearest
 from names import SIDES,SUFFIX,base,further_in,together,twin
-from shapes import AROUND,BARE,BODY,BONES,CHAIN,FALLS,FIXED,HANGS,HOME,JOINED,LIMB,PARTED,RESTS,onward
+from shapes import AROUND,BARE,BODY,BONES,CHAIN,CLOTH,FALLS,FIXED,HANGS,HOME,JOINED,LIMB,PARTED,RESTS,onward
 
 SEEN = "measured with the joints of the pose model"
 
@@ -30,16 +31,20 @@ def order(names, votes, root):
     return {n:1+row.index(of[n]) for n in names},dropped,{n:{k for k in names if of[k] in behind[of[n]]} for n in names}
 
 
-def answers(relations, names, touching):
+def reject(message):
+    raise ValueError(message)
+
+
+def answers(relations, names, touching, report=reject):
     """What the agent says about pairs of parts: (front, behind), pairs of which neither is in front, and what counts for nothing,
     since only of two parts that touch in the drawing can one see which is in front. touching: pairs of names."""
     said = [(n,m) for n,q in relations.items() for m in q.get("in_front_of",[])]; level = {frozenset((n,m)) for n,q in relations.items() for m in q.get("next_to",[])}
     twice = {q for q in said if q[::-1] in said or frozenset(q) in level}
-    if twice: raise ValueError("relations.json says two things about "+", ".join(f"{a} and {b}" for a,b in sorted(twice)))
+    if twice: report("relations.json says two things about "+", ".join(f"{a} and {b}" for a,b in sorted(twice)))
     return [q for q in said if frozenset(q) in touching],level&touching,[q for q in [*said,*(tuple(sorted(p)) for p in level)] if frozenset(q) not in touching]
 
 
-def describe(parts, seen, points, relations=None):
+def describe(parts, seen, points, relations=None, report=reject):
     """What the placing has to know about every part, from the shapes the agent chose, the measured borders and the joints.
 
     seen: {view: dict(owner, contacts, around)}, the last two as gauge.py measures them, by number of the part.
@@ -74,20 +79,20 @@ def describe(parts, seen, points, relations=None):
             if kind[n]=="wrap": around[n] = sorted({limb[n],*through[n]}) # It goes around every limb that runs through it.
         return chain,limb,around
     # What a part is fixed to, or hangs from. It belongs to the same limb.
-    up = {name(i):name(o) for q in seen.values() for i,o in q["around"] if kind[name(i)] in FIXED and kind[name(o)] not in BODY}; origin = dict.fromkeys(up,"measured"); up |= {n:q["attached_to"] for n,q in told.items() if q.get("attached_to") in names}; origin |= {n:"agent" for n,q in told.items() if q.get("attached_to") in names}
+    ring = {name(i):name(o) for v in reversed(solid.VIEWS) if v in seen for i,o in seen[v]["around"]}
+    up = {n:m for n,m in ring.items() if kind[n] in FIXED and kind[m] not in BODY}; origin = dict.fromkeys(up,"measured"); up |= {n:q["attached_to"] for n,q in told.items() if q.get("attached_to") in names}; origin |= {n:"agent" for n,q in told.items() if q.get("attached_to") in names}
     _,limb,around = carried(up)
     # Which of two parts that touch is in front: what the agent says, then what rests on another part, then what is worn on the body.
-    said,level,unused = answers(relations,names,{frozenset(q) for q in touch}); root = {n:up[n] for n in names if kind[n] in FIXED-RESTS and n in up} # A plate grows out of what it is fixed to: neither is in front.
+    said,level,unused = answers(relations,names,{frozenset(q) for q in touch},report); root = {n:up[n] for n in names if kind[n] in FIXED-RESTS and n in up} # A plate grows out of what it is fixed to: neither is in front.
     level |= {frozenset(q) for q in root.items()}|{frozenset(q) for q in touch if {kind[m] for m in q}<=BODY} # The body is one surface.
     free = sorted(q for q in touch if frozenset(q) not in level and q not in said and q[::-1] not in said)
-    why = {q:"agent" for q in said}|{(a,b):"what is worn lies on the body" for a,b in free if kind[b] in BODY and kind[a] not in BODY|{"separate"} and limb[b] in (limb[a],*around[a])}|{q:"it lies on what it is fixed to" for q in free if up.get(q[0])==q[1]}
+    why = {q:"agent" for q in said}|{(a,b):"what is worn lies on the body" for a,b in free if kind[b] in BODY and kind[a] not in BODY|{"separate"} and limb[b] in (limb[a],*around[a])}|{q:"it lies on what it is fixed to" for q in up.items() if frozenset(q) not in level and q not in said and q[::-1] not in said}
     while True: # What is fixed to a part lies in front of or behind a third one together with it. One at a time, since each one tells more about the others.
         layer,dropped,behind = order(names,[(*q,dict(agent=2.).get(w,1.)) for q,w in why.items()],root); open_ = sorted(q for q in touch if frozenset(q) not in level and q[1] not in behind[q[0]] and q[0] not in behind[q[1]])
         more = next(((k,m) if m in behind[up[k]] else (m,k) for k,m in open_ if k in up and up[k]!=m and (m in behind[up[k]] or up[k] in behind[m])),None)
         if more is None: break
         why[more] = "as what it is fixed to"
     # A closed ring around one part tells what that part lies on. A band beside a plate is wound around what the plate grows out of.
-    ring = {name(i):name(o) for q in seen.values() for i,o in q["around"]}
     for n in (n for n in names if kind[n] in FIXED):
         best = [(m,w) for m,w in ((ring.get(n),"measured"),(told[n].get("attached_to"),"agent")) if m in names and (w=="agent" or kind[m] not in BODY and (m in behind[n] or n in root) and (kind[n],kind[m])!=("band","flare"))]
         if best: up[n],origin[n] = best[0]
@@ -107,13 +112,14 @@ def describe(parts, seen, points, relations=None):
         r["limbs"] = [c for c in r["limbs"] if c==on[n] or c not in {on[m] for m in r["unsure"]}]; inner = np.isin(shown,[names.index(m)+1 for m in further_in(n,out)])
         # Its upper end is that of the limb that carries it, not of the others that it covers.
         r["from"] = min((s for (c,_),s in runs[n].items() if c in r["limbs"] and c==on[n]),key=lambda s:s[2][1],default=[""])[0]; r["to"] = max((s for (c,_),s in runs[n].items() if c in r["limbs"]),key=lambda s:s[3][1],default=[""]*2)[1]
-        # The bones that it covers: those that run through it, and the one that most of it lies nearest to, as a hat lies above the line of the head. What covers one of a pair covers the other. What covers a leg or the head goes on to the trunk.
-        onto = r["limbs"] or [on[n]]; lines = {(on[n],i):[s] for i,s in enumerate(chains.get(on[n],()))}; over = {bone[q] for q in {q for q in runs[n] if q[0] in onto}|{nearest(front[n],q) for q in [lines] if q}}
-        over |= {twin(b) for b in over if r["paired"]}|{b for c in onward(onto,HANGS,FALLS)-{*onto} for b in BONES[c]}; over |= {k+b.removeprefix(base(b)) for b in over for k in JOINED.get(base(b),())}
+        # The bones that it covers: those that run through it (and onto the trunk for what falls from the head), and the one that most of it lies nearest to, as a hat lies above the line of the head. What covers one of a pair covers the other. A leg garment that goes on under something further out continues up through the thigh to the hips.
+        onto = r["limbs"] or [on[n]]; lines = {(on[n],i):[s] for i,s in enumerate(chains.get(on[n],()))}; over = {bone[q] for q in {q for q in runs[n] if q[0] in onward(onto,FALLS)}|{nearest(front[n],q) for q in [lines] if q}}
+        up_leg = "leg" in onto and kind[n] in CLOTH and not r["foot"] and any(m in r["meets"] and n in behind[m] for m in names)
+        over |= ({"hips",*(f"thigh{s}" for s in SUFFIX)} if up_leg else set()); over |= {twin(b) for b in over if r["paired"]}; over |= {k+b.removeprefix(base(b)) for b in over for k in JOINED.get(base(b),())}
         r["covers_bones"] = sorted((over-{*r["beside"]},{HOME.get(kind[n])}&{"head"})[kind[n] in BODY]) # Of the body itself only what lies on the head is held as it is drawn. The rest is there as the estimated body.
         # SAM 3 answers with 288 cells along a picture. Both borders of a gap can be off by one of them, so what is no wider than two is no gap.
         r["open"] = kind[n] in PARTED or kind[n]=="wrap" and bool(solid.opened(rows[n]&inner,2*max(shown.shape)/288).any())
-    return out,dict(unfixed=[n for n in names if kind[n] in FIXED and n not in ring and not told[n].get("attached_to")],undecided=open_,contradicting=dropped,unused=unused,source=source)
+    return out,dict(unfixed=[n for n in names if kind[n] in FIXED and n not in up],undecided=open_,contradicting=dropped,unused=unused,source=source)
 
 
 def holds(names, roles, grown):
@@ -124,12 +130,24 @@ def holds(names, roles, grown):
     return out
 
 
-def hosts(sheet, roles):
-    """{part: {view: what it is fixed to}}: the part that the table names, of its own side. Of a pair, a part without a side is fixed to the one that has more pixels beside its own in this view."""
-    out = {}
+def hosts(sheet, roles, relations=None):
+    """One attachment on the same side. For a paired host, compare contact in front first, then in the other views."""
+    out,asked = {},[]
     for n in sheet.names:
         of = [k for k in sheet.names if base(k)==roles[base(n)].get("host") and together(k,n)]
-        out[n] = {v:max(of,key=lambda k:(near&(o==sheet.id[k])).sum()) for v,o in sheet.owner.items() if of for near in [nd.binary_dilation(o==sheet.id[n])]}
+        if of:
+            near = [(nd.binary_dilation(sheet.owner[v]==sheet.id[n]),sheet.owner[v]) for v in sheet.views()]
+            contact = {k:tuple((m&(o==sheet.id[k])).sum() for m,o in near) for k in of}
+            best = max(contact.values())
+            of = [k for k in of if contact[k]==best]
+            if len(of)>1:
+                side = (relations or {}).get(base(n),{}).get("host_side")
+                if not side:
+                    asked.append(f'relations.json: {n} ties between {", ".join(of)}. In {base(n)} write "host_side": "R" or "host_side": "L" (figure’s right or left)')
+                    continue
+                of = [k for k in of if k.endswith("_"+side)]
+        if of: out[n], = of
+    schema.stop(asked)
     return out
 
 

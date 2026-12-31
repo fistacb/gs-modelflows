@@ -15,46 +15,12 @@
  },
  "conditions": {
   "bounds": {
-   "branch.py": {
-    "strips": [
-     "min(rows[y][i][1], rows[y + 1][j][1]) > max(rows[y][i][0], rows[y + 1][j][0])"
-    ]
-   },
-   "gauge.py": {
-    "hair_and_skin": [
-     "nd.distance_transform_edt(eyes != i) < far"
-    ],
-    "hand": [
-     "np.diff(e) > 1",
-     "y <= fy[-1]",
-     "y >= fy[0]"
-    ],
-    "missing": [
-     "np.diff(q) > 1"
-    ],
-    "other_half": [
-     "sheet.owner[view] > 0"
-    ]
-   },
-   "label.py": {
-    "named": [
-     "rows[i]['score'] >= SURE"
-    ]
-   },
-   "measure.py": {
-    "figure_of": [
-     "y < len(o)"
-    ]
-   },
-   "place.py": {
+   "body.py": {
     "body_config": [
      "g['y'][0] <= y <= g['y'][1]"
     ],
     "drawn_neck": [
      "k <= last"
-    ],
-    "plain_neck": [
-     "l < a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) < r"
     ],
     "far_limbs": [
      "{n + near, n + far} <= {*shapes}"
@@ -65,6 +31,12 @@
      "ys < lips",
      "ys > corner",
      "ys > lobe"
+    ],
+    "limbs": [
+     "np.arange(len(room))[:, None] < self.joints['chin'][1]"
+    ],
+    "plain_neck": [
+     "l < a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) < r"
     ],
     "root_of_neck": [
      "y < y[-1] - 0.5",
@@ -93,6 +65,32 @@
      "0 < u < 1"
     ]
    },
+   "branch.py": {
+    "strips": [
+     "min(rows[y][i][1], rows[y + 1][j][1]) > max(rows[y][i][0], rows[y + 1][j][0])"
+    ]
+   },
+   "gauge.py": {
+    "hair_and_skin": [
+     "nd.distance_transform_edt(eyes != i) < far"
+    ],
+    "hand": [
+     "np.diff(e) > 1",
+     "y <= fy[-1]",
+     "y >= fy[0]"
+    ],
+    "missing": [
+     "np.diff(q) > 1"
+    ],
+    "other_half": [
+     "sheet.owner[view] > 0"
+    ]
+   },
+   "infer.py": {
+    "figure_of": [
+     "y < len(o)"
+    ]
+   },
    "relate.py": {
     "describe": [
      "{kind[m] for m in q} <= BODY"
@@ -111,12 +109,25 @@
    }
   },
   "enough": {
+   "body.py": {
+    "body_config": [
+     "whole(g) >= 3"
+    ],
+    "fit_body": [
+     "sum((np.isfinite(q[1]) for q in skeleton.outline(table, ['face'], 'side').values())) < 3"
+    ]
+   },
    "gauge.py": {
     "follow": [
      "len(points) < 2"
     ],
     "one_feature": [
      "len(q) < 2"
+    ]
+   },
+   "infer.py": {
+    "named": [
+     "len(set(names)) < len(names)"
     ]
    },
    "joints.py": {
@@ -129,22 +140,12 @@
      "len(left) > 1"
     ]
    },
-   "measure.py": {
-    "named": [
-     "len(set(names)) < len(names)"
-    ]
-   },
-   "place.py": {
-    "body_config": [
-     "whole(g) >= 3"
-    ],
-    "fit_body": [
-     "sum((np.isfinite(q[1]) for q in skeleton.outline(table, ['face'], 'side').values())) < 3"
-    ]
-   },
    "relate.py": {
     "describe": [
      "len({q[:2] for q in segs}) < len(segs)"
+    ],
+    "hosts": [
+     "len(of) > 1"
     ],
     "level": [
      "min(np.diff(a).min(), np.diff(b).min()) <= 0"
@@ -152,15 +153,14 @@
    }
   },
   "side": {
-   "place.py": {
-    "body": [
-     "np.arange(len(room))[:, None] < self.joints['chin'][1]"
-    ],
-    "kept_wide": [
-     "ys >= top + (low - top + 1) // 2"
-    ],
+   "body.py": {
     "outward": [
      "sign * ((q[-1][1] - q[-2][1]) * (e[0] - q[-2][0]) - (e[1] - q[-2][1]) * (q[-1][0] - q[-2][0])) <= 0"
+    ]
+   },
+   "place.py": {
+    "kept_wide": [
+     "ys >= top + (low - top + 1) // 2"
     ],
     "within": [
      "np.median(first + last, 1) > top + low"
@@ -176,12 +176,27 @@
     "table_of": [
      "axes[v]['facing'] > 0"
     ]
+   },
+   "rim.py": {
+    "heights": [
+     "tips[0] < tips[1]"
+    ]
    }
   },
   "order": {
+   "body.py": {
+    "head": [
+     "ys >= brow"
+    ]
+   },
    "draft.py": {
     "regions": [
      "2 * (owner == i + 1).sum() < k['mask'].sum()"
+    ]
+   },
+   "infer.py": {
+    "line_width": [
+     "past >= level[:4].argmin()"
     ]
    },
    "joints.py": {
@@ -192,22 +207,11 @@
    "label.py": {
     "far_limbs": [
      "nd.mean(far[nearest(far | rest)], lab, np.arange(c + 1)) > 0.5"
-    ],
-    "named": [
-     "win[i] > 0"
-    ]
-   },
-   "measure.py": {
-    "line_width": [
-     "past >= level[:4].argmin()"
     ]
    },
    "place.py": {
     "free": [
      "self.role(n)['layer'] > self.role(name)['layer']"
-    ],
-    "head": [
-     "ys >= brow"
     ]
    },
    "relate.py": {
@@ -226,6 +230,11 @@
    }
   },
   "step": {
+   "body.py": {
+    "outward": [
+     "len(q) > 1"
+    ]
+   },
    "mesh.py": {
     "lay": [
      "i + j < k",
@@ -233,16 +242,6 @@
     ],
     "refine": [
      "np.linalg.norm(rest['p'][e[..., 0]] - rest['p'][e[..., 1]], axis=-1) > size"
-    ]
-   },
-   "place.py": {
-    "outward": [
-     "len(q) > 1"
-    ]
-   },
-   "rim.py": {
-    "fit": [
-     "kind > LOWER"
     ]
    }
   },
@@ -277,7 +276,18 @@
      "away(o == k) > cell"
     ]
    },
+   "body.py": {
+    "body_room": [
+     "solid.signed(self.told('figure', view)) > self.gap"
+    ],
+    "sections_of": [
+     "got > self.step"
+    ]
+   },
    "draft.py": {
+    "pieces": [
+     "size >= cell * cell"
+    ],
     "regions": [
      "nd.distance_transform_edt(np.pad(lab == j + 1, 1)).max() >= cell",
      "nd.distance_transform_edt(np.pad(lab[s] == i + 1, 1)).max() < cell"
@@ -298,6 +308,15 @@
      "far(k) <= reach"
     ]
    },
+   "infer.py": {
+    "figure_of": [
+     "np.array([0.0, *(p['radius'] for p in told['pieces'])]) > cell"
+    ],
+    "line_width": [
+     "d <= k + 1",
+     "d > k"
+    ]
+   },
    "joints.py": {
     "drawn_wrists": [
      "d < d[own].min() + 0.5"
@@ -309,30 +328,20 @@
    "measure.py": {
     "closed": [
      "deep < cell / 2"
-    ],
-    "line_width": [
-     "d <= k + 1",
-     "d > k"
     ]
    },
    "place.py": {
-    "body_room": [
-     "solid.signed(self.told('figure', view)) > self.gap"
-    ],
-    "sections_of": [
-     "got > self.step"
-    ],
     "within": [
      "np.hypot(q[:, 0] - np.interp(q[:, 1], ys, cx), q[:, 2] - np.interp(q[:, 1], ys, cz)) <= r.max(0)[form.toward(q, ys, cx, cz, count)] + self.step"
     ]
    },
    "sheet.py": {
-    "tint": [
-     "deep <= line"
-    ],
     "further_in": [
      "deep <= line",
      "far <= line"
+    ],
+    "tint": [
+     "deep <= line"
     ]
    },
    "solid.py": {
@@ -365,12 +374,7 @@
      "assign.ink(pic, sheet.owner[view] > 0) < 0.5"
     ]
    },
-   "label.py": {
-    "named": [
-     "2 * (masks[i] & around).sum() > masks[i].sum()"
-    ]
-   },
-   "measure.py": {
+   "infer.py": {
     "figure_of": [
      "assign.ink(pic, solid_) > 0.5"
     ]
@@ -402,7 +406,7 @@
      "off > split(off[m])"
     ]
    },
-   "measure.py": {
+   "infer.py": {
     "line_width": [
      "level > (np.median(level[5:]) + level[:4].min()) / 2"
     ]
@@ -444,20 +448,15 @@
    }
   },
   "assumed": {
-   "gauge.py": {
-    "grooves": [
-     "n > 2 * nd.median(far, lab, same) + line"
-    ]
-   },
-   "measure.py": {
-    "edges_inside": [
-     "deep < 2 * cell"
-    ]
-   },
-   "place.py": {
+   "body.py": {
     "sections_in": [
      "away <= 2 * half[:, None]",
      "away <= half[:, None]"
+    ]
+   },
+   "gauge.py": {
+    "grooves": [
+     "n > 2 * nd.median(far, lab, same) + line"
     ]
    }
   }

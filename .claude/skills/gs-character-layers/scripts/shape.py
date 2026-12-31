@@ -99,7 +99,7 @@ def share(q, p):
 
 
 def out_head(q, p):
-    """The head without hair, one section for every height. For the values see place.Placer.head."""
+    """The head without hair, one section for every height. For the values see body.Body.head."""
     r,least = share(q,p); f = (r-1)*least; close = np.flatnonzero(abs(f)<NEAR); h = 1e-3
     p_ = p[close]; n = np.stack([share(q,p_+h*k)[0]-share(q,p_-h*k)[0] for k in np.eye(3)],-1)/(2*h); slope = np.maximum(np.linalg.norm(n,axis=1),1e-6); n /= slope[:,None]; far = (r[close]-1)/slope
     rest = (share(q,p_-n*far[:,None])[0]-1)/slope; f[close] = far+np.where(abs(rest)<abs(far)/2,rest,0) # The skin is bent, so the way to it is measured once more from where the first guess ends, unless that led nowhere near it.
@@ -217,8 +217,9 @@ def outlined(view, mask, mid, half, at, line):
 
 def laid(q, held, pad, sign, line, step):
     """A field that lies on other parts. Its back stays where it is, and its front comes out of them and the air around them. sign: the side of its view on which it is seen. step: how far apart the places on the other parts lie."""
-    on = q["edge"]>0; back = nearest(sign*q["mid"]-q["half"],on); p = (places_of(held)-q["move"])@q["turn"]
-    need = np.maximum(back,above(on.shape,*place(q["view"],q["origin"],q["facing"],p),sign*p[:,solid.INTO[q["view"]]],air(pad,step))); front = np.maximum(back+2*q["half"],covering(nearest(need,on),line,False)); return dict(q,mid=sign*(front+back)/2,half=(front-back)/2)
+    on = q["edge"]>0; back = nearest(sign*q["mid"]-q["half"],on); p = (places_of(held)-q["move"])@q["turn"]; rho = air(pad,step)
+    ys,xs = np.nonzero(on); i,j = place(q["view"],q["origin"],q["facing"],p); m = (i>=ys.min()-rho-2)&(i<=ys.max()+rho+2)&(j>=xs.min()-rho-2)&(j<=xs.max()+rho+2)
+    need = np.maximum(back,above(on.shape,i[m],j[m],sign*p[m,solid.INTO[q["view"]]],rho)); front = np.maximum(back+2*q["half"],covering(nearest(need,on),line,False)); return dict(q,mid=sign*(front+back)/2,half=(front-back)/2)
 
 
 def mirrored(q, across):
@@ -252,6 +253,11 @@ def turned(p, ys, cx, cz, count, rho):
 def needed(held, pad, ys, cx, cz, count, step):
     """The radius that a part has to have at least to go around others and the air around them, for every row and direction. A place has less air where there is less room for it, see held. Every place also covers what those next to it need, so that this holds between them too. step: how far apart the places on the others lie."""
     return nd.maximum_filter(np.maximum(turned(places_of(held),ys,cx,cz,count,air(np.minimum(pad,room_of(held)),step)),0),3,mode=("nearest","wrap"))
+
+
+def section(places, ys, cx, cz, count, step):
+    """The radius of a part from an axis, for every row and direction, from the places on its surface. Where a row has nothing of the part, it has the section of the nearest row that has. step: how far apart the places lie."""
+    r = turned(places,ys,cx,cz,count,air(0,step)); return nearest(r,np.isfinite(r))
 
 
 def around(own, need, line, gap):
@@ -386,10 +392,15 @@ def crossing(q, start, way, far):
     return (lo+hi)/2
 
 
-def settled(q, start, way, first, far):
-    """How far one goes on these ways to the surface of a part. first: how far it is without the neighbours and the room. Where that place is not on the surface, the secant method goes on from there: always between a place inside and one outside, up to far. 0 for ways that do not come out."""
+def settled(q, start, way, first, far, size):
+    """How far one goes on these ways from the bone to where one first comes out of a part. first: how far it is without the neighbours and the room. Where that place lies inside, one goes on in steps of size until one is outside, up to far.
+    Between the last place inside and the first one outside the secant method finds the surface. Where first lies outside, it does so between the bone and there. 0 for ways that do not come out."""
     shape_ = way.shape[:-1]; start,way = (np.broadcast_to(k,way.shape).reshape(-1,3) for k in (start,way)); at = np.broadcast_to(first,shape_).ravel().astype(float).copy(); off = out(q,start+way*at[:,None]); k = np.flatnonzero(abs(off)>EXACT)
-    start,way,t,f = start[k],way[k],at[k],off[k]; inside = f<=0; a,b = np.where(inside,t,0),np.where(inside,far,t); fa,fb = np.where(inside,f,out(q,start)),np.where(inside,out(q,start+way*far),f); at[k] = 0; ok = (fa<=0)&(fb>0); k,start,way,a,b,fa,fb = (c[ok] for c in (k,start,way,a,b,fa,fb))
+    start,way,b,fb = start[k],way[k],at[k],off[k]; a,fa = np.zeros(len(k)),out(q,start); go = np.flatnonzero(fb<=0)
+    for _ in range(int(np.ceil((far-b.min(initial=far))/size))): # Only the ways that are still inside go on.
+        if not len(go): break
+        a[go],fa[go] = b[go],fb[go]; b[go] = np.minimum(b[go]+size,far); fb[go] = out(q,start[go]+way[go]*b[go,None]); go = go[fb[go]<=0]
+    at[k] = 0; ok = (fa<=0)&(fb>0); k,start,way,a,b,fa,fb = (c[ok] for c in (k,start,way,a,b,fa,fb))
     for _ in range(100):
         if not len(k): break
         t = b-fb*(b-a)/(fb-fa); f = out(q,start+way*t[:,None]); at[k] = t; inside = f<=0; go = abs(f)>EXACT
@@ -406,7 +417,7 @@ def skin_net(q, size):
         tip = lambda c: np.linspace(0,np.pi/2,pieces(max(c,wide),np.pi/2,size)+1)[1:]; lo,hi = tip(first)[::-1],tip(last); rows = np.r_[np.full(len(lo),s[0]),s,np.full(len(hi),s[-1])]; bent = np.r_[lo,0*s,hi]; to = np.r_[np.full(len(lo),-first),0*s,np.full(len(hi),last)]
         w,d,cu,cv = (np.interp(rows,t,one[k])[:,None,None] for k in ("w","d","cu","cv")); c,z = np.cos(h)[:,None],np.sin(h)[:,None]; way = np.where(bent<np.pi/2,np.cos(bent),0)[:,None,None]*(w*c*u+d*z*v)+(np.sin(bent)*to)[:,None,None]*e
         start = np.broadcast_to(a+rows[:,None,None]*long*e+cu*u+cv*v,way.shape); reach = np.linalg.norm(way,axis=-1); far = 2*max(wide,first,last)+q["blend"]*(1+np.log(len(q["own"])+len(q["near"]))) # So far out no bone of its own thickness reaches, however softly it flows into others.
-        way = way/reach[...,None]; got.append(dict(start=start,way=way,reach=settled(dict(q,floor=np.inf),start,way,reach,far)))
+        way = way/reach[...,None]; got.append(dict(start=start,way=way,reach=settled(dict(q,floor=np.inf),start,way,reach,far,size)))
     return got
 
 

@@ -157,6 +157,6 @@ def check(work, out):
     from_above(out/"full/static.ply",out/"preview.png"); from_above(out/"units/body/static.ply",out/"body.png")
     (out/"parts.png").write_bytes((work/"placed/owners.png").read_bytes()) # Which part every pixel was given to, those without a name as well.
     tone = colors(sheet,figure,b,out); save(out/"colors.json",tone); face = {n:q["p"] for n,q in surfaces(work,made).items()}; away = on_surface(made,face); save(out/"outlines.json",outlines(sheet,{n:q for n,q in face.items() if n not in alone}))
-    bad = [*cfg["problems"],*sum(read(work/"placed/open.json").values(),[]),*compare(sheet,figure,b,out,1.),*(f"{v}: the color of {n} is off, {s:.0%} of it is plainly another color" for v,e in tone.items() for n,(_,_,s) in e.items() if s>SHARE),
+    bad = [*cfg["problems"],*compare(sheet,figure,b,out,1.),*(f"{v}: the color of {n} is off, {s:.0%} of it is plainly another color" for v,e in tone.items() for n,(_,_,s) in e.items() if s>SHARE),
            *(f"the splats of {n} lie up to {d:.1f} px off its surface" for n,d in away.items() if d>rows[n]["spacing"])]
     save(out/"check.json",bad); print(f"DIFFERENCES: {len(bad)}",*bad,sep="\n")

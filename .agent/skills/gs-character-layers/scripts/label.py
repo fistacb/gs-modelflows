@@ -1,8 +1,4 @@
-"""Give every drawn pixel one owner, from the answers of the local models alone.
-
-The tagger tells the views apart. SAM 3 finds each part by its name.
-Edges are then moved onto the drawn lines, so a mask of a coarse model ends where the drawing ends.
-"""
+"""What the answers of the local models say: which view a figure shows, and what SAM 3 found in it. Also which pixels show the far limb, and the picture of the finished division."""
 import json
 from pathlib import Path
 import re
@@ -12,8 +8,7 @@ from scipy import ndimage as nd
 import solid
 from schema import read
 
-# SAM 3 was trained to answer yes at one half.
-SURE = .5
+SAID = .35 # The threshold the tagger's author publishes for general tags.
 
 
 def name_views(tags):
@@ -33,16 +28,6 @@ def name_views(tags):
 def masks_of(folder, view):
     """All candidates of a figure: rows with word, score and scope, and their masks."""
     with np.load(Path(folder)/f"{view}.npz") as z: return read(Path(folder)/"found.json")["found"][view],z["bits"]
-
-
-def named(rows, masks, words, around):
-    """Which answers name the part that was asked for inside of a larger thing. Asked for a brim, the model may answer with the whole hat, and asked for a cloth, with one beside it.
-    So an answer counts by how sure the model is, how firm its border is and how much of it lies in that thing, times how unlike it is to all of it.
-    Whoever asked has seen the part in the drawing, so the best answer is taken. It may reach below what lies over it. Further ones for other places have to be sure by themselves, and lie in that thing for the most part."""
-    win = [q["score"]*q.get("stable",1.)*(m&around).sum()/max(m.sum(),1)*(1-(m&around).sum()/max((m|around).sum(),1)) for q,m in zip(rows,masks)]; out = []
-    for i in sorted((i for i,q in enumerate(rows) if q["word"] in words and win[i]>0),key=lambda i:-win[i]):
-        if not out or rows[i]["score"]>=SURE and 2*(masks[i]&around).sum()>masks[i].sum() and not any((masks[i]&masks[j]).any() for j in out): out.append(i)
-    return out
 
 
 def far_limbs(limbs, owner, dark):

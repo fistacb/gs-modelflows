@@ -2,7 +2,7 @@
 
 Usage: python sam3_words.py views.json words.json OUT --comfy DIR [--checkpoint FILE] [--device cpu|cuda]
 views.json gives the sheet and a crop per figure. words.json gives for each figure the English nouns to look for in the
-whole picture, and zooms: more nouns to look for only around what earlier nouns found, where they are drawn small.
+whole picture.
 Writes OUT/<view>.npz with every candidate mask and OUT/found.json with their words, scores and boxes.
 A picture takes about 25 seconds and a word about 5 on 8 cores.
 """
@@ -35,18 +35,6 @@ KEEP = .2
 SIZE = 1008  # The input size SAM 3 was trained with.
 
 
-def around(rows, masks, names, size):
-    """The box of everything found under these words, with a tenth of its size left free around it."""
-    best = {}
-    for r,m in zip(rows,masks):
-        if r["word"] in names and r["score"]>=.5: best.setdefault(r["word"],[]).append(m)
-    if not best: return None
-    y,x = np.nonzero(np.logical_or.reduce([m for q in best.values() for m in q]))
-    l,t,r,b = x.min(),y.min(),x.max()+1,y.max()+1
-    k = round(.1*max(r-l,b-t))
-    return max(0,int(l-k)),max(0,int(t-k)),min(size[0],int(r+k)),min(size[1],int(b+k))
-
-
 def main():
     t0 = time.time()
     say = lambda s: print(f"{time.time()-t0:6.1f}s {s}",flush=True)
@@ -69,7 +57,7 @@ def main():
     found = {}
     with torch.inference_mode():
         text = {}
-        every = sorted({w for q in words.values() for z in [q["whole"]]+[v["words"] for v in q.get("zooms",[])] for w in z})
+        every = sorted({w for q in words.values() for w in q["whole"]})
         for w in every:
             c = clip.encode_from_tokens_scheduled(clip.tokenize(w))
             m = c[0][1].get("attention_mask")
@@ -97,9 +85,6 @@ def main():
                         masks.append(full); rows.append(dict(word=w,score=round(score,4),stable=round(stable,4),scope=label,box=list(box)))
                 say(f"{name} {label}: {len(rows)} candidates")
             if words.get(name,{}).get("whole"): search((0,0,*pic.size),words[name]["whole"],"whole")
-            for zoom in words.get(name,{}).get("zooms",[]):
-                box = zoom.get("box") or around(rows,masks,zoom["around"],pic.size) # A box is where an agent saw it.
-                if box: search(box,zoom["words"],"+".join(zoom["around"]))
             np.savez_compressed(a.out/f"{name}.npz",bits=np.packbits(np.array(masks,bool).reshape(len(masks),b-t,r-l),axis=2))
             found[name] = rows
             (a.out/f"{name}.json").write_text(json.dumps(rows),encoding="utf8")

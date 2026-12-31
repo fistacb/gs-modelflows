@@ -4,6 +4,7 @@ import unittest
 import numpy as np
 
 import mesh
+import rim
 import shape
 import solid
 
@@ -118,6 +119,24 @@ class Checks(unittest.TestCase):
         for name,k in got.items(): self.said(name+", degrees per pixel",round(float(k),2))
         self.assertLess(max(got.values()),5)
 
+    def test_a_slanted_band_goes_around_a_slanted_rod(self):
+        """A rod leans by half of a right angle, and a band is wound square around it. In front the band is a slanted box, so most rows show only a piece of it. In every row it goes around the whole rod, and stands out as far as it is drawn to."""
+        import place
+        rod_,wide,out = 15.,8.,4.; e = np.array([1,1,0])/np.sqrt(2); mid = np.array([0,60.,0]); R = rod_+out; ys = np.arange(120.)+.5
+        # The band reaches wide along the rod to both sides, and R across it. In front that is a box, and at the side the front of the ovals that lie in it.
+        up = np.sqrt(2)*(ys-60)
+        a,b = np.maximum(-np.sqrt(2)*wide-(ys-60),(ys-60)-np.sqrt(2)*R),np.minimum(np.sqrt(2)*wide-(ys-60),(ys-60)+np.sqrt(2)*R); on = a<b; u = np.maximum(abs(up)-wide,0); z = np.sqrt(np.maximum(R*R-u*u,0))
+        table = lambda l,r: np.where(on[:,None,None],np.stack([np.stack([k,0*k,0*k,0*k],-1) for k in (l,r)],1),np.nan); x = np.arange(-60,60)+.5; rows = np.flatnonzero(on)
+        first,last = np.maximum(-np.sqrt(2)*wide-x,x-np.sqrt(2)*R)+60,np.minimum(np.sqrt(2)*wide-x,x+np.sqrt(2)*R)+60; m = first<last; line = dict(x=x[m],begin=[first[m]]*2,end=[last[m]]*2)
+        b_ = place.Placer.__new__(place.Placer); b_.gap,b_.step,b_.line = 1.,1.,1.; b_.clear,b_.notes,b_.forms = {},{},{}; b_.colors,b_.sizes = {},{}; b_.roles = dict(rod=dict(shape="wrap",layer=1),band=dict(shape="band",layer=2)); b_.plans = dict(hosts=dict(band="rod")); b_.lines = dict(band=dict(front=line))
+        b_.values = dict(rod=shape.known(rod(mid-90*e,mid+90*e,rod_),1.)); b_.places = {n:q["places"] for n,q in b_.values.items()}; b_.within = lambda n: dict(rod=shape.held(b_.values["rod"])); b_.rows = lambda n: (int(rows[0]),int(rows[-1]),int(rows[0]))
+        b_.sheet = solid.Views({v:dict(origin=60.,facing=1) for v in ("front","side")},["band"],{v:np.zeros((1,1),bool) for v in ("front","side")},{"front":{"band"},"side":{"band"}},1.,{},{("front","band"):table(a,b),("side","band"):table(-z,z)})
+        b_.band("band"); q = b_.values["band"]; g = net(q); p = g.reshape(-1,3)-mid; far = np.linalg.norm(p-(p@e)[:,None]*e,axis=1).reshape(g.shape[:2]); self.said("slanted band, least distance from the axis of the rod",round(float(far.min()),3)); self.assertGreater(far.min(),rod_+b_.gap)
+        real = dict(left=np.sqrt(2)*out,right=np.sqrt(2)*out,back=out,front=out)
+        for k,v in b_.notes["band"]["stands_out"].items(): self.said(f"slanted band, stands out at the {k}, measured and real",(v,round(float(real[k]),2))); self.assertAlmostEqual(v,real[k],delta=b_.step)
+        off = {k:abs(q-h) for k,q,h in (("sides",np.ptp(g[...,0],axis=1)/2,np.sqrt(2)*R),("depth",np.ptp(g[...,2],axis=1)/2,R))}
+        for k,d in off.items(): self.said(f"slanted band, half its {k} in any row, most off by",round(float(d.max()),3)); self.assertLess(d.max(),b_.step)
+
     def test_plate_ends(self):
         for top in (0.,-8.,8.):
             q = brim(top); self.assertAlmostEqual(q["bulge"].max()>1,top<0); off = [float(abs(shape.out(q,ring(*k))).max()) for k in ((40,40),(90,81))]; self.said(f"root and rim, outline at {top}",np.round(off,4)); self.assertLess(max(off),.1)
@@ -136,6 +155,16 @@ class Checks(unittest.TestCase):
         """No view draws the hair: it lies on the head with the air between."""
         rows = np.arange(0.,81.); at = Views(100); none = {v:np.full((120,200),-50.) for v in solid.VIEWS}; free = [(v,np.full((120,200),60.),0.) for v in solid.VIEWS]; head = shape.known(ball((0,40,0),30),1.)
         w = shape.hair([0*rows-45,0*rows+45,0*rows-45,0*rows+45],rows,[],head,1.,4.,1.,360,at,none,free); self.assertLess(abs(w["radius"]-shape.needed([head],1.,rows,0*rows,0*rows,360,1.)).max(),1e-9); self.assertGreater(w["keep"][20:60].min(),0); self.assertLessEqual(w["keep"][:5].max(),0)
+
+    def test_the_skin_of_one_limb_does_not_reach_another(self):
+        """Two bones stand side by side, with a little air between their surfaces. All ways from the one end on its own surface."""
+        a,b = np.array([0,0,0.]),np.array([0,90,0.]); side = np.array([22.,0,0]); q = rod(a,b,9.,[bone(a+side,b+side,9.)])
+        for net in shape.skin_net(q,1.): p = (net["start"]+net["way"]*net["reach"][...,None]).reshape(-1,3); self.said("two limbs, furthest toward the other",round(float(p[:,0].max()),3)); self.assertGreater(net["reach"].min(),8); self.assertLess(p[:,0].max(),11); self.assertLess(abs(shape.out(q,p)).max(),.01)
+
+    def test_a_leaning_rim_is_as_high_left_as_right(self):
+        """A brim that leans forward, the same on both sides. A crown hides the middle of its upper line in front."""
+        x = np.arange(180)+.5-90; s = 24*np.sqrt(1-(x/90)**2); upper = np.where(abs(x)>40,10-s,np.nan); p = rim.closed((0.,90.,0.,80.,-80.),[(x,upper,10+s)],(10.,10.),(34.,-14.),2.,720); t = np.arange(720)
+        off = float(abs(p[:,1]-p[(360-t)%720,1]).max()); self.said("rim, left against right",round(off,9)); self.assertLess(off,1e-6); self.assertGreater(p[180,1]-p[540,1],40)
 
     def test_sample(self):
         near = rod(np.array([0,90.,0]),np.array([0,150.,0]),9.)["own"]; at = brim(-6.)

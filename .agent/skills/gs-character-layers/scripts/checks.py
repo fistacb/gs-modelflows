@@ -42,6 +42,12 @@ class Checks(unittest.TestCase):
                 missing+=[(file.name,where,n) for n in sorted(named(c,"LOAD_GLOBAL","LOAD_NAME")-known-named(c,"STORE_NAME"))]
         self.assertFalse(missing,"names that are never set (file, function, name):\n"+"\n".join(map(" ".join,missing)))
 
+def drawn(folder, *size):
+    """The figure of drawing.py, cut into pieces as if the local models had been asked, with the answers of an agent."""
+    import drawing
+    import measure
+    drawing.draw(folder,*size); measure.divide(folder/"measured")
+
 def figure(scale=500.):
     """A clothed figure whose skeleton is known, read the way a drawing is."""
     import numpy as np
@@ -189,6 +195,27 @@ class Gauge(unittest.TestCase):
 class Describe(unittest.TestCase):
     """The table build.py works with: what touches and what goes around what is measured, which of two is in front is what the agent says."""
     SAID = dict(coat=dict(in_front_of=["sleeve","stocking"],reason="x"),head=dict(in_front_of=["coat"],reason="x"),belt=dict(attached_to="coat",reason="x"))
+    def host_choice(self, front, side, back, answers=None):
+        names = ["arm_R","arm_L","pin","tag"]
+        owner = {v:np.array([[a,3,b],[0,0,0],[a,4,b]]) for v,(a,b) in zip(("front","side","back"),(front,side,back))}
+        sheet = SimpleNamespace(names=names,id=dict(zip(names,range(1,5))),owner=owner,views=owner.keys)
+        return relate.hosts(sheet,dict(arm={},pin=dict(host="arm"),tag=dict(host="arm")),answers)
+
+    def test_host_contact_priority(self):
+        right,left,tie = (1,0),(2,2),(1,2)
+        self.assertEqual(self.host_choice(right,left,left)["pin"],"arm_R")
+        self.assertEqual(self.host_choice(tie,right,left)["pin"],"arm_R")
+        self.assertEqual(self.host_choice(tie,tie,left)["pin"],"arm_L")
+
+    def test_host_ties_reported_together(self):
+        with self.assertRaises(SystemExit) as caught: self.host_choice(*[(1,2)]*3)
+        for name in ("pin","tag","arm_R","arm_L","host_side"): self.assertIn(name,str(caught.exception))
+
+    def test_host_side_only_breaks_ties(self):
+        answers = dict(pin=dict(host_side="L"),tag=dict(host_side="R"))
+        self.assertEqual(self.host_choice(*[(1,2)]*3,answers),dict(pin="arm_L",tag="arm_R"))
+        self.assertEqual(self.host_choice((1,0),(1,2),(1,2),answers)["pin"],"arm_R")
+
     def figure(self, first):
         import gauge
         o = np.zeros((400,200),int); ids = ["head","coat","belt","sleeve","stocking","pin"]; j,i = np.indices(o.shape)
@@ -204,7 +231,6 @@ class Describe(unittest.TestCase):
         return parts,dict(front=gauge.overlaps(o)),p
 
     def test_table_follows_the_drawing(self):
-        import place
         parts,seen,p = self.figure("coat"); t,note = relate.describe(parts,seen,p,self.SAID); self.assertEqual(note["undecided"],[])
         self.assertEqual({n:r["on"] for n,r in t.items()},dict(head="head",coat="torso",belt="torso",sleeve="arm",stocking="leg",pin="torso"))
         self.assertIn("torso",t["coat"]["limbs"]); self.assertEqual(t["sleeve"]["limbs"],["arm"]); self.assertTrue(t["sleeve"]["paired"])
@@ -215,7 +241,6 @@ class Describe(unittest.TestCase):
     def test_an_arm_that_hangs_before_a_coat_is_not_inside_of_it(self):
         """The coat gets wide below the waist, and the forearms hang in front of it. It goes around the trunk and the upper arms at most."""
         import gauge
-        import place
         parts,seen,p = self.figure("coat"); o = seen["front"]["owner"].copy(); o[170:230,30:170] = 2; o[150:200,35:75] = o[150:200,125:165] = 4
         t,_ = relate.describe(parts,dict(front=gauge.overlaps(o)),p)
         self.assertEqual({"forearm_R","forearm_L"}&set(t["coat"]["beside"]),{"forearm_R","forearm_L"}); self.assertIn("torso",t["coat"]["limbs"])
@@ -223,7 +248,6 @@ class Describe(unittest.TestCase):
     def test_a_hat_goes_over_the_hair(self):
         """Hair is seen before the far half of the brim, and the brim parts the crown from the hair. Neither turns the order round."""
         import gauge
-        import place
         parts,seen,p = self.figure("coat"); o = seen["front"]["owner"].copy(); j,i = np.indices(o.shape); top = 5
         o[(i-100)**2/85**2+(j-32)**2/22**2<1] = 8; o[((i-100)**2+(j-40)**2<36**2)&(j>26)] = 9; o[(i-100)**2+(j-44)**2<24**2] = 1; o[top:16,80:120] = 7; o[16:20,75:125] = 10
         parts += [dict(id=n,shape=s) for n,s in (("hat","closed"),("brim","flare"),("hair","strand"),("ribbon","band"))]
@@ -312,17 +336,24 @@ class Around(unittest.TestCase):
         """The bones that a placer looks for, one down the middle of every block. solids: {name: sides}."""
         return {n.removeprefix("body_").replace("face","head"):dict(own=[dict(a=[(x0+x1)/2,y0,(z0+z1)/2],b=[(x0+x1)/2,y1,(z0+z1)/2])]) for n,(x0,x1,y0,y1,z0,z1) in solids.items()}
 
+    def inferred(self, b):
+        """Run the dimensional inference on the same synthetic tables as the placer."""
+        from body import Plans
+        q = Plans.__new__(Plans); q.__dict__.update(vars(b)); q.roles = {k:dict({"unit":k},**v) for k,v in b.roles.items()}
+        q.__dict__.pop("plans", None)
+        b.plans = q.plans(getattr(b,"hosts",{}))
+
     def surface_of(self, b, name):
         import surface
         return surface.made(b.values[name],b.step)
 
-    def placer(self, solids, name, role, rows, edges=()):
-        """solids: {name: sides}. edges: {(view, name): (first row, last row, one end, other end)}, what is measured of a part. In all other rows its ends are hidden."""
-        import place
+    def placer(self, solids, name, role, rows, edges=(), kind="place.Placer"):
+        """solids: {name: sides}. edges: {(view, name): (first row, last row, one end, other end)}, what is measured of a part. In all other rows its ends are hidden. kind: the class it is of."""
+        import importlib
         import solid
         borders = {}
         for (view,n),(a,b,l,r) in dict(edges).items(): q = borders[view,n] = np.full((120,2,4),np.nan); q[a:b+1] = [[l,0,0,0],[r,0,0,0]]
-        b = place.Placer.__new__(place.Placer); b.notes = {}; b.clear = {}; b.gap,b.step,b.line,b.middle = 2.,1.,2.,5.; self.built(b,{n:self.solid(*q) for n,q in solids.items()})
+        own = getattr(importlib.import_module(kind.split(".")[0]),kind.split(".")[1]); b = own.__new__(own); b.notes = {}; b.clear = {}; b.gap,b.step,b.line,b.middle = 2.,1.,2.,5.; self.built(b,{n:self.solid(*q) for n,q in solids.items()})
         b.roles = {**{n.removesuffix("_R").removesuffix("_L"):dict(shape="skin",layer=0,limbs=[],covers_bones=[],on=self.ON[n.removeprefix("body_").removesuffix("_R").removesuffix("_L")]) for n in solids},name.removesuffix("_R"):dict(dict(covers_bones=[]),**role)}
         b.shapes = self.lines(solids); b.hosts = {}; b.holds = relate.holds([*(n for n in solids if not n.startswith("body_")),name],b.roles,{})
         b.sheet = solid.Views({v:dict(origin=60.,facing=1) for v in ("front","side")},[name],{v:np.zeros((1,1),bool) for v in ("front","side")},{"front":{name},"side":set()},2.,{},borders); b.rows = lambda n: (*rows,rows[0]); return b
@@ -337,7 +368,7 @@ class Around(unittest.TestCase):
         s = Sheet({v:np.zeros((90,80,3)) for v in ("front","side")},dict(front=front,side=side),names,dict(front=dict(origin=40.),side=dict(origin=40.,facing=1)),np.array([[0,1,0],[0,0,0],[1,1,0]],bool)); low = int(max(np.flatnonzero((o==1).any(1))[-1] for o in s.owner.values())); self.assertLess(low,44)
         b = place.Placer.__new__(place.Placer); b.sheet = s; b.gap,b.step,b.line = 1.,1.,1.; b.clear,b.notes,b.forms,b.hats = {},{},{},{}; self.built(b,dict(core=self.solid(-5,5,18,30,-5,5))); b.roles = {n:dict(shape=k,layer=i,limbs=["head"],on="head") for i,(n,k) in enumerate(dict(hat="closed",hair="strand",cape="wrap").items())}
         b.tables = {f"{v}/strips/hat":gauge.strips(s,v,["hat"],low) for v in s.owner}; b.columns = {(v,"hat"):gauge.columns(s,v,["hat"]) for v in s.owner}; b.rows = lambda n: (10,low,10); b.within = lambda n: dict(core=b.whole("core")); b.under_of = lambda n: "core"
-        b.closed("hat"); p = self.surface_of(b,"hat")["p"]; foot = b.foot_at(p[:,0],p[:,2],"hat"); self.assertGreater(foot.max(),low+4); self.assertLess((p[:,1]-foot).max(),1.)
+        self.inferred(b); b.closed("hat"); p = self.surface_of(b,"hat")["p"]; foot = b.foot_at(p[:,0],p[:,2],"hat"); self.assertGreater(foot.max(),low+4); self.assertLess((p[:,1]-foot).max(),1.)
         wall = np.hypot(p[:,0],p[:,2])>17; turn = np.floor(np.arctan2(p[:,0],p[:,2])/(2*np.pi)*36).astype(int)%36
         for k in np.unique(turn): self.assertLess(abs((p[:,1]-foot)[wall&(turn==k)].max()),1.,k)
         self.assertFalse(((np.hypot(p[:,0],p[:,2])<15)&(p[:,1]>30)).any()); self.assertEqual(len(b.forms["hat"]["ys"]),len(b.forms["hat"]["cx"]))
@@ -373,25 +404,26 @@ class Around(unittest.TestCase):
 
     def test_bare_skin_has_the_color_it_is_drawn_with_on_the_same_limb(self):
         """A hand is drawn beside the thigh, and the neck shows. The thigh has the usual color of skin all over, the neck that of the drawn neck, and beside it the usual one."""
+        import body
         import color as color_
-        import place
         import solid
         names = ["hand_R","neck"]; box = slice(0,120),slice(0,120); inks = {}
         for n,color,rows,cols in (("hand_R",(200.,40.,40.),slice(70,90),slice(30,45)),("neck",(40.,40.,200.),slice(10,30),slice(50,70))): sure = np.zeros((120,120)); sure[rows,cols] = 1; inks["front",n] = box,np.zeros((120,120,3))+color,sure
-        b = place.Placer.__new__(place.Placer); b.line = 2.; b.skin = np.array([240.,200.,180.]); b.sheet = solid.Views({"front":dict(origin=60.)},names,{"front":np.zeros((2,2),bool)},{"front":{*names}},2.,inks,{},names)
+        b = body.Body.__new__(body.Body); b.line = 2.; b.skin = np.array([240.,200.,180.]); b.sheet = solid.Views({"front":dict(origin=60.)},names,{"front":np.zeros((2,2),bool)},{"front":{*names}},2.,inks,{},names)
         b.roles = {**{"body_"+n:dict(shape="skin",on=on) for n,on in (("thigh","leg"),("neck","torso"))},"hand":dict(shape="hand",on="arm"),"neck":dict(shape="neck",on="torso")}; n = np.zeros((3,3))+[0,0,1]
         np.testing.assert_allclose(color_.color(b.bare_color("thigh_R"),b.sheet,b.line,np.array([[-14.,80,8],[-22,80,8],[10,110,8]]),n),np.tile(b.skin,(3,1))) # Beside the hand, behind it, and far from it.
         np.testing.assert_allclose(color_.color(b.bare_color("neck"),b.sheet,b.line,np.array([[0.,20,8],[5,25,8],[0,60,8]]),n),[(40,40,200),(40,40,200),b.skin])
 
-    def test_what_holds_nothing_is_as_deep_as_it_is_wide(self):
-        """Only the front shows it, and it goes around nothing."""
+    def test_what_holds_nothing_is_as_deep_as_the_gap(self):
+        """Only the front shows it, and it goes around nothing. So it reaches to both sides of the axis of the figure as far as cloth keeps from what it covers."""
         b = self.placer({},"bag",dict(shape="wrap",layer=2,limbs=["torso"],on="torso"),(20,60),{("front","bag"):(20,60,-14.,10.)}); q = np.array(b.sections("bag",np.arange(20,61),{},False))
-        self.assertTrue(np.isfinite(q).all()); np.testing.assert_allclose(q[1]-q[0],24.); np.testing.assert_allclose(q[3]-q[2],24.); np.testing.assert_allclose((q[2]+q[3])/2,5.)
+        self.assertTrue(np.isfinite(q).all()); np.testing.assert_allclose(q[1]-q[0],24.); np.testing.assert_allclose(q[3]-q[2],2*b.gap); np.testing.assert_allclose((q[2]+q[3])/2,5.)
 
     def drawn(self, names, roles, front, side, back, solids):
         """A placer that has measured these pictures, a number for every pixel. Every part is drawn over those that come after it in the list. solids: {name: values}, what was settled before."""
         import gauge
         import place
+        import solid
         from sheet import Sheet
         o = dict(front=front,side=side,back=back); shape = front.shape; n = len(names); s = Sheet({v:np.zeros((*shape,3)) for v in o},o,names,dict(front=dict(origin=60.),side=dict(origin=60.,facing=1),back=dict(origin=60.)),np.triu(np.ones((n,n),bool),1))
         b = place.Placer.__new__(place.Placer); b.sheet = s; b.gap,b.step,b.line,b.middle = 2.,1.,1.,0.; b.clear,b.notes,b.forms,b.joints = {},{},{},{}; b.roles = {n:dict(dict(covers_bones=["torso"]),**q) for n,q in roles.items()}; self.built(b,solids); b.shapes = self.lines(dict(torso=(0,0,15,95,0,0)))
@@ -400,8 +432,8 @@ class Around(unittest.TestCase):
         for v,q in o.items():
             b.tables[f"{v}/figure/all"] = q>0
             for k in [k for k in names if s.seen(v,k)]:
-                own,within,over = gauge.lying(s,v,k); r = np.flatnonzero(own.any(1)); b.tables.update({f"{v}/{i}/{k}":t for i,t in dict(may=(q>0)&~within,brim=0*own>0,over=0.*over,rows=r[[0,-1]],shape=own,strips=gauge.strips(s,v,[k],0),round=2.*own).items()})
-        b.most = {k:max(b.views_of(k),key=lambda q:b.tables[f"{q[0]}/shape/{q[1]}"].sum()) for k in names}; return b
+                own,within,over = gauge.lying(s,v,k); r = np.flatnonzero(own.any(1)); b.tables.update({f"{v}/{i}/{k}":t for i,t in dict(room=solid.evened((q>0)&~within,b.line),rows=r[[0,-1]],shape=own,strips=gauge.strips(s,v,[k],0),round=2.*own).items()})
+        b.most = {k:max(b.views_of(k),key=lambda q:b.tables[f"{q[0]}/shape/{q[1]}"].sum()) for k in names}; self.inferred(b); return b
 
     def coat(self, **more):
         """A coat from row 20 to 79, 20 to each side. All views draw its hem round: over the last rows its outline comes in to half of that. more: {name: (role, sides)}, what lies under it and shows beside it in front."""
@@ -438,10 +470,13 @@ class Around(unittest.TestCase):
         b = self.drawn(["pin","shirt"],dict(pin=dict(shape="attached",layer=3,limbs=[],on="torso",host="shirt"),shirt=dict(shape="wrap",layer=2,limbs=["torso"],on="torso")),front,side,2*trunk,dict(shirt=v))
         b.attached("pin"); self.assertEqual({*b.values},{"shirt","pin"}); z = self.surface_of(b,"pin")["p"][:,2]; self.assertAlmostEqual((z.min()+z.max())/2,-11.,delta=2*b.step)
 
-    def only(self, view, name, role, solids, mask):
+    def only(self, view, name, role, solids, mask, **more):
         """A placer with a part that this view alone shows. As in the real tables, a view that does not show it has an empty outline and no rows of it."""
         import gauge
-        b = self.placer(solids,name,role,(30,50)); s = b.sheet
+        b = self.placer(solids,name,role,(30,50),**more); s = b.sheet
+        if role.get("host"):
+            b.roles["skin"] = dict(shape="skin",skin=True,layer=0,on=role["on"])
+            b.hosts = dict.fromkeys((name,twin(name)),role["host"])
         s.axes["back"] = dict(origin=60.,facing=1); s.hides["back"] = np.zeros((1,1),bool); s.shown = {v:{name} if v==view else set() for v in ("front","side","back")}
         b.tables = {f"{v}/figure/all":np.ones(mask.shape,bool) for v in s.shown}; b.tables.update({f"{v}/shape/{name}":np.zeros(mask.shape,bool) for v in s.shown}); b.tables.update({f"{view}/{k}/{name}":q for k,q in (("shape",mask),("strips",gauge.strips(SimpleNamespace(owner={view:mask*1},id={name:1},hides=s.hides),view,[name],0)),("round",2.*mask),("locks",2.*mask))}); b.most = {k:(view,name) for k in (name,twin(name))}; return b
 
@@ -450,7 +485,7 @@ class Around(unittest.TestCase):
         mask = np.zeros((120,120),bool); mask[30:50,48:56] = True
         for shape in ("attached","cord"):
             with self.subTest(shape=shape):
-                b = self.only("back","bow",dict(shape=shape,layer=2,limbs=[],on="torso"),dict(body_torso=(-20,20,10,60,-12,12)),mask); b.attached("bow"); self.assertEqual({n for n in b.values if n.startswith("bow")},{"bow"})
+                b = self.only("back","bow",dict(shape=shape,layer=2,limbs=[],on="torso",host="skin"),dict(body_torso=(-20,20,10,60,-12,12)),mask); self.inferred(b); b.attached("bow"); self.assertEqual({n for n in b.values if n.startswith("bow")},{"bow"})
                 p = self.surface_of(b,"bow")["p"]; self.assertEqual(b.given["bow"]["host"],"body_torso"); self.assertLess(p[:,2].max(),-11.); self.assertGreater(p[:,2].min(),-24.); self.assertAlmostEqual((p[:,0].min()+p[:,0].max())/2,8.,delta=1.5)
 
     def test_what_only_the_side_shows_lies_on_both_limbs(self):
@@ -458,7 +493,8 @@ class Around(unittest.TestCase):
         mask = np.zeros((120,120),bool); mask[60:76,56:64] = True
         for shape in ("attached","cord"):
             with self.subTest(shape=shape):
-                b = self.only("side","pin_R",dict(shape=shape,layer=2,limbs=[],on="leg"),dict(body_thigh_R=(-25,-3,30,100,-10,10),body_thigh_L=(3,25,30,100,-10,10)),mask); b.sheet.names.append("pin_L"); b.sheet.id["pin_L"] = 2; b.tables["side/shape/pin_L"] = 0*mask>0; b.sheet.hides = {v:np.zeros((2,2),bool) for v in b.sheet.hides}
+                b = self.only("side","pin_R",dict(shape=shape,layer=2,limbs=[],on="leg",host="skin"),dict(body_thigh_R=(-25,-3,30,100,-10,10),body_thigh_L=(3,25,30,100,-10,10)),mask); b.sheet.names.append("pin_L"); b.sheet.id["pin_L"] = 2; b.tables["side/shape/pin_L"] = 0*mask>0; b.sheet.hides = {v:np.zeros((2,2),bool) for v in b.sheet.hides}
+                self.inferred(b)
                 for n in ("pin_R","pin_L"): b.attached(n); self.assertEqual(b.given[n]["host"],"body_thigh"+n[-2:])
                 self.assertEqual({n for n in b.values if n.startswith("pin")},{"pin_R","pin_L"})
                 self.assertLess(self.surface_of(b,"pin_R")["p"][:,0].max(),-24.); self.assertGreater(self.surface_of(b,"pin_L")["p"][:,0].min(),24.)
@@ -483,7 +519,7 @@ class Around(unittest.TestCase):
         s = Sheet({v:np.zeros((90,80,3)) for v in ("front","side")},dict(front=front,side=side),names,dict(front=dict(origin=40.),side=dict(origin=40.,facing=1)),np.array([[0,1],[0,0]],bool)); low = int(max(np.flatnonzero((o==1).any(1))[-1] for o in s.owner.values()))
         b = place.Placer.__new__(place.Placer); b.sheet = s; b.gap,b.step,b.line = 1.,1.,1.; b.clear,b.notes,b.forms,b.hats = {},{},{},{}; self.built(b,dict(core=self.solid(*under))); b.roles = {n:dict(shape=k,layer=i,limbs=["head"],on="head") for i,(n,k) in enumerate(dict(hat="closed",hair="strand").items())}
         b.tables = {f"{v}/strips/hat":gauge.strips(s,v,["hat"],low) for v in s.owner}; b.columns = {(v,"hat"):gauge.columns(s,v,["hat"]) for v in s.owner}; b.rows = lambda n: (10,low,10); b.within = lambda n: dict(core=b.whole("core")); b.under_of = lambda n: "core"
-        b.closed("hat"); return b
+        self.inferred(b); b.closed("hat"); return b
 
     def test_a_plate_starts_on_the_surface_of_what_it_grows_from(self):
         """The shape goes around something wider than it is drawn. The ring lies on its surface as built, begins on the left and goes around over the back, and does not reach out to a tip that hangs beside the shape."""
@@ -507,12 +543,33 @@ class Around(unittest.TestCase):
         s = Sheet({v:np.zeros((100,100,3)) for v in ("front","side")},dict(front=o,side=o),["hat","brim","hair"],dict(front=dict(origin=50.),side=dict(origin=50.,facing=1)),np.array([[0,1,1],[0,0,1],[0,0,0]],bool)); rows = dict(hat=(14,39),brim=(40,51),hair=(0,79))
         b = place.Placer.__new__(place.Placer); b.sheet = s; b.gap,b.step,b.line = 2.,1.,1.; b.clear,b.notes,b.forms,b.hats,b.grows = {},{},{},{},{}; self.built(b,dict(face=self.solid(-8,8,24,70,-8,8)))
         b.roles = dict(face=dict(shape="head",layer=0,limbs=[],on="head"),**{n:dict(shape=k,layer=i,limbs=["head"],on="head",host=h) for n,k,i,h in (("hair","strand",1,None),("hat","closed",2,None),("brim","flare",3,"hat"))}); names_.brims(s,b.roles)
-        b.tables = {f"{v}/shape/hair":m==3 for v,m in s.owner.items()}; b.tables.update({f"{v}/shows/all":m for v,m in s.owner.items()}); b.tables.update({f"{v}/bare/all":np.zeros((100,100),bool) for v in s.owner}); b.tables.update({f"{v}/strips/hat":gauge.strips(s,v,["hat"],39) for v in s.owner}); b.columns = {(v,n):gauge.columns(s,v,[n]) for v in s.owner for n in ("hat","brim")}
-        b.rows = lambda n: (*rows[n],rows[n][0]); b.hosts = dict(brim=dict(front="hat")); b.within = lambda n: {k:b.whole(k) for k in b.values if k!="face" or n=="hat"}; b.under_of = lambda n: "face"; b.ends_of = lambda n: []
+        b.tables = {f"{v}/shape/hair":m==3 for v,m in s.owner.items()}; b.tables.update({f"{v}/seen/{n}":m==s.id[n] for v,m in s.owner.items() for n in s.names}); b.tables.update({f"{v}/bare/all":np.zeros((100,100),bool) for v in s.owner}); b.tables.update({f"{v}/strips/hat":gauge.strips(s,v,["hat"],39) for v in s.owner}); b.columns = {(v,n):gauge.columns(s,v,[n]) for v in s.owner for n in ("hat","brim")}
+        b.rows = lambda n: (*rows[n],rows[n][0]); b.hosts = dict(brim="hat"); b.within = lambda n: {k:b.whole(k) for k in b.values if k!="face" or n=="hat"}; b.under_of = lambda n: "face"; b.ends_of = lambda n: []
         def sections(name, ys, hold, flare): half = np.where(ys<52,46.,20.); return [-half,half,-half,half]
-        b.sections = sections
+        b.sections = sections; self.inferred(b)
         for n in built: dict(hair=b.strand,hat=b.closed,brim=b.flare)[n](n)
         return b
+
+    def test_plate_equation_uses_the_finished_foot(self):
+        from unittest.mock import patch
+        import form
+        with patch.object(form,"plate_edge",wraps=form.plate_edge) as edge:
+            b = self.hatted("hat")
+            edge.assert_not_called()
+            self.assertEqual(b.plans["hosts"]["brim"],"hat")
+            b.flare("brim")
+            edge.assert_called_once_with(b.plans["plates"]["brim"],b.hats["hat"]["mid"])
+
+    def test_missing_attachments_are_reported_together(self):
+        from shapes import FIXED
+        b = self.hatted()
+        b.sheet.names = sorted(FIXED)
+        b.roles.update({n:dict(shape=n,layer=2) for n in FIXED})
+        b.order = lambda: b.sheet.names
+        b.rows = lambda n: (10,20,10)
+        b.hosts = {}
+        with self.assertRaises(SystemExit) as error: self.inferred(b)
+        for n in FIXED: self.assertIn("attached_to of "+n,str(error.exception))
 
     def test_hidden_hair_lies_on_the_head_and_does_not_move_the_hat(self):
         """The hat and its brim were measured, and the hair under them was not. So the hair lies on the head with the air between, and both get the surface that they have without it. Of the brim that is all beyond the hat and the air around it."""
@@ -542,15 +599,14 @@ class Around(unittest.TestCase):
         """What gauge.strips tells of a part that the side view shows as one strip: its middle z and its width at the rows y."""
         return np.stack([0*y,y,60+z-wide/2,0*y+1,0*y,60+z+wide/2,0*y+1,0*y],1)
 
-    def test_a_flat_piece_is_as_thick_as_the_gap(self):
-        """On the chest lies a flat thing. Its width in the side view is no thickness: also where that shows it 6 wide it is as thick as the gap. In front it lies outside of what is under them and the air around that."""
+    def test_a_flat_piece_is_as_thick_as_the_other_view_shows_it(self):
+        """On the chest lies a flat thing. The side widths range from 4 to 12. Their lower quartile, 6, is its thickness. Where that view does not show it, it is as thick as the gap. In front it lies outside of what is under them and the air around that."""
         import solid
         mask = np.zeros((120,120),bool); mask[25:55,48:72] = True; y = np.arange(25.,55.)
-        thick = 2.
-        for strips in ({"side/strips/patch":self.in_the_other_view(y,0*y+15,6)},{}):
+        for strips,thick in (({"side/strips/patch":self.in_the_other_view(y,18-np.linspace(2.,6.,len(y)),np.linspace(4.,12.,len(y)))},6.),({},2.)):
             with self.subTest(side=bool(strips)):
-                b = self.only("front","patch",dict(shape="attached",layer=2,limbs=[],on="torso"),dict(body_torso=(-20,20,10,70,-12,12)),mask); b.sheet.shown["side"] = {k.split("/")[2] for k in strips}; b.tables.update({**strips,"front/round/patch":solid.swell(mask)})
-                b.attached("patch"); q = self.surface_of(b,"patch"); p,n = q["p"],q["n"]; deep = lambda m: np.ptp(p[m][:,2]); inner = np.minimum(12-abs(p[:,0]),15-abs(p[:,1]-40)) # How far from its outline.
+                b = self.only("front","patch",dict(shape="attached",layer=2,limbs=[],on="torso",host="skin"),dict(body_torso=(-20,20,10,70,-12,12)),mask); b.sheet.shown["side"] = {k.split("/")[2] for k in strips}; b.tables.update({**strips,"front/round/patch":solid.swell(mask)})
+                self.inferred(b); b.attached("patch"); q = self.surface_of(b,"patch"); p,n = q["p"],q["n"]; deep = lambda m: np.ptp(p[m][:,2]); inner = np.minimum(12-abs(p[:,0]),15-abs(p[:,1]-40)) # How far from its outline.
                 self.assertAlmostEqual(deep(inner>10),thick,delta=1.); self.assertGreater(p[(n[:,2]>.5)&(inner>1)][:,2].min(),12+2-1.)
                 edge = abs(inner-1.5)<.5; self.assertLessEqual(deep(edge),deep(inner>10))
 
@@ -559,13 +615,13 @@ class Around(unittest.TestCase):
         for name,rows,host,away in (("up",(15,50),(40,90),(15,18)),("down",(40,75),(10,50),(72,75))):
             with self.subTest(goes=name):
                 y = np.arange(rows[0],rows[1]+1.); mask = np.zeros((120,120),bool); mask[rows[0]:rows[1]+1,56:64] = True; z = np.interp(y,*((rows,(40.,16.)) if name=="up" else (rows,(16.,40.))))
-                b = self.only("front","cord",dict(shape="cord",layer=2,limbs=[],on="torso"),dict(body_torso=(-20,20,*host,-12,12)),mask); b.sheet.shown["side"] = {"cord"}; b.tables["side/strips/cord"] = self.in_the_other_view(y,z,6)
-                b.attached("cord"); p = self.surface_of(b,"cord")["p"]; q = p[(p[:,1]>=away[0])&(p[:,1]<=away[1]),2]
+                b = self.only("front","cord",dict(shape="cord",layer=2,limbs=[],on="torso",host="skin"),dict(body_torso=(-20,20,*host,-12,12)),mask); b.sheet.shown["side"] = {"cord"}; b.tables["side/strips/cord"] = self.in_the_other_view(y,z,6)
+                self.inferred(b); b.attached("cord"); p = self.surface_of(b,"cord")["p"]; q = p[(p[:,1]>=away[0])&(p[:,1]<=away[1]),2]
                 self.assertAlmostEqual((q.min()+q.max())/2,z[(y>=away[0])&(y<=away[1])].mean(),delta=2*b.step)
 
     def test_an_ear_that_only_the_side_shows_sits_on_the_side_of_the_head(self):
         """Its thickness comes from the front view. Without that it is the usual one, two drawn lines."""
-        mask = np.zeros((120,120),bool); mask[30:50,56:64] = True; b = self.only("side","ear_R",dict(shape="ear",layer=0,limbs=[],on="head"),dict(face=(-15,15,10,70,-15,15)),mask); b.sheet.inks = {("side","ear_R"):((slice(0,120),slice(0,120)),np.zeros((120,120,3)),np.ones((120,120)))}
+        mask = np.zeros((120,120),bool); mask[30:50,56:64] = True; b = self.only("side","ear_R",dict(shape="ear",layer=0,limbs=[],on="head"),dict(face=(-15,15,10,70,-15,15)),mask,kind="body.Body"); b.sheet.inks = {("side","ear_R"):((slice(0,120),slice(0,120)),np.zeros((120,120,3)),np.ones((120,120)))}
         side = np.full((2,120),np.nan); side[:,30:50] = [[-4.],[4.]]; b.tables.update({"side/shape/ear_R":mask,"side/span/ear_R":side}); b.ear("ear_R"); p = self.surface_of(b,"ear_R")["p"]; self.assertAlmostEqual((p[:,0].min()+p[:,0].max())/2,-15.,delta=1.5)
 
 
@@ -585,17 +641,56 @@ class Stages(unittest.TestCase):
             elif isinstance(n,ast.ImportFrom): out.add((n.module or "").split(".")[0])
         return out
 
-    def test_no_stage_imports_another_stage(self):
-        """Stages hand over files, not functions. What several of them need lies in the shared scripts. Imports inside of a function count as well."""
-        stage = {n:k for k,q in dict(measure="measure sheet gauge assign label joints relate draft figures agent landmarks sam3_words tags",place="settle place skeleton form rim",build="build",check="review",refit="refit").items() for n in q.split()}
+    def test_stage_record(self):
+        from make import run, current
+        def fail(work):
+            raise RuntimeError("interrupted")
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            (work/"inferred").mkdir()
+            (work/"placed").mkdir()
+            run(work,"inferred","abc",lambda w: (w/"inferred/items.json").write_text("[]"))
+            run(work,"placed",current(work,"inferred"),lambda w: (w/"placed/items.json").write_text("[]"))
+            self.assertEqual(current(work,"placed"),"abc")
+            (work/"placed/items.json").write_text("[1]")
+            with self.assertRaisesRegex(SystemExit,"placed changed: items.json"):
+                current(work,"placed")
+            with self.assertRaisesRegex(RuntimeError,"interrupted"):
+                run(work,"placed",current(work,"inferred"),fail)
+            self.assertFalse((work/"placed/inputs.json").exists())
+
+    def test_every_stage_reads_only_what_the_one_before_it_wrote(self):
+        """Stages hand over files, not functions: none imports a script of another one, also not inside of a function. What several of them need lies in the shared scripts.
+        The measurement does not read the answers of the agent. Only the inference knows the pictures and which part every pixel shows. Neither the placement nor the generation reads them, and the placement makes no surface."""
+        import ast
+        stages = dict(measure="measure draft figures landmarks sam3_words tags",infer="infer agent sheet gauge joints relate body skeleton rim",place="settle place",build="surface build color",check="review",refit="refit"); stage = {n:k for k,q in stages.items() for n in q.split()}
         allowed = {("review","sheet")} # The check reads the drawing again.
-        self.assertEqual([f"{n} ({k}) imports {m} ({stage[m]})" for n,k in stage.items() for m in sorted(self.imported(n+".py")) if m in stage and stage[m]!=k and (n,m) not in allowed],[])
+        bad = [f"{n} ({k}) imports {m} ({stage[m]})" for n,k in stage.items() for m in sorted(self.imported(n+".py")) if m in stage and stage[m]!=k and (n,m) not in allowed]
+        def named(name): q = [*ast.walk(self.tree(name))]; return {n.attr for n in q if isinstance(n,ast.Attribute)}|{k for n in q if isinstance(n,ast.Constant) and isinstance(n.value,str) for k in n.value.split("/")}|self.imported(name) # A name inside of a sentence does not count.
+        pixels = {"owner","image","regions.npz","pieces.npz","PIL"}
+        for k,closed in dict(measure={"parts.json","relations.json"},place=pixels,build=pixels).items(): bad += [f"{n} ({k}) reads {q}" for n in stages[k].split() for q in sorted(named(n+".py")&closed)]
+        self.assertEqual(bad,[])
 
-    def test_placement_does_not_open_the_drawing(self):
-        self.assertFalse(self.imported("place.py")&{"PIL","figures","label","build"})
+    def test_inference_reports_missing_and_conflicting_relations_together(self):
+        import infer
+        note = dict(undecided=[("cape","sash")],contradicting=[("belt","coat")],unfixed=[])
+        with self.assertRaises(SystemExit) as got: infer.check_answers([],note,[])
+        self.assertIn("cape and sash is in front",str(got.exception))
+        self.assertIn("belt in front of coat contradicts",str(got.exception))
 
-    def test_the_placement_makes_no_surface(self):
-        for name in ("place.py","settle.py"): self.assertNotIn("surface",self.imported(name))
+    def test_two_answers_do_not_hide_a_missing_answer(self):
+        import infer
+        asked = []
+        parts,seen,points = Describe().figure("coat")
+        said = dict(stocking=dict(in_front_of=["pin"],next_to=["pin"],reason="x"))
+        _,note = relate.describe(parts,seen,points,said,report=asked.append)
+        with self.assertRaises(SystemExit) as got: infer.check_answers(asked,note,[])
+        self.assertIn("two things about stocking and pin",str(got.exception))
+        self.assertIn("coat and sleeve is in front",str(got.exception))
+
+    def test_inference_checks_its_own_output(self):
+        self.assertIn("schema.inferred(",(self.HERE/"infer.py").read_text(encoding="utf8"))
+        self.assertNotIn("schema.inferred(",(self.HERE/"settle.py").read_text(encoding="utf8"))
 
     def test_nothing_moves_or_removes_placed_splats(self):
         import ast
@@ -611,7 +706,7 @@ class Stages(unittest.TestCase):
 
     def test_parts_hold_no_numbers(self):
         import agent
-        good = dict(id="sash",name="sash",word="sash",shape="strand",regions=dict(front=["r3"],back=["r9"]),reason="long and thin, fixed at one end")
+        good = dict(id="sash",name="sash",shape="strand",regions=dict(front=["r3"],back=["r9"]),reason="long and thin, fixed at one end")
         self.written(agent.read_parts,dict(parts=[good]),None)
         for key,value in (("width",12),("center",[3,4]),("ratio",.4)):
             self.written(agent.read_parts,dict(parts=[{**good,key:value}]),key)
@@ -620,7 +715,7 @@ class Stages(unittest.TestCase):
     def test_a_far_limb_is_named_by_its_regions(self):
         """The far arm or leg in the side view is one of the regions of its part, and only a part with a right and a left has one."""
         import agent
-        good = dict(id="sleeve",name="sleeve",word="sleeve",shape="tube",regions=dict(front=["r3"],side=["r11","r24"]),far=dict(side=["r24"]),reason="around both arms")
+        good = dict(id="sleeve",name="sleeve",shape="tube",regions=dict(front=["r3"],side=["r11","r24"]),far=dict(side=["r24"]),reason="around both arms")
         self.written(agent.read_parts,dict(parts=[good]),None); self.written(agent.read_parts,dict(parts=[{**good,"far":dict(side=["r11","r24"])}]),None)
         for wrong in (dict(far=dict(side=["r3"])),dict(far=dict(front=["r3"])),dict(far=dict(side="r24")),dict(far=dict(side=[24])),dict(far=["r24"]),dict(shape="wrap")): self.written(agent.read_parts,dict(parts=[{**good,**wrong}]),"sleeve: far")
 
@@ -628,6 +723,8 @@ class Stages(unittest.TestCase):
         import agent
         good = dict(attached_to="belt",unit="belt",in_front_of=["dress"],reason="its knot lies on the belt")
         self.written(agent.read_relations,dict(sash=good),None)
+        for side in ("R","L"): self.written(agent.read_relations,dict(sash=dict(good,host_side=side)),None)
+        for side in ("right","",1): self.written(agent.read_relations,dict(sash=dict(good,host_side=side)),"host_side")
         self.written(agent.read_relations,dict(sash={**good,"depth":3}),"depth")
         self.written(agent.read_relations,dict(sash={**good,"covers":["dress"]}),"covers") # That is what in_front_of says.
         self.written(agent.read_relations,dict(sash={**good,"attached_to":7}),"attached_to")
@@ -665,13 +762,26 @@ class Stages(unittest.TestCase):
         self.assertTrue((got[25:40,20:23]==2).all()); self.assertTrue((got[5:15,40:43]==0).all()); self.assertTrue((got[10:14,15:25]==1).all()); self.assertTrue((got[5:40,30]==1).all()); self.assertTrue((got[20:22,34:36]==1).all()); self.assertTrue((got[30:36,50:54]==1).all()); self.assertTrue((got[36:55,51:58]==3).all())
 
     def one_figure(self, view, image, regions, parts):
-        """What is measured of one figure of a sheet. regions: its regions, numbered from 1 on. parts: as in parts.json."""
+        """What infer.py makes of one figure of a sheet. regions: its regions, numbered from 1 on. parts: as in parts.json."""
+        import draft
+        import infer
         import measure
-        from PIL import Image
-        h,w = regions.shape; ids = [f"r{i}" for i in range(1,regions.max()+1)]; cfg = dict(f=dict(crop=[0,0,w,h],box=[0,0,w,h])); to,own = {q["id"]:q["id"] for q in parts},parts
-        with tempfile.TemporaryDirectory() as tmp:
-            np.savez(Path(tmp)/"f.npz",owner=regions)
-            return measure.figure_of("f",Path(tmp),Image.fromarray(image),(image<250).any(-1),cfg,dict(regions=dict(f=[dict(id=q) for q in ids])),dict(f=view),parts,own,to,{(view,r):q["id"] for q in parts for r in q["regions"][view]},h)[1]
+        h,w = regions.shape; ids = [f"r{i}" for i in range(1,regions.max()+1)]; cell = draft.cell_of((w,h)); paint = (image<250).any(-1); solid = measure.closed(paint,cell); piece,rows = draft.pieces(image,regions,solid,cell,ids)
+        return infer.figure_of(dict(region=regions,piece=piece,drawn=paint,solid=solid,image=image),dict(cell=cell,pieces=rows),ids,dict(crop=[0,0,w,h],box=[0,0,w,h]),view,parts,parts,{q["id"]:q["id"] for q in parts},h,h)
+
+    def test_the_number_of_a_piece_counts_more_than_that_of_its_region(self):
+        """One answer of SAM 3 covers a coat and the sash on it. The region goes to the coat, and the piece with the color of the sash to the sash."""
+        r = np.zeros((120,120),int); r[20:100,20:100] = 1; a = np.full((120,120,3),255,np.uint8); a[r==1] = (60,90,160); a[50:64,20:100] = (210,70,70)
+        o = self.one_figure("front",a,r,[dict(id="coat",shape="wrap",regions=dict(front=["r1"])),dict(id="sash",shape="band",regions=dict(front=["r1.3"]))])["owner"] # The coat above the sash and below it is larger.
+        self.assertTrue((o[52:62,22:98]==2).all()); self.assertTrue((o[22:48,22:98]==1).all()); self.assertTrue((o[66:98,22:98]==1).all())
+
+    def test_all_regions_without_an_answer_are_named_together(self):
+        """A region without a part stops everything, unless parts name all of its pieces. Pieces that are left are named one by one."""
+        import infer
+        pieces = dict(front=["r1.1","r2.1","r2.2","r3.1","r3.2"],side=["r1.1"]); parts = [dict(id="coat",regions=dict(front=["r1","r2.1"])),dict(id="belt",regions=dict(front=["r3.1","r3.2"]))]
+        with self.assertRaises(SystemExit) as got: infer.stop(infer.unnamed(parts,dict(front=["r1","r2","r3","r4"],side=["r1"]),pieces))
+        rows = str(got.exception).split("\n"); self.assertEqual([[k in q for k in ("r2 in front","r2.2","r2.1","r4 in front","r1 in side")] for q in rows],[[True,True,False,False,False],[False,False,False,True,False],[False,False,False,False,True]])
+        infer.stop(infer.unnamed(parts,dict(front=["r1","r3"]),pieces))
 
     def test_the_far_limb_is_what_the_agent_says(self):
         """A drawn line divides a sleeve in two. The smaller piece is a far sleeve only if parts.json says so, and then that piece alone, up to the line. A shoe of which only the far one shows is far as a whole."""
@@ -698,22 +808,22 @@ class Stages(unittest.TestCase):
         b = place.Placer.__new__(place.Placer); b.line = 1.; b.sheet = Sheet({"front":np.zeros((80,80,3))},{"front":o},["cape","dress","neck"],{"front":dict(origin=40)},np.array([[0,1,1],[0,0,0],[0,0,0]],bool))
         import gauge; q = gauge.other_half(b.sheet,"front","cape",1.); self.assertTrue(q[48:58,22:32].all()); self.assertFalse(q[:42].any())
 
-    def test_a_plate_gets_the_rim_that_all_views_show(self):
-        """Level, leaning and bent plates with a head in the middle: the same calculation finds each of them, whether the head hides the plate or the plate the head."""
+    def test_the_rim_runs_through_the_drawn_lines(self):
+        """Level, leaning and bent plates that front and back show, where a head hides the middle of the upper line. At every place that a view tells, the rim has the height that is drawn there. The half whose end lies higher in the side view is the upper line."""
         import rim
-        h = np.linspace(-np.pi,np.pi,721)[:-1]; root = np.stack([50*np.cos(h),0*h+70,50*np.sin(h)],-1); t = np.arange(720)*np.pi/360
-        for lean,bend in ((0,0),(-35,10),(60,60)):
-            plan = (0.,150.,-10.,120.,-140.); root[:,1] = 70-lean*root[:,2]/130; plate = rim.Plate(plan,root,np.zeros(3),-1); f = lambda x,z: 100-lean*z/130+bend*(x/150)**2; x,z = rim.place(t,plan); c = np.linalg.lstsq(rim.waves(t),f(x,z),rcond=None)[0]; seen = {}
-            for v,a,b in (("front",-149,149),("side",-139,119),("back",-149,149)):
-                u = np.arange(a,b+1.); q = plate.shown(v,u,c); y = plate.rest+plate.A@c; rows = [(i,y[q[0][i]],rim.UPPER) for i in np.flatnonzero(abs(u)>52)]+[(i,y[q[1][i]],rim.LOWER) for i in np.flatnonzero(abs(u)>60)]+[(i,y[q[2][i]],k) for i in np.flatnonzero(abs(u)<=60) for k in (rim.REACH,rim.CLEAR)]; seen[v] = u,np.array(rows)
-            p,g = rim.solve(seen,0.,150.,120.,-140.,root,np.zeros(3),-1); x,z = rim.place(t,p); self.assertLess(abs(rim.waves(t)@g-f(x,z)).mean(),2,(lean,bend))
+        u = np.arange(-150,150)+.5; plan = (0.,150.,-10.,120.,-140.); line = 2.
+        for lean,bend in ((0,0),(-35,10),(60,60),(-60,60)):
+            f = lambda x,z: 100-lean*z/130+bend*(x/150)**2; deep = np.sqrt(1-(u/150)**2); near,far = f(u,-10+130*deep),f(u,-10-130*deep); up,down = np.minimum(near,far),np.maximum(near,far); front = u,np.where(abs(u)<50,np.nan,up),down; back = u,up,np.where(abs(u)<50,np.nan,down)
+            got = rim.closed(plan,[front,back],(f(-150,-10),f(150,-10)),(f(0,120),f(0,-140)),line,720); half = got[:360],got[360:]; self.assertEqual(got.shape,(720,3)); self.assertLessEqual(abs(got[:,0]).max(),150.); self.assertLessEqual(half[0][:,2].min(),half[0][:,2].max()); self.assertAlmostEqual(got[:,2].max(),120.,delta=1.); self.assertAlmostEqual(got[:,2].min(),-140.,delta=1.)
+            for q,want in zip(half,(near,far)): q = q[np.argsort(q[:,0])]; on = abs(q[:,0])<140; self.assertLess(abs(q[:,1]-np.interp(q[:,0],u,want))[on].max(),line,(lean,bend))
 
     def test_a_shape_goes_on_under_what_hides_it(self):
         """A shape with a star on its lower edge and a brim below it is one strip. The tip that hangs beside it over the paper is a second one."""
         import place,gauge
         from sheet import Sheet
         o = np.zeros((70,90),int); o[10:40,20:50] = 1; o[10:15,50:70] = 1; o[15:30,62:70] = 1; o[25:42,30:38] = 2; o[40:50,10:60] = 3; o[42:50,30:38] = 3; names = ["hat","star","brim"]
-        b = place.Placer.__new__(place.Placer); b.gap = 1.; b.line = 1.; b.sheet = Sheet({"front":np.zeros((70,90,3))},{"front":o},names,{"front":dict(origin=0)},np.array([[0,0,0],[1,0,1],[0,0,0]],bool))
+        from body import Plans
+        b = Plans.__new__(Plans); b.gap = 1.; b.line = 1.; b.sheet = Sheet({"front":np.zeros((70,90,3))},{"front":o},names,{"front":dict(origin=0)},np.array([[0,0,0],[1,0,1],[0,0,0]],bool))
         b.tables = {"front/strips/hat":gauge.strips(b.sheet,"front",["hat"],45)}; q = sorted(b.strips("front","hat",np.arange(10,46)),key=lambda k:-k[1]); self.assertEqual(len(q),2); a,e,l,r = q[0]; self.assertGreaterEqual(e,45); self.assertAlmostEqual(l[25],20,delta=1.5); self.assertAlmostEqual(r[25],50,delta=1.5); self.assertEqual(q[1][1],29)
 
     def test_a_hidden_column_tells_no_end(self):
@@ -725,28 +835,14 @@ class Stages(unittest.TestCase):
 
     def test_a_pair_has_its_pieces_on_both_sides(self):
         """Buttons on two boots are a pair, whatever their sizes. A clasp in the middle and a button on one side are none."""
-        import place
         def of(*boxes):
             m = np.zeros((40,40),bool)
             for a,b in boxes: m[10:20,a:b] = True
             return relate.two_sided(m,20.)
         self.assertTrue(of((4,6),(25,38))); self.assertFalse(of((15,25))); self.assertFalse(of((4,10))); self.assertFalse(of((4,6),(15,38)))
 
-    def test_the_placement_does_not_measure_the_joints(self):
-        """Joints, sides and wrists come out of measured/."""
-        src = (self.HERE/"place.py").read_text(encoding="utf8") if hasattr(self,"HERE") else open("place.py",encoding="utf8").read()
-        for n in ("complete","raster","upright","drawn_wrists","origins","nearer"): self.assertNotIn(f"def {n}(",src)
-
-    def test_the_placement_does_not_divide_the_regions(self):
-        """Right and left, the heights of the near arm and what lies beyond an end are measured once, before the placement."""
-        import inspect
-        import place
-        import settle
-        for n in ("split(","level(","describe(","beyond("): self.assertNotIn(n.replace("split(","relate.split("),inspect.getsource(settle.settle)); self.assertNotIn("."+n if n!="split(" else "= split(",inspect.getsource(place.Placer))
-
     def test_right_and_left_go_by_the_nearer_limb(self):
         """Trousers that are one piece at the hip divide between the legs, also when both legs stand on one side of the middle of the picture."""
-        import place
         pts = {k+"_"+s:[x+dx,y,1.] for s,dx in (("right",-8),("left",8)) for k,x,y in (("shoulder",20,5),("elbow",20,12),("wrist",20,18),("hip",20,20),("knee",20,40),("ankle",20,58),("ear",20,0),("eye",20,0))}
         o = np.zeros((60,60),int); o[20:30,25:56] = 1; o[30:58,28:36] = 1; o[30:58,44:52] = 1
         q,names = relate.split({"front":o},["trousers"],dict(trousers=dict(paired=True,on="leg")),{"front":joints.left_of(o.shape,pts,20.,1)},-1); self.assertEqual(names,["trousers_R","trousers_L"]); self.assertTrue((q["front"][40,28:36]==1).all()); self.assertTrue((q["front"][40,44:52]==2).all()); self.assertTrue((q["front"][25,41:56]==2).all())
@@ -762,9 +858,9 @@ class Stages(unittest.TestCase):
     def test_the_eyes_lie_where_both_views_show_them(self):
         """Both ends of an eye and of its iris, seen from in front and from the side, are places of the face. Without a side view nothing is bent."""
         import gauge
-        import place
+        import body
         im = np.full((20,40,3),240.); im[:,14:24] = 60; self.assertEqual(gauge.iris(im,[4,2,36,18]),[14,24])
-        b = place.Placer.__new__(place.Placer); b.notes = {}; ys = np.arange(100); c = lambda v: np.full(100,float(v))
+        b = body.Body.__new__(body.Body); b.notes = {}; ys = np.arange(100); c = lambda v: np.full(100,float(v))
         front = [dict(y=50,rows=[40,60],eye=e,iris=i) for e,i in (([10,40],[18,32]),([-40,-10],[-32,-18]))]; side = [dict(y=50,rows=[40,60],eye=[30,56],iris=[45,54])]
         b.marks = dict(front=dict(span=front),side=dict(span=side)); u,w,rows = b.sockets(ys,c(0),c(50),c(60),c(0),c(2)); self.assertEqual(rows,[40,60])
         for x,z in ((10,56),(18,54),(32,45),(40,30)): self.assertAlmostEqual(60*np.sqrt(1-np.interp(x/50,u,w)**2),z,places=6)
@@ -787,7 +883,6 @@ class Stages(unittest.TestCase):
 
     def test_what_sits_on_the_inside_shows_in_the_opening(self):
         """A buckle on the dress shows in the open front of a cape. The cape goes on behind it as behind the dress. A brooch on the cape is no opening."""
-        import place
         o = np.zeros((60,60),int); o[5:55,5:55] = 1; o[15:55,20:40] = 2; o[40:48,26:34] = 3; o[6:12,26:34] = 4
         roles = {"cape":dict(shape="wrap",layer=7),"dress":dict(shape="wrap",layer=3),"buckle":dict(shape="attached",layer=5),"brooch":dict(shape="attached",layer=8)}; names = list(roles)
         hides = np.zeros((4,4),bool); hides[0,1] = hides[0,2] = hides[2,1] = hides[3,0] = True
@@ -800,7 +895,7 @@ class Stages(unittest.TestCase):
         import solid
         o = np.zeros((60,80),int); o[5:30,20:60] = 1; o[30:55,30:50] = 2; names = ["cape","dress"]
         sheet = SimpleNamespace(owner=dict(front=o),names=names,id=dict(cape=1,dress=2),hides=dict(front=np.array([[False,True],[False,False]])),seen=lambda v,n:True,views=lambda:["front"],place=lambda v,p:(p[:,0]+40,p[:,1]),across=lambda v,x:np.asarray(x,float)-40)
-        b = place.Placer.__new__(place.Placer); b.sheet = sheet; b.roles = {n:dict(shape="wrap",on="torso",limbs=["torso"],layer=k) for n,k in (("cape",2),("dress",1))}; b.sideways = lambda n:None; b.gap_of = lambda n:3.; b.tables = {"front/shape/cape":o==1,"front/shape/dress":o==2,"front/over/cape":0.*o,"front/over/dress":3.*(o==1)}; b.may = lambda v,n:solid.signed(o>0)
+        b = place.Placer.__new__(place.Placer); b.sheet = sheet; b.roles = {n:dict(shape="wrap",on="torso",limbs=["torso"],layer=k) for n,k in (("cape",2),("dress",1))}; b.sideways = lambda n:None; b.gap_of = lambda n:3.; b.tables = {"front/shape/cape":o==1,"front/shape/dress":o==2,"front/room/cape":solid.signed(o>0),"front/room/dress":solid.signed(o>0)-3.*(o==1)}
         b.rows = lambda n: dict(cape=(5,29,5),dress=(5,54,5))[n]
         ys = np.arange(5,55.); left,right,_,_ = b.free("dress",ys,0*ys,0*ys); self.assertEqual((left[5],right[5],right[45]),(17.,17.,10.))
 
@@ -826,13 +921,12 @@ class Stages(unittest.TestCase):
 
     def test_the_wrist_lies_on_the_drawn_hand(self):
         """The pose model puts the wrist beside the hand. It is moved across onto the hand, and not along the arm."""
-        import place
         y,x = np.mgrid[:100,:100]; o = np.where((abs(x-40)<8)&(y<50),1,np.where((abs(x-40)<6)&(y<80),2,0)); at = dict(shoulder=(9,-20),elbow=(9,20),wrist=(5,52),hip=(8,60),knee=(8,120),ankle=(8,180),ear=(5,-50),eye=(3,-50)); p = {f"{k}_{s}":[w*a,float(b),.9] for k,(a,b) in at.items() for s,w in (("right",-1),("left",1))}; joints.drawn_wrists(o,["sleeve","hand"],dict(sleeve="tube",hand="hand"),p,50.)
         self.assertLess(abs(p["wrist_right"][0]+9.5),1.); self.assertLess(abs(p["wrist_right"][1]-52),1.)
 
     def test_an_upright_figure_gets_an_upright_skeleton(self):
         """Left and right differ by one step of the raster of the pose model: that is its error. A raised arm is not."""
-        import place; from skeleton import MAIN
+        from skeleton import MAIN
         rows = dict(shoulder=(60,270),elbow=(94,370),wrist=(131,448),hip=(45,448),knee=(45,613),ankle=(52,793)); p = {k:[(-1 if k.endswith("_right") else 1)*rows[k.split("_")[0]][0],float(rows[k.split("_")[0]][1]),.8] for k in MAIN}
         q = {k:list(v) for k,v in p.items()}; q["shoulder_left"][1] += 7.5; q["hip_right"][0] -= 7.5; q["wrist_left"][1] = 200.; lean = joints.upright(q,7.5)
         self.assertEqual(q["shoulder_left"][1],q["shoulder_right"][1]); self.assertEqual(q["hip_left"][0],-q["hip_right"][0]); self.assertGreater(q["wrist_right"][1]-q["wrist_left"][1],200); self.assertEqual(list(lean),["wrist"])
@@ -868,13 +962,6 @@ class Stages(unittest.TestCase):
         for d in (0,1): im[y+d,x] = 70.
         q = np.array(gauge.follow(im,np.ones((60,90),bool),[(17,32),(42,27),(67,32)],2.,6.)); self.assertLessEqual(abs(q[:,1]-.5-y[q[:,0]-15]).max(),1.5)
 
-    def test_the_placement_cannot_read_the_drawing(self):
-        """It gets measured tables and a container that has neither the picture nor the regions, and nothing in it works on pixels of the drawing."""
-        import solid,stages,inspect,settle
-        v = solid.Views({"front":dict(origin=0)},["coat"],{},{"front":{"coat"}},1.,{},{}); self.assertTrue(v.seen("front","coat"))
-        for k in ("owner","image","alien","drawn"): self.assertFalse(hasattr(v,k))
-        self.assertEqual(stages.left(self.HERE/"place.py"),{}); self.assertEqual(stages.mixed(self.HERE/"place.py"),{}); src = inspect.getsource(settle.settle); self.assertNotIn("sheet.Sheet",src); self.assertNotIn('"/owner"',src)
-
     def test_a_mouth_is_all_of_its_line(self):
         """Only the corners are dark enough to be found. The mouth is the way between them, and neither of the two."""
         import gauge
@@ -888,7 +975,6 @@ class Stages(unittest.TestCase):
 
     def test_missing_joints_are_estimated(self):
         """A joint nobody found comes from the other side, or from the proportions of a body at the size of this one."""
-        import place
         import skeleton
         t = skeleton.template("female")["joints"]; got = {}
         for size in (300.,450.):
@@ -910,14 +996,14 @@ class Stages(unittest.TestCase):
         self.assertEqual(told(False),dict(origin="estimated",estimated=["depth"])); self.assertEqual(told(True),dict(origin="measured",estimated=[]))
 
     def test_round_ends_change_with_their_sections(self):
-        import place
-        old = dict(w=[4.,5.,6.],d=[8.,5.,3.],cap=[2.,3.]); self.assertEqual(place.round_ends(dict(w=[2.,5.,6.],d=[8.,5.,4.]),old),[1.,4.])
+        import body
+        old = dict(w=[4.,5.,6.],d=[8.,5.,3.],cap=[2.,3.]); self.assertEqual(body.round_ends(dict(w=[2.,5.,6.],d=[8.,5.,4.]),old),[1.,4.])
 
     def test_no_guessed_numbers(self):
         """Every number in these scripts is listed in assets/numbers.json with the reason why it is no size, ratio or angle of a shape."""
         import ast
         known = json.loads((self.HERE.parent/"assets/numbers.json").read_text(encoding="utf8")); left = []
-        for name in ("draft.py","gauge.py","relate.py","place.py","build.py","solid.py","mesh.py","make.py","form.py","joints.py","label.py","assign.py","rim.py","branch.py","review.py","sam3_words.py","measure.py","settle.py","refit.py","sheet.py","names.py"):
+        for name in ("draft.py","gauge.py","relate.py","parts.py","body.py","place.py","build.py","solid.py","mesh.py","make.py","form.py","joints.py","label.py","assign.py","rim.py","branch.py","review.py","sam3_words.py","measure.py","infer.py","settle.py","refit.py","sheet.py","names.py"):
             tree = self.tree(name); index = {id(k) for n in ast.walk(tree) if isinstance(n,ast.Subscript) for k in ast.walk(n.slice)}
             for n in ast.walk(tree):
                 if isinstance(n,ast.Constant) and type(n.value) in (int,float) and n.value not in (0,1,2) and id(n) not in index:
@@ -929,14 +1015,14 @@ class Stages(unittest.TestCase):
         import branches
         q = json.loads((self.HERE.parent/"assets/conditions.json").read_text(encoding="utf8")); self.assertEqual(set(q["conditions"]),set(q["reasons"]))
         known = {(f,w,c) for d in q["conditions"].values() for f,e in d.items() for w,v in e.items() for c in v}
-        found = {(f+".py",w,c) for f in "draft gauge label joints assign relate place form rim branch solid mesh build make review measure settle refit sheet names".split() for w,c in branches.conditions(self.HERE/(f+".py"))}
+        found = {(f+".py",w,c) for f in "draft gauge label joints assign relate parts body place form rim branch solid mesh build make review measure infer settle refit sheet names".split() for w,c in branches.conditions(self.HERE/(f+".py"))}
         self.assertEqual((sorted(found-known),sorted(known-found)),([],[]))
 
     def test_no_list_of_garments(self):
         """The skill knows how to build a shape, not what a hat or a brooch is."""
         import agent
         self.assertFalse((self.HERE.parent/"assets/roles.json").exists())
-        part = dict(id="p1",name="a thing nobody named before",word="thing",shape="band",regions=dict(front=["r1"]),reason="it runs around the waist")
+        part = dict(id="p1",name="a thing nobody named before",shape="band",regions=dict(front=["r1"]),reason="it runs around the waist")
         self.written(agent.read_parts,dict(parts=[part]),None)
         self.written(agent.read_parts,dict(parts=[{**part,"shape":"brooch"}]),"shape")
         self.written(agent.read_parts,dict(parts=[{**part,"shape":"hanging"}]),"shape") # That names what a thing does, not how it is formed.
@@ -951,11 +1037,11 @@ class Whole(unittest.TestCase):
         import sys
         cls.tmp = tempfile.TemporaryDirectory(); root = Path(cls.tmp.name); cls.work = {n:root/n for n in ("a","b","same","other")}
         def together(*jobs): # Each in a process of its own, since they do not depend on each other.
-            run = [subprocess.Popen([sys.executable,"-B","-c","import sys,drawing,make,measure,refit,settle,surface; from pathlib import Path; w = lambda n: Path(sys.argv[1])/n; "+j,str(root)],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True,encoding="utf8",errors="replace") for j in jobs]
+            run = [subprocess.Popen([sys.executable,"-B","-c","import sys,checks,infer,make,refit,settle,surface; from pathlib import Path; w = lambda n: Path(sys.argv[1])/n; "+j,str(root)],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True,encoding="utf8",errors="replace") for j in jobs]
             for p in run:
                 said = p.communicate()[1]
                 if p.returncode: raise RuntimeError(said[-2000:])
-        figure = lambda n,size: f"drawing.draw(w('{n}'),{size}); measure.measure(w('{n}')); settle.settle(w('{n}')); surface.build(w('{n}'))"
+        figure = lambda n,size: f"checks.drawn(w('{n}'),{size}); infer.infer(w('{n}')); settle.settle(w('{n}')); surface.build(w('{n}'))"
         together(figure("a","380,1,1")+"; make.lay(w('a'),w('a')/'out',None)",figure("b","330,1.25,.85"))
         together(*(f"refit.fit(w('a'),w('{b}'),w('{n}'),[],[])" for n,b in (("same","a"),("other","b"))))
 
@@ -969,10 +1055,10 @@ class Whole(unittest.TestCase):
     def test_the_table_is_that_of_the_figure(self):
         """Which part lies over which, what it is fixed to, what is a pair, and what it goes around: all as the figure was put together."""
         for name in ("a","b"):
-            d = self.work[name]; t = json.loads((d/"measured/described.json").read_text(encoding="utf8"))["table"]; true = json.loads((d/"truth/truth.json").read_text(encoding="utf8")); wrong = []
+            d = self.work[name]; t = json.loads((d/"inferred/described.json").read_text(encoding="utf8"))["table"]; true = json.loads((d/"truth/truth.json").read_text(encoding="utf8")); wrong = []
             wrong += [f"{a} is not over {b}" for a,b in true["over"] if t[a]["layer"]<=t[b]["layer"]]
             wrong += [f"{n} is fixed to {t[n].get('host') or t[n].get('with')}, not to {h}" for n,h in true["host"].items() if (t[n].get("host") or t[n].get("with"))!=h]
-            self.assertEqual(json.loads((d/"measured/described.json").read_text(encoding="utf8"))["note"]["undecided"],[]); t["head"] = t["face"]
+            self.assertEqual(json.loads((d/"inferred/described.json").read_text(encoding="utf8"))["note"]["undecided"],[]); t["head"] = t["face"]
             pairs = sorted(n for n,q in t.items() if q.get("paired")); wrong += [f"pairs {pairs}"] if pairs!=sorted(true["pairs"]) else []
             wrong += [f"{n} goes around {t[n]['limbs']}, not {c}" for n,c in true["limbs"].items() if sorted(set(t[n]["limbs"])-{"arm"} if n=="coat" else t[n]["limbs"])!=sorted(c)] # The arms leave the coat at its shoulders: an eighth of the sleeve lies in it.
             self.assertEqual(wrong,[],name)
@@ -985,7 +1071,7 @@ class Whole(unittest.TestCase):
                 if r["origin"]=="estimated": self.assertTrue(r["estimated"],n+" does not say what was estimated")
 
     def test_later_stages_do_not_need_the_drawing(self):
-        """Without the drawing and the measured values the surfaces and the splats come out of placed/."""
+        """Without the drawing and all that was read from it the surfaces and the splats come out of placed/."""
         import shutil
         import subprocess
         import sys
@@ -1001,9 +1087,9 @@ class Whole(unittest.TestCase):
 
     def test_no_ledge_around_the_root_of_the_neck(self):
         """From the neck to the shoulders the body gets wider at every height. It never stops doing so and starts again."""
-        import place
+        import body
         t = np.linspace(0,1,20).tolist(); neck = dict(a=[0.,0.,0.],b=[0.,50.,0.],t=t,w=[13.]*20,d=[12.]*20,cu=[0.]*20,cv=[0.]*20); trunk = dict(a=[0.,50.,0.],b=[0.,200.,0.],t=t,w=np.interp(np.linspace(0,150,20),[0,20,150],[22,40,36]).tolist(),d=np.interp(np.linspace(0,150,20),[0,30,150],[20,34,34]).tolist(),cu=[0.]*20,cv=[0.]*20)
-        s = dict(neck=dict(own=[neck],near=[],shows=36.),torso=dict(own=[trunk],near=[])); place.root_of_neck(s); n,b = s["neck"]["own"][0],s["torso"]["own"][0]
+        s = dict(neck=dict(own=[neck],near=[],shows=36.),torso=dict(own=[trunk],near=[])); body.root_of_neck(s); n,b = s["neck"]["own"][0],s["torso"]["own"][0]
         y = np.r_[np.arange(38.,50.),np.arange(50.,64.)]; w = np.where(y<50,np.interp(y/50,n["t"],n["w"]),np.interp((y-50)/150,b["t"],b["w"])); rise = np.diff(w); self.assertGreater(rise[2:].min(),.3*np.median(rise))
 
     def test_limbs_of_the_body_hang_together(self):

@@ -66,3 +66,35 @@ def across_stack(ys, strips, view, a, rows, sign):
 
 def refined(m, size): return mesh.refine(m,size)
 def calm(m, width): return mesh.calm(m,width)
+
+
+def rim_place(t, plan):
+    """Where in the plan these angles lie."""
+    cx,hx,zm,zf,zb = plan; s = np.sin(t); return cx+hx*np.cos(t),zm+np.maximum(s,0)*(zf-zm)+np.minimum(s,0)*(zm-zb)
+
+
+def rim_curve(plan, y, line):
+    """Evaluate the ellipse and smooth over one drawn line at its actual spacing."""
+    x,z = rim_place(np.arange(len(y))*2*np.pi/len(y),plan)
+    each = np.hypot(x-np.roll(x,1),z-np.roll(z,1)).mean(); return np.c_[x,nd.gaussian_filter1d(y,line/each,mode="wrap"),z]
+
+
+def side_heights(plan, tips, count):
+    """Only the side was drawn. Both lateral ends lie on the line through its tips, at the root depth."""
+    cx,hx,deep,zf,zb = plan; high,low = tips; side = float(np.interp(deep,[zb,zf],[low,high]))
+    at = np.r_[cx-hx,np.arange(int(np.rint(2*hx)))+.5+cx-hx,cx+hx]; x,_ = rim_place(np.arange(count)*2*np.pi/count,plan)
+    y = np.full(len(at),np.nan); y[[0,-1]] = side
+    return np.hstack([np.interp(q,at,solid.fill_gaps(at,y,np.isfinite(y),[(cx,tip)])) for q,tip in zip(np.split(x,2),tips)])
+
+
+def plate_edge(rule, mid):
+    """Substitute the root centre into the inferred edge equations."""
+    across = np.array(rule["across"])+mid[0]*rule["follow_x"]; zb,zf = np.array(rule["depth"])+mid[2]*rule["follow_z"]
+    plan = ((across[0]+across[1])/2,np.ptp(across)/2,float(mid[2]),zf,zb)
+    heights = dict(profile=lambda:rule["heights"],side=lambda:side_heights(plan,rule["tips"],rule["count"]))[rule["curve"]]()
+    outer = rim_curve(plan,heights,rule["line"]); k = np.linspace(*across,len(outer)); lines_ = np.split(outer,2)
+    t_ = np.minimum(*(np.interp(k,*(q[np.argsort(q[:,0])][:,:2].T)) for q in lines_))
+    def unlimited():
+        z = np.arange(zb+.5,zf); return z,np.full(len(z),np.inf)
+    top = dict(profile=lambda:rule["top"],unlimited=unlimited)[rule["limit"]]()
+    return dict(rim=outer,top=top,outline=(k,t_))

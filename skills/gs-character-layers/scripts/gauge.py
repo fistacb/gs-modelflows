@@ -166,15 +166,15 @@ def tables(sheet, shape, line, boxes, brows, inner, skin, grooves):
     """What the views show of whole parts, as {"view/kind/part": numbers}. shape: how each part is built.
     inner: for every part that can be open, what lies inside it. skin: the parts that are skin.
     shape: its outline, round: half its depth if it is as deep as it is wide, opening: see there. These three are there for every part in every view: empty, 0 and nowhere (-inf) where that view shows no part or no opening.
-    shows: the number of the part that shows at every pixel, 0 for the paper. may: where a part can lie, brim: where that is the far half of a brim, rows: its first and last row."""
+    seen: the pixels that show it. may: where a part can lie, brim: where that is the far half of a brim, rows: its first and last row."""
     out = {"all/stray/all":np.array(sheet.stray())}; base = lambda n: n.removesuffix("_R").removesuffix("_L"); of = lambda group,names=sheet.names: [n for n in names if shape(n) in group]; ids = lambda names: [sheet.id[n] for n in names]; hands = {}
     for v,o in sheet.owner.items():
         there = [n for n in sheet.names if sheet.seen(v,n)]; near = o[tuple(nd.distance_transform_edt(o==0,return_distances=False,return_indices=True))]; bare = np.isin(np.arange(len(sheet.names)+1),ids(of({"skin"}))); hands[v] = of({"hand"},there)
-        out[f"{v}/shows/all"],out[f"{v}/figure/all"],out[f"{v}/bare/all"],out[f"{v}/skin/all"] = o,o>0,np.isin(o,ids(of(BODY-{"hand","skin"}))),np.isin(o,ids(skin))
+        out[f"{v}/figure/all"],out[f"{v}/bare/all"],out[f"{v}/skin/all"] = o>0,np.isin(o,ids(of(BODY-{"hand","skin"}))),np.isin(o,ids(skin))
         for n in sheet.names: out[f"{v}/shape/{n}"],out[f"{v}/round/{n}"],out[f"{v}/opening/{n}"] = np.zeros(o.shape,bool),np.zeros(o.shape),np.full(o.shape,-np.inf)
         for n in there:
             own,within,_ = lying(sheet,v,n); r = np.flatnonzero(own.any(1))
-            out[f"{v}/may/{n}"],out[f"{v}/brim/{n}"],out[f"{v}/rows/{n}"],out[f"{v}/shape/{n}"] = (o>0)&~within|np.isin(o,ids([n,*sheet.grown.get(n,())])),sheet.behind(v,n),np.array([r[0],r[-1]]),own
+            out[f"{v}/may/{n}"],out[f"{v}/brim/{n}"],out[f"{v}/rows/{n}"],out[f"{v}/seen/{n}"],out[f"{v}/shape/{n}"] = (o>0)&~within|np.isin(o,ids([n,*sheet.grown.get(n,())])),sheet.behind(v,n),np.array([r[0],r[-1]]),o==sheet.id[n],own
         gaps = {n:opening(sheet,v,n,inner[n],of({"attached"}),line,shape(n)=="closed") for n in filter(inner.__contains__,there)}; out.update({f"{v}/opening/{n}":q for n,q in gaps.items() if q is not None})
         for n in of(CLOTH,there): out[f"{v}/beside/{n}"] = (o==0)&(near==sheet.id[n]) # The paper that lies nearest to this part.
         for n in of({"skin"},there): # An edge of skin is real beside the paper, or beside something that lies behind it. The other leg may cover it.
@@ -192,6 +192,16 @@ def tables(sheet, shape, line, boxes, brows, inner, skin, grooves):
             for q,t in hand(sheet,n,s,line,grooves["side",s]).items(): v,kind = q.split("/"); out[f"{v}/hand_{kind}/{n}"] = t
     box,full,_ = sheet.ink("front","face",line); out["front/usual/face"] = usual = np.median(full[(sheet.owner["front"]==sheet.id["face"])[box]],axis=0); out["front/picture/face"] = face_colors(sheet,line,usual,boxes,brows)
     return out
+
+
+def faces(sheet, name, host):
+    """The view that a part is made from, and the name it has there: the one that shows most pixels of it, of views that show as many the first. None if no view shows it. host: what it is fixed to, or None.
+    What front and back both show is made from the one on whose side it lies. The side view tells that: there the middle of the part lies before or behind the middle of its host, on average over the rows that show both."""
+    shown = solid.views_of(sheet,name); two = [q for n in (name,host) if n for q in [solid.sideways(sheet,n)] if q]; off = np.zeros(0)
+    def middle(n): m = sheet.owner["side"]==sheet.id[n]; ends_ = sheet.across("side",np.stack([m.argmax(1),m.shape[1]-m[:,::-1].argmax(1)])); return np.where(m.any(1),ends_.mean(0),np.nan)
+    if len(two)==2 and len({"front","back"}&{v for v,_ in shown})==2: off = middle(two[0])-middle(two[1]); off = off[np.isfinite(off)]
+    other = {("front","back")[int(off.mean()>0)]} if len(off) else {} # The view from the other side.
+    return max([q for q in shown if q[0] not in other],key=lambda q:(sheet.owner[q[0]]==sheet.id[q[1]]).sum(),default=None)
 
 
 def tip(own):

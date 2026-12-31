@@ -124,7 +124,7 @@ def made(q, size):
 
 
 def painted(part, sheet):
-    """The surface of a placed part at its place, with a color for every corner. part: see place.Placer.kept. sheet: the views that show it."""
+    """The surface of a placed part at its place, with a color for every corner. part: see parts.Parts.kept. sheet: the views that show it."""
     m = form.refined(made(part["value"],part["size"]),part["size"]); return dict(m,p=m["p"]+part["move"],rgb=np.clip(color(part["color"],sheet,sheet.line,m["p"],form.calm(m,sheet.line)),0,255))
 
 

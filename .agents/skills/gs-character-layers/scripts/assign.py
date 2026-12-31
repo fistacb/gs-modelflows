@@ -131,9 +131,9 @@ def as_one(owner, L, thin):
     out = owner.ravel().copy(); out[ok] = total.argmax(0)[thin[ok]]; return out.reshape(owner.shape)
 
 
-def owners(image, first, solid_, count, cell, parted=()):
-    """first: the coarse regions, 0 where none is known. solid_: the pixels that are drawn at all. parted: see enclosed. Goes on until nothing changes any more, or a division comes up again."""
-    solid_ = halfway(image,solid_)
+def owners(image, first, solid_, count, cell, parted=(), held=False):
+    """first: the coarse regions, 0 where none is known. solid_: the pixels that are drawn at all. parted: see enclosed. held: the pixels that keep the part they have in first. Goes on until nothing changes any more, or a division comes up again."""
+    solid_ = halfway(image,solid_); held = held&solid_; stay = lambda q: np.where(held,first,q)
     a = nd.gaussian_filter(np.asarray(image,float),(.5,.5,0))/255; run = guided(a,int(np.ceil(cell))); o = np.where(solid_,first,0)
     lab = areas(image,solid_); thin = narrow(lab,o.shape,cell); near = nearness(image,o,solid_,count,cell); tone = tones(image,lab,varies(image,lab)); met = set()
     far = np.stack([away(o==k)>cell for k in range(count+1)])
@@ -143,8 +143,8 @@ def owners(image, first, solid_, count, cell, parted=()):
     many = ThreadPoolExecutor() # The parts do not depend on each other.
     while o.tobytes() not in met:
         met.add(o.tobytes()); L = chances(near(share),o,tone); L[0] = -np.inf; top = L.max(0); P = np.exp(L-top); P /= P.sum(0)
-        o = as_one(np.where(solid_,np.stack(list(many.map(run,P))).argmax(0),0),L,thin); share = missed(far,o)
-    many.shutdown(); o = beside_lines(image,o,solid_); kept = worth(o,L,solid_,lab); return enclosed(kept,parted),kept!=o # A shine or a speck does not show the color of the part it lies on.
+        o = stay(as_one(np.where(solid_,np.stack(list(many.map(run,P))).argmax(0),0),L,thin)); share = missed(far,o)
+    many.shutdown(); o = stay(beside_lines(image,o,solid_)); kept = stay(worth(o,L,solid_,lab)); return enclosed(kept,parted),kept!=o # A shine or a speck does not show the color of the part it lies on.
 
 
 def beside_lines(image, owner, solid_):

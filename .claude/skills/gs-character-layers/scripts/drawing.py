@@ -54,8 +54,8 @@ def solids(scale, wide, legs):
 
 
 def draw(folder, scale=380., wide=1., legs=1.):
-    """Writes sheet.png, draft/ and parts.json into the folder, and returns what is known about the figure."""
-    folder = Path(folder); (folder/"draft/points").mkdir(parents=True); parts,j,known = solids(scale,wide,legs); names = list(COLORS)
+    """Writes sheet.png, measured/ and parts.json into the folder, and returns what is known about the figure."""
+    folder = Path(folder); (folder/"measured/points").mkdir(parents=True); parts,j,known = solids(scale,wide,legs); names = list(COLORS)
     every = np.vstack(list(parts.values())); pad = 12; y0 = int(np.floor(every[:,1].min()))-pad; h = int(np.ceil(known["ground"]))+pad-y0; reach = int(np.ceil(abs(every[:,[0,2]]).max()))+pad; w = 2*reach
     sheet = np.full((h,3*w,3),PAPER,np.uint8); cfg = dict(figures=[]); regions = {}; views = {}
     for i,(v,across,depth) in enumerate((("front",(0,1),(2,1)),("side",(2,-1),(0,1)),("back",(0,-1),(2,-1)))):
@@ -74,16 +74,16 @@ def draw(folder, scale=380., wide=1., legs=1.):
         cfg[k] = dict(crop=[i*w,0,(i+1)*w,h],box=[int(xx.min()+i*w),int(yy.min()),int(xx.max()+1+i*w),int(yy.max()+1)]); got = [n for n in range(len(names)) if (own==n+1).any()]
         o = np.zeros_like(own)
         for r_,n in enumerate(got): o[own==n+1] = r_+1
-        np.savez_compressed(folder/"draft"/f"{k}.npz",owner=o); regions[k] = [dict(id=f"r{r_+1}",area=int((o==r_+1).sum()),words={names[n]:1.}) for r_,n in enumerate(got)]
+        np.savez_compressed(folder/"measured"/f"{k}.npz",owner=o); regions[k] = [dict(id=f"r{r_+1}",area=int((o==r_+1).sum()),words={names[n]:1.}) for r_,n in enumerate(got)]
     put = lambda q,s=.9: [float(q[0]+reach),float(q[1]-y0),s]; f = known; points = {n:put(q) for n,q in j.items() if n.split("_")[0] in ("shoulder","elbow","wrist","hip","knee","ankle")}
     points.update(ear_right=put((-f["half"],f["eye"])),ear_left=put((f["half"],f["eye"])),eye_right=put((-.4*f["half"],f["eye"])),eye_left=put((.4*f["half"],f["eye"])))
     for i,q in {0:(-f["half"]*.9,f["eye"]),1:(-f["half"]*.6,f["chin"]-5),2:(0,f["chin"]),3:(f["half"]*.6,f["chin"]-5),4:(f["half"]*.9,f["eye"]),**{k:(-.4*f["half"],f["eye"]) for k in range(11,17)},**{k:(.4*f["half"],f["eye"]) for k in range(17,23)},**{k:(0,f["chin"]-.22*(f["chin"]-f["eye"])) for k in range(24,28)}}.items(): points[f"face0_{i}"] = put(q)
     save = lambda n,d: (folder/n).write_text(json.dumps(d),encoding="utf8")
-    save("draft/figures.json",cfg); save("draft/regions.json",dict(views=views,items=[],regions=regions)); save("draft/tags.json",{k:{"1girl":.9} for k in cfg["figures"]}); save("draft/points/landmarks.json",dict(points=points))
+    save("measured/figures.json",cfg); save("measured/regions.json",dict(views=views,items=[],regions=regions)); save("measured/tags.json",{k:{"1girl":.9} for k in cfg["figures"]}); save("measured/points/landmarks.json",dict(points=points))
     where = lambda n: {v:[q["id"] for q in regions[k] if n in q["words"]] for v,k in views.items() if any(n in q["words"] for q in regions[k])}
-    save("parts.json",dict(parts=[dict(id=n,name=n,word=n,shape=SHAPES[n],regions=where(n),reason="drawn so") for n in names if where(n)]))
+    save("parts.json",dict(parts=[dict(id=n,name=n,shape=SHAPES[n],regions=where(n),reason="drawn so") for n in names if where(n)]))
     # What an agent would answer who looks at the drawing.
     save("relations.json",{n:dict(in_front_of=[b.replace("head","face") for a,b in TRUTH["over"] if a==n],next_to=[b for a,b in TRUTH["beside"] if a==n],reason="drawn so",**{"attached_to":q[n] for q in (TRUTH["host"],HELD) if n in q}) for n in names if where(n)})
     (folder/"truth").mkdir(exist_ok=True); save("truth/truth.json",TRUTH); np.savez_compressed(folder/"truth/points.npz",**parts) # For the comparison only. No stage reads it.
-    Image.fromarray(sheet).save(folder/"sheet.png"); Image.fromarray(sheet).save(folder/"draft/sheet.png")
+    Image.fromarray(sheet).save(folder/"sheet.png"); Image.fromarray(sheet).save(folder/"measured/sheet.png")
     return dict(known,points=parts,joints=j,y0=y0,height=h)
