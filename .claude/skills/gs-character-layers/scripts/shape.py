@@ -121,6 +121,65 @@ def out_several(q, p):
     return np.max([np.min([out(k,p) for k in q["parts"]],0),*(out(k,p) for k in q["within"])],0)
 
 
+@functools.lru_cache(maxsize=16)
+def surface_tree(key):
+    """Dense KD-tree of a 3D surface patch for distance and analytic normals."""
+    from scipy.spatial import cKDTree
+    g,cloth,closed_u = np.frombuffer(key[0]).reshape(key[1]),key[2],key[3]
+    step = min(cloth/4,np.sqrt(cloth/10)) if cloth>0 else .5
+    return cKDTree(surface_grid(dict(grid=g,closed_u=closed_u),max(step,1e-2)).reshape(-1,3))
+
+
+def surface_grid(q, size):
+    """Resample a (M, N, 3) 3D surface patch so steps in both directions do not exceed size."""
+    g = np.asarray(q["grid"],float); m,n = g.shape[:2]; closed = bool(q["closed_u"])
+    dv = np.linalg.norm(np.diff(g,axis=0),axis=-1).max(initial=size)
+    du = np.linalg.norm(np.roll(g,-1,1)-g,axis=-1).max(initial=size) if closed else np.linalg.norm(np.diff(g,axis=1),axis=-1).max(initial=size)
+    nv = max(int(np.ceil((m-1)*dv/size))+1,m); nu = max(int(np.ceil((n if closed else n-1)*du/size))+(0 if closed else 1),n)
+    iv = np.linspace(0,m-1,nv); iu = np.linspace(0,n,nu+1)[:-1] if closed else np.linspace(0,n-1,nu)
+    vi,ui = np.meshgrid(iv,iu,indexing="ij")
+    return np.stack([nd.map_coordinates(g[...,k],[vi,ui],order=1,mode="grid-wrap" if closed else "nearest") for k in range(3)],-1)
+
+
+def out_surface(q, p):
+    """Signed distance to a 3D surface patch with thickness cloth."""
+    g = np.asarray(q["grid"],float); key = (g.tobytes(),g.shape,float(q["cloth"]),bool(q["closed_u"]))
+    return surface_tree(key).query(p,workers=-1)[0]-q["cloth"]/2
+
+
+def _sweep_dense(q, step):
+    """Resample a sweep centerline and frame along arc-length at spacing step."""
+    s = np.asarray(q["s"],float); total = float(s[-1]); n = max(int(np.ceil(total/max(step,1e-2)))+1,len(s))
+    ss = np.linspace(0,total,n)
+    interp = lambda a: np.stack([np.interp(ss,s,a[:,k]) for k in range(a.shape[1])],-1) if a.ndim==2 else np.interp(ss,s,a)
+    c,T,U,V = (interp(np.asarray(q[k],float)) for k in ("center","T","U","V"))
+    T = solid.unit(T); U = solid.unit(U-(U*T).sum(1,keepdims=True)*T); V = np.cross(T,U)
+    return ss,c,T,U,V,interp(np.asarray(q["rx"],float)),interp(np.asarray(q["rz"],float))
+
+
+@functools.lru_cache(maxsize=32)
+def _sweep_tree(key):
+    from scipy.spatial import cKDTree
+    c = np.frombuffer(key[0]).reshape(key[1]); return cKDTree(c)
+
+
+def _sweep_eval(q, p):
+    """Nearest centerline frame, local coordinates, and radii for points p."""
+    rx,rz = np.asarray(q["rx"],float),np.asarray(q["rz"],float); step = max(min(float(rx.max()),float(rz.max()))/4,.25)
+    _,c,T,U,V,rxs,rzs = _sweep_dense(q,step); k = _sweep_tree((c.tobytes(),c.shape)).query(p,workers=-1)[1]
+    d = p-c[k]; u = (d*U[k]).sum(1); v = (d*V[k]).sum(1); w_raw = (d*T[k]).sum(1)
+    w = np.where((k==0)&(w_raw<0)|(k==len(c)-1)&(w_raw>0),w_raw,0.)
+    tiny = np.finfo(float).tiny; a = np.maximum(rxs[k],tiny); b = np.maximum(rzs[k],tiny); ce = np.minimum(a,b)
+    return u,v,w,a,b,ce,U[k],V[k],T[k]
+
+
+def out_sweep(q, p):
+    """Signed distance to a 3D curve swept with elliptical cross-section (rx, rz)."""
+    u,v,w,a,b,ce,_,_,_ = _sweep_eval(q,p); tiny = np.finfo(float).tiny
+    x,y,z = u/a,v/b,w/ce; r = np.sqrt(x*x+y*y+z*z)
+    return r*(r-1)/np.maximum(np.sqrt((x/a)**2+(y/b)**2+(z/ce)**2),tiny)
+
+
 def beside(q, p):
     """How much further places lie from this limb than from its neighbours."""
     from shared.bones import field
@@ -195,9 +254,32 @@ def larger(a, b, w):
 
 # ---- values of parts
 
-def sheet(ys, cx, cz, radius, inner=0., keep=np.inf):
-    """The values of what goes around an axis, one row per height and one column per direction. inner: 0 where it is full as far as the axis. keep: how much is left up to its border, for a part without one no number."""
-    radius = np.asarray(radius,float); wide = lambda k: np.broadcast_to(np.asarray(k,float),radius.shape).copy(); return dict(kind="sheet",ys=np.asarray(ys,float),cx=np.asarray(cx,float),cz=np.asarray(cz,float),radius=radius,inner=wide(inner),keep=np.clip(wide(keep),-FAR,FAR))
+def surface(grid, cloth, closed_u=True):
+    """A 3D surface patch (M, N, 3) with thickness cloth. closed_u=True for periodic rings (brims/collars), False for open panels (wings/armor plates)."""
+    return dict(kind="surface",grid=np.asarray(grid,float),cloth=float(cloth),closed_u=bool(closed_u))
+
+
+def sweep(center, rx, rz):
+    """A 3D curve swept with tapered elliptical cross-section (rx, rz) using a twist-free parallel-transport frame."""
+    c = np.asarray(center,float); rx = np.broadcast_to(np.asarray(rx,float),len(c)).copy(); rz = np.broadcast_to(np.asarray(rz,float),len(c)).copy()
+    s = np.r_[0.,np.cumsum(np.linalg.norm(np.diff(c,axis=0),axis=1))]
+    T = solid.unit(np.gradient(c,axis=0)); U = np.zeros_like(T)
+    ref = np.array([1.,0.,0.]) if abs(T[0,0])<abs(T[0,2]) else np.array([0.,0.,1.])
+    U[0] = solid.unit(np.cross(T[0],ref)[None])[0]
+    for i in range(1,len(c)): u = U[i-1]-np.dot(U[i-1],T[i])*T[i]; U[i] = u/max(float(np.linalg.norm(u)),np.finfo(float).tiny)
+    V = np.cross(T,U)
+    return dict(kind="sweep",center=c,s=s,T=T,U=U,V=V,rx=rx,rz=rz)
+
+
+def sheet(ys, cx, cz, radius, inner=0., keep=np.inf, arc=None):
+    """The values of what goes around an axis, one row per height and one column per direction. inner: 0 where it is full as far as the axis. keep: how much is left up to its border, for a part without one no number.
+    arc: optional (start, end) angle bounds in radians per row (or scalar) for an open shell that exists only over [start, end]."""
+    radius = np.asarray(radius,float); wide = lambda k: np.broadcast_to(np.asarray(k,float),radius.shape).copy(); kept_ = wide(keep)
+    if arc is not None:
+        a0,a1 = (np.broadcast_to(np.asarray(k,float)[:,None] if np.ndim(k)==1 else np.asarray(k,float),radius.shape) for k in arc)
+        t = np.arange(radius.shape[1])*2*np.pi/radius.shape[1]; mid,half = (a0+a1)/2,(a1-a0)/2
+        kept_ = np.minimum(kept_,(half-np.abs(np.angle(np.exp(1j*(t[None]-mid)))))*radius)
+    return dict(kind="sheet",ys=np.asarray(ys,float),cx=np.asarray(cx,float),cz=np.asarray(cz,float),radius=radius,inner=wide(inner),keep=np.clip(kept_,-FAR,FAR))
 
 
 def held(of, on=slice(None), room=np.array(FAR)):
@@ -474,8 +556,35 @@ def on_several(q, size):
     p = np.vstack([sample(k,size) for k in q["parts"]]); return p[abs(out(q,p))<.1]
 
 
-KINDS = dict(sheet=out_sheet,plate=out_plate,field=out_field,limb=out_limb,head=out_head,ball=out_ball,several=out_several)
-SAMPLES = dict(sheet=on_sheet,plate=on_plate,field=on_field,limb=on_limb,head=on_head,ball=on_ball,several=on_several)
+def on_surface(q, size):
+    """Both sides of a 3D surface patch and its open boundary edges, offset outward by cloth/2."""
+    g = surface_grid(q,size); closed = bool(q["closed_u"]); half = q["cloth"]/2
+    dv = np.gradient(g,axis=0); du = np.roll(g,-1,1)-np.roll(g,1,1) if closed else np.gradient(g,axis=1)
+    n = solid.unit(np.cross(dv,du))*half
+    edges = [g[0]-solid.unit(dv[0])*half,g[-1]+solid.unit(dv[-1])*half]+([] if closed else [g[:,0]-solid.unit(du[:,0])*half,g[:,-1]+solid.unit(du[:,-1])*half])
+    return np.vstack([*(k.reshape(-1,3) for k in (g+n,g-n)),*(e.reshape(-1,3) for e in edges)])
+
+
+def on_sweep(q, size):
+    """Rings sampled along a 3D swept elliptical tube plus hemispherical caps at non-zero ends."""
+    _,c,T,U,V,rx,rz = _sweep_dense(q,size); pts = []
+    for i in range(len(c)):
+        rmax = max(float(rx[i]),float(rz[i]))
+        if rmax<=np.finfo(float).tiny: pts.append(c[i:i+1]); continue
+        nth = max(int(np.ceil(2*np.pi*rmax/size)),6); th = np.linspace(0,2*np.pi,nth+1)[:-1]
+        pts.append(c[i]+(rx[i]*np.cos(th))[:,None]*U[i]+(rz[i]*np.sin(th))[:,None]*V[i])
+    for idx,sgn in ((0,-1),(len(c)-1,1)):
+        rmax = max(float(rx[idx]),float(rz[idx]))
+        if rmax>size/2:
+            ce = min(float(rx[idx]),float(rz[idx])); nphi = max(int(np.ceil((np.pi/2)*rmax/size)),2)
+            for phi in np.linspace(0,np.pi/2,nphi+1)[1:]:
+                r_ring = rmax*np.cos(phi); nth = max(int(np.ceil(2*np.pi*r_ring/size)),1); th = np.linspace(0,2*np.pi,nth+1)[:-1]
+                pts.append(c[idx]+(sgn*ce*np.sin(phi))*T[idx]+(rx[idx]*np.cos(phi)*np.cos(th))[:,None]*U[idx]+(rz[idx]*np.cos(phi)*np.sin(th))[:,None]*V[idx])
+    return np.vstack(pts)
+
+
+KINDS = dict(sheet=out_sheet,plate=out_plate,surface=out_surface,sweep=out_sweep,field=out_field,limb=out_limb,head=out_head,ball=out_ball,several=out_several)
+SAMPLES = dict(sheet=on_sheet,plate=on_plate,surface=on_surface,sweep=on_sweep,field=on_field,limb=on_limb,head=on_head,ball=on_ball,several=on_several)
 
 
 def sample(q, size):
@@ -490,6 +599,12 @@ def normal(q, p):
     if kind=="plate":
         key = tuple((k,np.shape(q[k]),np.asarray(q[k],float).tobytes()) for k in ("root","rim","bulge","rise","lift","cloth","ts"))
         tree = cloth_tree(key); return solid.unit(p-tree.data[tree.query(p,workers=-1)[1]])
+    if kind=="surface":
+        g = np.asarray(q["grid"],float); tree = surface_tree((g.tobytes(),g.shape,float(q["cloth"]),bool(q["closed_u"])))
+        return solid.unit(p-tree.data[tree.query(p,workers=-1)[1]])
+    if kind=="sweep":
+        u,v,w,a,b,ce,U,V,T = _sweep_eval(q,p)
+        return solid.unit((u/(a*a))[:,None]*U+(v/(b*b))[:,None]*V+(w/(ce*ce))[:,None]*T)
     if kind=="head":
         g = np.stack([share(q,p+h*k)[0]-share(q,p-h*k)[0] for k in np.eye(3)],-1); n = solid.unit(g)
         return np.where((p[:,1]<=q["ys"][0]+h)[:,None],np.array([0.,-1.,0.]),n)

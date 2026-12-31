@@ -2,7 +2,7 @@
 
 SHAPES = dict( # shape: its properties
     wrap="around cloth", tube="around cloth limb", closed="around swells", flare="around fixed", band="around narrow fixed rests",
-    strand="around narrow parted", cord="narrow swells locks grooves pieces fixed rests parted", attached="narrow swells pieces fixed rests", separate="narrow swells",
+    strand="around narrow parted", sweep="narrow swells fixed rests parted", cord="narrow swells locks grooves pieces fixed rests parted", attached="narrow swells pieces fixed rests", separate="narrow swells",
     head="body", eye="body", neck="body bare", skin="body bare", ear="body bare limb narrow swells whole", hand="body bare limb narrow swells whole grooves")
 
 

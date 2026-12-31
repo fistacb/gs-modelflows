@@ -199,9 +199,9 @@ def faces(sheet, name, host):
     What front and back both show is made from the one on whose side it lies. The side view tells that: there the middle of the part lies before or behind the middle of its host, on average over the rows that show both."""
     shown = solid.views_of(sheet,name); side_ = solid.sideways(sheet,name); off = np.zeros(0)
     def middle(n): m = sheet.owner["side"]==sheet.id[n]; ends_ = sheet.across("side",np.stack([m.argmax(1),m.shape[1]-m[:,::-1].argmax(1)])); return np.where(m.any(1),ends_.mean(0),np.nan)
-    if side_ and len({"front","back"}&{v for v,_ in shown})==2: off = middle(side_); off = off[np.isfinite(off)]
+    if side_ and len(shown)>1: off = middle(side_); off = off[np.isfinite(off)]
     other = {("front","back")[int(off.mean()>0)]} if len(off) else {} # The view from the other side.
-    cand = [q for q in shown if q[0] not in other]
+    cand = [q for q in shown if q[0] not in other] or shown
     if not name.endswith(("_R","_L")) and any(v in ("front","back") for v,_ in cand): cand = [q for q in cand if q[0]!="side"]
     return max(cand,key=lambda q:(sheet.owner[q[0]]==sheet.id[q[1]]).sum(),default=None)
 

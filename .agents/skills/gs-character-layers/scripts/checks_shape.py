@@ -176,5 +176,32 @@ class Checks(unittest.TestCase):
         rows = np.arange(0.,200.); o = 0*rows; z = np.array([-200.,200.]); held = [shape.sheet(rows,o,o,shape.oval_radius(rows,o-50,o+50,o-35,o+35,700)),skull(40.),ball((20,120,20),25),rod(np.array([30.,0,0]),np.array([60.,200,0]),12.,[bone([0,0,0.],[0,200,0.],30.),bone([-30.,0,0],[-60,200,0.],12.)]),shape.plate(ring(40,40,100.),np.array([0,100.,0]),ring(70,63,100.),(z,0*z+100),(z,0*z+100),2.,4.,2.,[],1.)]
         held = [shape.known(k,1.) for k in held]; t = time.time(); need = shape.needed(held,2.,rows,o,o,700,1.); t = time.time()-t; self.said("needed, 200 x 700, 5 parts, seconds",round(t,2)); self.assertGreater(need.min(),35); self.assertLess(t,10)
 
+    def test_open_sheet_arc(self):
+        """An open sheet with arc=(pi/3, 5*pi/3) has no points in the front opening and stays exact on its surface."""
+        ys = np.arange(0.,40.); o = 0*ys; q = shape.sheet(ys,o,o,np.full((40,360),20.),arc=(np.pi/3,5*np.pi/3))
+        p = shape.sample(q,1.); self.assertGreater(len(p),1000)
+        ang = np.arctan2(p[:,0],p[:,2])%(2*np.pi)
+        self.assertTrue(((ang>=np.pi/3-.05)&(ang<=5*np.pi/3+.05)).all())
+        self.assertLess(abs(shape.out(q,p)).max(),.15)
+        n = shape.normal(q,p); self.assertLess(abs(np.linalg.norm(n,axis=1)-1.).max(),1e-5)
+
+    def test_surface_patch(self):
+        """Both periodic (brim) and open (wing/panel) 3D surface patches sample cleanly with exact distance and unit normals."""
+        for closed_u in (True,False):
+            with self.subTest(closed_u=closed_u):
+                t = np.linspace(0,1,12)[:,None]; u = np.linspace(0,2*np.pi,36,endpoint=False)[None] if closed_u else np.linspace(-1,1,20)[None]
+                g = np.stack([(20+25*t)*np.cos(u),4*t*(1-t)*(-10.)+10*t+0*u,(20+25*t)*np.sin(u)],-1) if closed_u else np.stack([30*u+0*t,25*t+0*u,5*np.sin(np.pi*t)+0*u],-1)
+                q = shape.surface(g,2.,closed_u=closed_u); p = shape.sample(q,1.5); self.assertGreater(len(p),500)
+                self.assertLess(abs(shape.out(q,p)).max(),.25)
+                n = shape.normal(q,p); self.assertLess(abs(np.linalg.norm(n,axis=1)-1.).max(),1e-5)
+
+    def test_sweep(self):
+        """A curved tapered 3D sweep (hair lock / cord / horn / tail) has exact distance, clean sampling, and analytic normals."""
+        t = np.linspace(0,1,30); c = np.c_[15*np.sin(np.pi*t),60*t,10*t*t]; rx = 8*(1-.8*t); rz = 4*(1-.8*t)
+        q = shape.sweep(c,rx,rz); p = shape.sample(q,1.); self.assertGreater(len(p),800)
+        self.assertLess(abs(shape.out(q,p)).max(),.25)
+        self.assertLess(shape.out(q,c[5:-5]).max(),-1.)
+        n = shape.normal(q,p); self.assertLess(abs(np.linalg.norm(n,axis=1)-1.).max(),1e-5)
+
 
 if __name__=="__main__": unittest.main()

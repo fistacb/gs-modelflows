@@ -109,10 +109,21 @@ class Placer(Parts):
             for way,none in ((np.minimum,np.inf),(np.maximum,-np.inf)): q = np.full(len(ys)+2,none); way.at(q,i,p[:,k]); out.append(np.where(np.isfinite(q),q,np.nan)[1:-1])
         return out
 
+    def bone_axis(self, name, ys):
+        """(cx, cz) along the inner bones that a limb tube covers, interpolated to rows ys, or None if no bones are present."""
+        bones = [self.shapes[b]["own"][0] for b in self.bones_of(name) if b in self.shapes]
+        if not bones: return None
+        pts = np.vstack([[l["a"],l["b"]] for l in bones]).astype(float)
+        ord_ = np.argsort(pts[:,1]); return np.interp(ys,pts[ord_,1],pts[ord_,0]),np.interp(ys,pts[ord_,1],pts[ord_,2])
+
     def around_axis(self, name):
-        """Cloth that goes around the middle between its own sides: built inside-out from its measured edges and what it holds. See form.py."""
+        """Cloth that goes around an axis: built inside-out from its measured edges and what it holds. Limb tubes anchor to their bone axis. See form.py."""
         top,low,_ = self.rows(name); ys = np.arange(top,low+1.); hold = self.within(name); sides = x0,x1,z0,z1 = self.sections(name,ys.astype(int),hold,self.is_wrap(name))
-        cx,cz = (x0+x1)/2,(z0+z1)/2; count = self.turns(sides)
+        cx,cz = (x0+x1)/2,(z0+z1)/2
+        if self.role(name)["shape"]=="tube":
+            ax = self.bone_axis(name,ys)
+            if ax is not None: cx,cz = np.clip(ax[0],x0+self.step,x1-self.step),np.clip(ax[1],z0+self.step,z1-self.step)
+        count = self.turns(sides)
         own = shape.quarters(cx-x0,x1-cx,cz-z0,z1-cz,count); self.wound(name,ys,sides,(cx,cz),own,hold,lambda r: {})
 
     def stands_out(self, name, core, ys):
@@ -135,6 +146,24 @@ class Placer(Parts):
         if host in hold and "trunk" in hats.get(host,{}): hold[host] = dict(places=base_p,room=np.broadcast_to(shape.FAR,len(base_p)))
         self.wound(name,ys,sides,(cx,cz),shape.section(base_p,ys,cx,cz,count,self.step)+shape.quarters(*out[:,None],count),hold,within)
 
+    def open_arc(self, name, ys, cx, r):
+        """For an open wrap (e.g. open-front coat/haori), compute per-row angular interval (a0, a1) in radians where cloth exists, leaving the drawn front opening clear."""
+        if not self.role(name).get("open") or not self.sheet.seen("front",name): return None
+        own = self.own("front",name); a0 = np.zeros(len(ys)); a1 = np.full(len(ys),2*np.pi); any_open = False
+        for idx,y in enumerate(ys.astype(int)):
+            if y<0 or y>=own.shape[0]: continue
+            row = own[y]
+            if not row.any(): continue
+            c_idx = int(np.clip(np.floor(self.sheet.place("front",np.array([[cx[idx],y,0.]]))[0][0]),0,len(row)-1))
+            if row[c_idx]: continue
+            left_cols = np.flatnonzero(row[:c_idx]); right_cols = np.flatnonzero(row[c_idx:])+c_idx
+            if len(left_cols) and len(right_cols):
+                xl = float(self.sheet.across("front",left_cols[-1]+.5)); xr = float(self.sheet.across("front",right_cols[0]+.5))
+                rad = max(float(r[idx].mean()),self.step)
+                tl = float(np.arcsin(np.clip((xl-cx[idx])/rad,-1.,1.))); tr = float(np.arcsin(np.clip((xr-cx[idx])/rad,-1.,1.)))
+                a0[idx] = tr; a1[idx] = 2*np.pi+tl; any_open = True
+        return (a0,a1) if any_open else None
+
     def wound(self, name, ys, sides, centre, own, hold, more):
         """The values of cloth around an axis: around what it holds by the one rule for all layers, and between the measured lines it begins and ends at.
         own: its own radius for every height and direction, hold: {name: what is held of it}, more: further values that the finished radius settles."""
@@ -145,7 +174,15 @@ class Placer(Parts):
         f = self.forms[name] = dict(ys=ys,cx=cx,cz=cz,radius=r,half=hx,blur=2*self.line+1,**both,**more(r))
         look = dict(by="hem",form={k:q for k,q in f.items() if k not in ("radius","begin")},ends={v:q["end"] for v,q in line.items()},deep=hz)
         start,way = shape.rays(ys,cx,cz,count); p = (start+way*r[...,None]).reshape(-1,3); keep = np.minimum(p[:,1]-form.line_at(f,"begin",p),form.line_at(f,"end",p)-p[:,1]).reshape(r.shape)
-        self.put(name,shape.sheet(ys,cx,cz,r,0.,keep),self.paint(name,row=look))
+        self.put(name,shape.sheet(ys,cx,cz,r,0.,keep,arc=self.open_arc(name,ys,cx,r)),self.paint(name,row=look))
+
+    def sweep(self, name):
+        """A 3D curve swept with measured elliptical cross-section (hair lock, 3D cord, horn, tail, ear), anchored to its host."""
+        top,low,_ = self.rows(name); ys = np.arange(top,low+1.); host = self.host(name); hp = self.places[host]
+        e,_,_ = self.edges(name,ys.astype(int),False); x0,x1,z0,z1 = filled(ys,e,np.array([np.full(len(ys),hp[:,0].mean()-self.step),np.full(len(ys),hp[:,0].mean()+self.step),np.full(len(ys),hp[:,2].mean()-self.step),np.full(len(ys),hp[:,2].mean()+self.step)]))
+        cx,cz = (x0+x1)/2,(z0+z1)/2; rx = np.maximum((x1-x0)/2,self.step/2); rz = np.maximum((z1-z0)/2,self.step/2)
+        self.given[name] = dict(host=host)
+        self.put(name,shape.sweep(np.c_[cx,ys,cz],rx,rz),self.paint(name),host=host)
 
     def held(self, name):
         """A separate thing in the hand that its role names. It lies as deep as that hand, and is as thick as it is wide."""
@@ -254,7 +291,7 @@ class Placer(Parts):
 
     def run(self):
         """The values of every part, after those of all that it lies on or goes around."""
-        ways = dict(wrap=self.around_axis,tube=self.around_axis,band=self.band,strand=self.strand,closed=self.closed,flare=self.flare,cord=self.attached,attached=self.attached,separate=self.held)
+        ways = dict(wrap=self.around_axis,tube=self.around_axis,band=self.band,strand=self.strand,sweep=self.sweep,closed=self.closed,flare=self.flare,cord=self.attached,attached=self.attached,separate=self.held)
         for n in self.plans["order"]: ways[self.role(n)["shape"]](n)
 
 
