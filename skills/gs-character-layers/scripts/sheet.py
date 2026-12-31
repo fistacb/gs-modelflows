@@ -36,6 +36,7 @@ class Sheet(Views):
         """How far front and back usually disagree about the same edge, in pixels, over all parts that both show."""
         ys = range(len(self.owner["front"])); d = [np.nanmedian(np.concatenate([abs(edge(self,("front",),n,ys,k)-edge(self,("back",),n,ys,k)) for k in (0,1)])) for n in self.names]; return float(np.nan_to_num(np.nanmedian(d)))
 
+    @functools.lru_cache(None)
     def field(self, view, name):
         """Signed distance in pixels to where the part may lie, positive inside."""
         return evened(self.allowed(view,name),self.line)
@@ -75,7 +76,7 @@ def tint(sheet, view, name, line):
     inner = nd.distance_transform_edt(np.pad(next_,1))[1:-1,1:-1]; scales = [(line+1)*2**k for k in range(5)]
     beyond = spread(pic,next_*(1-np.exp(-(np.maximum(inner-1,0)/(line+1))**2)+1e-3),scales)
     i,j = further_in(blank[box],known>0,line); pic,edge_ = pic[i,j],edge_[i,j]; clean = known*(1-edge_+1e-3)
-    others = (ink,edge_),(paper,nd.maximum_filter(blank,3)[box][i,j]),(beyond[i,j],nd.maximum_filter(next_,3)[i,j])
+    others = (ink,edge_),(paper,nd.maximum_filter(blank[box],3)[i,j]),(beyond[i,j],nd.maximum_filter(next_,3)[i,j])
     for _ in range(4): # The surface tells what is mixed in, and that tells the surface.
         under = spread(pic,clean,scales); uneven = max(float(np.sum(np.linalg.norm(pic-under,axis=-1)*clean)/clean.sum()),1.); own = pic; pure = 1.
         for other,near in others:
@@ -85,9 +86,9 @@ def tint(sheet, view, name, line):
     known_ = known[...,None]; return box,np.clip(own,0,white)*known_+spread(pic,clean,scales)*(1-known_),known
 
 
-def runs(sheet, view, name, y):
+def runs(sheet, view, name, y, behind_row=None):
     """Pieces of a row that background separates, in space, with whether each end is a real edge."""
-    row = np.pad(sheet.owner[view],((0,0),(1,1)))[y]; own = np.flatnonzero(row==sheet.id[name]); near = covering(sheet,view,name)[row]&~np.pad(sheet.behind(view,name),((0,0),(1,1)))[y]
+    row = np.pad(sheet.owner[view][y],1); own = np.flatnonzero(row==sheet.id[name]); near = covering(sheet,view,name)[row]&~np.pad(sheet.behind(view,name)[y] if behind_row is None else behind_row,1)
     _,first = np.unique(np.cumsum(row==0)[own],return_index=True); a,b = own[first],own[np.r_[first[1:]-1,-1]]; turn = sheet.turn(view)
     return sorted((*sorted(sheet.across(view,np.array([i-1.,j]))),*[bool(q) for q in (~near[[i-1,j+1]])[::turn]]) for i,j in zip(a,b))
 

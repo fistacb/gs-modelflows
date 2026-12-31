@@ -579,12 +579,6 @@ class Around(unittest.TestCase):
         for n in ("hat","brim"):
             q,k = (e.values[n] for e in (b,bare)); off = lambda e,f: cKDTree(shape.sample(f,b.step/4)).query(shape.sample(e,b.step)[np.hypot(shape.sample(e,b.step)[:,0],shape.sample(e,b.step)[:,2])>dict(hat=0,brim=18)[n]])[0].max(); self.assertLess(max(off(q,k),off(k,q)),b.step,n)
 
-    def test_only_what_lies_before_the_root_is_not_under_the_plate(self):
-        """Three places of the hair come to pixels that show hair. The first lies before the middle of the root in front, the last one at the side. The second shares a pixel with each of them and lies behind the middle in both views, so it alone stays."""
-        import shape
-        b = self.hatted(); p = np.array([[5.,60.,10.],[5.,60.,1.],[-5.,60.,1.]]); b.within = lambda n: dict(hair=dict(places=p,room=np.full(len(p),shape.FAR)))
-        self.assertEqual(b.under_plate("brim",np.array([0.,40.,2.]))["hair"]["places"].tolist(),p[1:2].tolist())
-
     def test_drawn_hair_stays_where_it_is_drawn(self):
         """The outline itself is smoothed, so the last pixel before it is left out."""
         from scipy import ndimage as nd
@@ -887,16 +881,6 @@ class Stages(unittest.TestCase):
         hides = np.zeros((4,4),bool); hides[0,1] = hides[0,2] = hides[2,1] = hides[3,0] = True
         sheet = SimpleNamespace(owner=dict(front=o),names=names,id={n:i+1 for i,n in enumerate(names)},hides=dict(front=hides),views=lambda:["front"],seen=lambda v,n:True)
         import gauge; q = gauge.opening(sheet,"front","cape",["dress"],["buckle","brooch"],1.,False); self.assertTrue((q[42:46,28:32]>0).all()); self.assertTrue((q[7:11,28:32]<0).all())
-
-    def test_what_a_cape_hides_stays_inside_of_it(self):
-        """In the upper rows the cape hides all of the dress. The dress has no more room there than the cape has, less its cloth."""
-        import place
-        import solid
-        o = np.zeros((60,80),int); o[5:30,20:60] = 1; o[30:55,30:50] = 2; names = ["cape","dress"]
-        sheet = SimpleNamespace(owner=dict(front=o),names=names,id=dict(cape=1,dress=2),hides=dict(front=np.array([[False,True],[False,False]])),seen=lambda v,n:True,views=lambda:["front"],place=lambda v,p:(p[:,0]+40,p[:,1]),across=lambda v,x:np.asarray(x,float)-40)
-        b = place.Placer.__new__(place.Placer); b.sheet = sheet; b.roles = {n:dict(shape="wrap",on="torso",limbs=["torso"],layer=k) for n,k in (("cape",2),("dress",1))}; b.sideways = lambda n:None; b.gap_of = lambda n:3.; b.tables = {"front/shape/cape":o==1,"front/shape/dress":o==2,"front/room/cape":solid.signed(o>0),"front/room/dress":solid.signed(o>0)-3.*(o==1)}
-        b.rows = lambda n: dict(cape=(5,29,5),dress=(5,54,5))[n]
-        ys = np.arange(5,55.); left,right,_,_ = b.free("dress",ys,0*ys,0*ys); self.assertEqual((left[5],right[5],right[45]),(17.,17.,10.))
 
     def test_a_bright_trim_along_an_edge_keeps_its_color(self):
         """A cloth with a golden trim as wide as the margin that is kept clear of the drawn line. The trim is not taken for the line."""

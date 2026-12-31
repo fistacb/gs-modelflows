@@ -29,7 +29,8 @@ def colors(sheet, parts, builder, out):
         for _,r,c,ok,d in lie: np.maximum.at(deep,(r[ok],c[ok]),d[ok])
         for q,r,c,ok,d in lie: ok = ok&(d>=deep[r,c]-1); np.add.at(tot,(r[ok],c[ok]),q["rgb"][ok]); np.add.at(n_,(r[ok],c[ok]),1)
         model = tot/np.maximum(n_,1)[...,None]; off = np.min([np.linalg.norm(np.roll(pic,(dy,dx),(0,1))-model,axis=-1) for dy in range(-half,half+1) for dx in range(-half,half+1)],0); mark = pic*.35+160; found[v] = {}
-        inner = sum(nd.distance_transform_edt(np.pad(own==i,1))[1:-1,1:-1] for i in np.unique(own)); same = (inner>builder.line+1)&(own==ids)&(n_>0)
+        border = np.zeros(own.shape,bool); border[1:] |= own[1:]!=own[:-1]; border[:-1] |= own[:-1]!=own[1:]; border[:,1:] |= own[:,1:]!=own[:,:-1]; border[:,:-1] |= own[:,:-1]!=own[:,1:]
+        inner = nd.distance_transform_edt(np.pad(~border,1))[1:-1,1:-1]+1; same = (inner>builder.line+1)&(own==ids)&(n_>0)
         for i in np.unique(own[same&(own>0)]): m = same&(own==i); bad = m&(off>PLAIN); found[v][sheet.names[i-1]] = int(m.sum()),round(float(off[m].mean()),1),round(float(bad.sum()/m.sum()),3); mark[m] = model[m]; mark[bad] = (220,30,30)
         tiles.append(np.concatenate([pic,mark],1).clip(0,255).astype(np.uint8))
     Image.fromarray(np.concatenate(tiles,1)).save(out/"colors.png")
@@ -54,7 +55,11 @@ def outermost(sheet, builder, view):
 
 def shown(sheet, builder, view):
     """What the model shows at every pixel of a view: the built part, the part of the drawing it belongs to, the names of the built parts, and the depth."""
-    of = dict(neck=0)|sheet.id; deep,who,names = outermost(sheet,builder,view); return who,np.array([0]+[of[drawn_part(n)] for n in names])[who],names,deep # A neck that is not drawn is skin that should not show.
+    cache = getattr(builder,"_shown",None)
+    if cache is None: cache = builder._shown = {}
+    if view not in cache:
+        of = dict(neck=0)|sheet.id; deep,who,names = outermost(sheet,builder,view); cache[view] = (who,np.array([0]+[of[drawn_part(n)] for n in names])[who],names,deep) # A neck that is not drawn is skin that should not show.
+    return cache[view]
 
 
 def open_rows(owner, me, hides):

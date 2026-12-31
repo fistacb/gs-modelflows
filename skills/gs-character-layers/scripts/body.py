@@ -271,11 +271,15 @@ class Plans(Parts):
         self.notes.setdefault(name,{}).update([("depth","estimated from its width in front")]*("side" not in ends))
         count = 4*int(np.ceil(np.ptp(across))); plan = ((across[0]+across[1])/2,np.ptp(across)/2,0.,zf,zb)
         rule = dict(across=across,depth=(zb,zf),follow_x=not front,follow_z="side" not in ends,line=self.line,count=count,tips=(high,low),curve="side",limit="unlimited")
-        for v in front[:1]:
-            rule.update(curve="profile",heights=rim.heights(plan,[seen[k] for k in front],tips[v],(high,low),self.line,count))
+        domed = False
         for v in {"side"}&ends.keys():
             q = self.columns[v,name]; u = sheet.across(v,q[:,0]+.5); i = np.argsort(u); z = np.arange(zb+.5,zf)
-            rule.update(limit="profile",top=(z,known_or(joined(z,u[i],smooth(q[i,1],self.line)),np.full(len(z),np.inf))))
+            top_y = known_or(joined(z,u[i],smooth(q[i,1],self.line)),np.full(len(z),np.inf))
+            rule.update(limit="profile",top=(z,top_y))
+            domed = bool(np.isfinite(high) and np.isfinite(low) and float(np.nanmin(top_y))<min(high,low)-self.line) # A downward-curving dome arches above its own rim tips, so front/back upper silhouettes show the dome crest rather than the rim edge.
+        for v in front[:1]:
+            rim_seen = [(u,np.full_like(u,np.nan),lo) if domed else (u,hi,lo) for u,hi,lo in (seen[k] for k in front)]
+            rule.update(curve="profile",heights=rim.heights(plan,rim_seen,tips[v],(high,low),self.line,count))
         return rule
 
     def profile(self, name, v, size):
@@ -449,12 +453,15 @@ class Body(Plans):
     def body_room(self, name, view):
         """Where a limb of the body may lie in a view: inside of what goes around it, less the thickness of all that, or where its skin shows.
         The far arm and leg have the picture of the near ones."""
-        chain = CHAIN.get(base(name),"torso"); role = self.role; shown = {n:k for n in self.sheet.names for k in [self.drawn_as(view,n)] if k}; rooms = []
+        chain = CHAIN.get(base(name),"torso"); key = (chain,side_of(name),view); cache = getattr(self,"_body_room",None)
+        if cache is None: cache = self._body_room = {}
+        if key in cache: return cache[key]
+        role = self.role; shown = {n:k for n in self.sheet.names for k in [self.drawn_as(view,n)] if k}; rooms = []
         for n in [n for n in shown if together(n,name) and (chain in role(n)["limbs"] or role(n).get("skin") and role(n)["on"]==chain)]:
             # Between this part and the skin lies everything that it goes around here, each with its own thickness.
             under = [q for q in inside(n,self.sheet.names,self.roles) if chain in role(q)["limbs"] and q in shown]; k = shown[n]
             rooms.append(self.may(view,k)-self.told("over",view,k)-self.gap_of(n)-sum(self.gap_of(q)*(self.may(view,shown[q])>0) for q in under))
-        return np.max(rooms,0)>0 if rooms else solid.signed(self.told("figure",view))>self.gap
+        out = np.max(rooms,0)>0 if rooms else solid.signed(self.told("figure",view))>self.gap; cache[key] = out; return out
 
     # ---- the head
 
@@ -621,5 +628,6 @@ def estimate(src, tables):
     at = {k:np.asarray(q["final"]) for k,q in report["joints"].items()}; neck = limbs["neck"]["own"][0]; at.update(chin=[0.,num["face"]["chin"]],neck=neck["b"],skull=neck["a"],waist=limbs["torso"]["own"][0]["b"],hip=(at["hip_right"]+at["hip_left"])/2)
     b = Body(solid.views_from(ink),told["table"],limbs,at,1.,line,told["gap"],{k:np.asarray(q) for k,q in tables.items()},told["most"],told["marks"],num["features"],num["brows"],told["chin_tip"],{n:min(1.,q["start"]*q["slimmest"]/q["final"]) for n,q in report["girth"].items()}); b.run()
     b.ends = {(v,n,key):(y,met) for v,n,key,y,met in told["ends"]}; b.columns = got["columns"]
+    out_tables = b.room(); b.tables = out_tables
     keep(src/"plans.npz",b.plans(told["hosts"]))
-    keep(src/"body.npz",b.kept("figure",[0.,0.,0.])); save(src/"body.json",dict(shapes=limbs,joints=at,body=cfg,report=report,problems=problems,notes=b.notes)); return b.room()
+    keep(src/"body.npz",b.kept("figure",[0.,0.,0.])); save(src/"body.json",dict(shapes=limbs,joints=at,body=cfg,report=report,problems=problems,notes=b.notes)); return out_tables

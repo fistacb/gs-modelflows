@@ -56,6 +56,12 @@ def plane_at(f, x, z):
     return f[0]*x+f[1]*z+f[2]*z*z+f[3]
 
 
+def kept_wide(ends, ys, rows, wrap):
+    """The ends of a part at these rows, outward counted positive. An open garment does not turn inward below its widest place: its hem is drawn round there, and that is its edge and not its width.
+    Only the lower half of its own rows counts: above that the widest place can be the shoulders. ends: nan where nothing was measured. In that half such a row has the widest end above it. rows: its first and last row. wrap: whether it is such a garment."""
+    top,low = rows; lower = wrap&(ys>=top+(low-top+1)//2); out = np.where(lower,np.maximum.accumulate(np.where(lower&np.isfinite(ends),ends,-np.inf),-1),ends); return np.where(np.isfinite(out),out,np.nan)
+
+
 class Parts:
     """The values of parts, from the inside out. The values of a part already keep it clear of what lies inside of it and inside of what lies over it, see shape.py.
     So nothing has to be pushed, cut or left out once its surface is made of them."""

@@ -68,9 +68,9 @@ def lines(sheet, view, name, half=None):
 
 def rows(sheet, view, name):
     """Per row where the part begins and ends, null where another part hides that end, and how far it is seen at least."""
-    out = []
+    out = []; behind = sheet.behind(view,name)
     for y in np.flatnonzero((sheet.owner[view]==sheet.id[name]).any(1)):
-        r = drawn_sheet.runs(sheet,view,name,int(y)); out += [[int(y),known(a[0],a[2]),known(b[1],b[3]),a[0],b[1]] for a,b in zip(r[:1],r[-1:])]
+        r = drawn_sheet.runs(sheet,view,name,int(y),behind[int(y)]); out += [[int(y),known(a[0],a[2]),known(b[1],b[3]),a[0],b[1]] for a,b in zip(r[:1],r[-1:])]
     return out
 
 
@@ -181,7 +181,7 @@ def tables(sheet, shape, line, boxes, brows, inner, skin, grooves):
             out[f"{v}/clear/{n}"] = ~(bare|np.r_[False,sheet.hides[v][:,sheet.id[n]-1]]|np.array([False]+[base(k)==base(n) for k in sheet.names]))[o]
         for n in of(PIECES,there): out[f"{v}/strips/{n}"] = strips(sheet,v,[n],0) # It lies on others, so it ends where it is drawn.
         for n in of(WHOLE,there): out[f"{v}/shape/{n}"] = big(o==sheet.id[n])
-        for n in there: out[f"{v}/round/{n}"] = solid.swell(out[f"{v}/shape/{n}"]) # As deep as it is wide.
+        for n in of({"ear","attached","separate"},there): out[f"{v}/round/{n}"] = solid.swell(out[f"{v}/shape/{n}"]) # As deep as it is wide (only shapes that read round).
         for n in of(SWELLS,there):
             m = out[f"{v}/shape/{n}"]; y,x = np.nonzero(m); at = sheet.across(v,x+.5); side = np.full((2,len(m)),np.nan); np.fmin.at(side[0],y,at-.5); np.fmax.at(side[1],y,at+.5)
             out[f"{v}/span/{n}"] = side # Its two sides at every height.

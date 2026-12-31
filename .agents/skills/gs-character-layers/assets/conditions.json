@@ -156,12 +156,17 @@
       "body.py": {
         "outward": [
           "sign * ((q[-1][1] - q[-2][1]) * (e[0] - q[-2][0]) - (e[1] - q[-2][1]) * (q[-1][0] - q[-2][0])) <= 0"
+        ],
+        "flare_plan": [
+          "float(np.nanmin(top_y)) < min(high, low) - self.line"
+        ]
+      },
+      "parts.py": {
+        "kept_wide": [
+          "ys >= top + (low - top + 1) // 2"
         ]
       },
       "place.py": {
-        "kept_wide": [
-          "ys >= top + (low - top + 1) // 2"
-        ],
         "within": [
           "np.median(first + last, 1) > top + low"
         ]
@@ -207,11 +212,6 @@
       "label.py": {
         "far_limbs": [
           "nd.mean(far[nearest(far | rest)], lab, np.arange(c + 1)) > 0.5"
-        ]
-      },
-      "place.py": {
-        "free": [
-          "self.role(n)['layer'] > self.role(name)['layer']"
         ]
       },
       "relate.py": {

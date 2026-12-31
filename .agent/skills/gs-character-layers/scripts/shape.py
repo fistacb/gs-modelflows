@@ -89,11 +89,16 @@ def out_limb(q, p):
     return np.maximum(f,p[:,1]-q["floor"])
 
 
+@functools.lru_cache(maxsize=32)
+def _pchip(u_bytes, w_bytes):
+    from scipy.interpolate import PchipInterpolator
+    return PchipInterpolator(np.frombuffer(u_bytes),np.frombuffer(w_bytes))
+
+
 def share(q, p):
     """How far places lie from the middle of the head, as a share of the way to its surface, in the section at their own height. And the least half width of that section."""
-    from scipy.interpolate import PchipInterpolator
     ys = q["ys"]; y = p[:,1]; g = lambda k: np.interp(y,ys,np.broadcast_to(q[k],ys.shape)); close = np.clip(1-(y-ys[-1])/q["tipped"],0,1); c = g("turn"); half,plain,rear = (np.maximum(k*close,.5) for k in (g("half"),g("front")-c,c-g("back")))
-    u = abs(p[:,0]-g("X"))/half; side = np.minimum(u,1); side = u+g("deep")*(PchipInterpolator(*q["hollow"][:2])(side)-side) # The nose stands on the middle line of the face, wherever hair leaves its two edges.
+    u = abs(p[:,0]-g("X"))/half; side = np.minimum(u,1); hu,hw = (np.asarray(k,float) for k in q["hollow"][:2]); side = u+g("deep")*(_pchip(hu.tobytes(),hw.tobytes())(side)-side) # The nose stands on the middle line of the face, wherever hair leaves its two edges.
     fore = np.maximum(plain+g("bump")*np.exp(-((p[:,0]-g("C"))/g("wide"))**2),.5); pw = g("power"); s = p[:,2]-c
     return np.where(s>0,(np.maximum(side,0)**pw+(np.maximum(s,0)/fore)**pw)**(1/pw),np.hypot(u,s/rear)),np.min([half,plain,rear],0)
 
@@ -290,22 +295,25 @@ def plate(root, mid, rim, top, outline, cloth, line, step, hold, pad):
     tight = min(np.linalg.norm(k-np.roll(k,-1,0),axis=1).mean() for k in (a,b)) # At the root the directions lie closer together than at the rim. The width of a line holds there too.
     # Every place of the parts below counts in the place of the net that is nearest to it, if it lies in the direction in which that is lifted, and in all others around that one, as far as the ball around it reaches.
     from scipy.spatial import cKDTree
-    p = places_of(hold); k = cKDTree(g.reshape(-1,3)).query(p)[1]; p = p-g.reshape(-1,3)[k]; i,j = np.divmod(k,len(h)); way = rise[j]; high = (p*way).sum(1); rho = air(pad,step); m = np.linalg.norm(p-way*high[:,None],axis=1)<=rho; i,j = i[m],j[m]
+    p = places_of(hold); k = cKDTree(g.reshape(-1,3)).query(p,workers=-1)[1]; p = p-g.reshape(-1,3)[k]; i,j = np.divmod(k,len(h)); way = rise[j]; high = (p*way).sum(1); rho = air(pad,step); m = np.linalg.norm(p-way*high[:,None],axis=1)<=rho; i,j = i[m],j[m]
     down,along = np.linalg.norm(b-a,axis=1)/(len(ts)-1),np.linalg.norm(np.roll(g,-1,1)-g,axis=-1); lift = above((len(ts),len(h)),i,j,high[m],rho,down[j],along[i,j],True)
     lift = covering(np.maximum(lift+cloth/2,0),(line/each,line/tight),True); return dict(kind="plate",root=a,mid=np.asarray(mid,float),rim=b,bulge=bulge,rise=rise,lift=lift,cloth=float(cloth),ts=ts)
 
 
-def hair(sides, ys, held, head, pad, line, step, count, at, shown, ends):
+def hair(sides, ys, held, head, pad, line, step, count, at, shown, ends, centre=None):
     """The values of hair around a head: one smooth cover, as far out as it is measured, and full down to what it lies on.
     sides: left, right, back and front of it for every row of ys. held, head: the parts it lies on. pad: the air between. line: the width of a drawn line. at: solid.Views.
-    shown: per view the signed distance to the outline of what is drawn of it, positive inside. ends: per view the signed distance to where it can go on, and how far the views disagree."""
-    ys = np.asarray(ys,float); x0,x1,z0,z1 = (np.asarray(k,float) for k in sides); cx,cz = (x0+x1)/2,(z0+z1)/2; own = oval_radius(ys,*sides,count); axis,way = rays(ys,cx,cz,count); need = needed([*held,head],pad,ys,cx,cz,count,step); S = around(own,need,line,pad); s,c = way[0,:,0],way[0,:,2]
+    shown: per view the signed distance to the outline of what is drawn of it, positive inside. ends: per view the signed distance to where it can go on, and how far the views disagree. centre: optional (cx, cz) axis anchored to the head."""
+    ys = np.asarray(ys,float); x0,x1,z0,z1 = (np.asarray(k,float) for k in sides); cx,cz = ((x0+x1)/2,(z0+z1)/2) if centre is None else (np.asarray(centre[0],float),np.asarray(centre[1],float))
+    own = quarters(np.maximum(cx-x0,0.),np.maximum(x1-cx,0.),np.maximum(cz-z0,0.),np.maximum(z1-cz,0.),count); axis,way = rays(ys,cx,cz,count); need = needed([*held,head],pad,ys,cx,cz,count,step); S = around(own,need,line,pad); s,c = way[0,:,0],way[0,:,2]
     turn = (np.roll(S,-1,1)-np.roll(S,1,1))*count/(4*np.pi)/np.maximum(S,1.); n = solid.unit(np.stack([s-turn*c,0*S,c+turn*s],-1)); looks = solid.faces(n.reshape(-1,3)) # How directly every view looks at the cover.
     face = lambda v: looks[v].reshape(S.shape); on = lambda R: axis+way*R[...,None]; ink = {v:np.clip(1+at.look(k,v,on(S))/line,0,1) for v,k in shown.items()}
     sure = lambda much: np.max([np.zeros(S.shape),*(np.where(face(v)>0,k,0) for v,k in much.items())],0) # A place is drawn as much as the view tells that shows it best, of those that see it from their own side.
-    seen = sure(ink); R = np.maximum(S*seen+need*(1-seen),need) # What no view shows lies on what it goes around, with the air between.
-    # It ends where the view it faces shows that it ends. A view tells that up to half of a right angle to the side. How far a place is beyond that is measured along the cover. On its axis nothing of it is left.
-    p = on(R); keep = np.min([R,np.broadcast_to(np.minimum(ys-ys[0],ys[-1]-ys)[:,None],R.shape),*(np.maximum(at.look(free,v,p)+loose+.5,(np.arccos(np.clip(face(v),-1,1))-np.pi/4)*R) for v,free,loose in ends)],0)
+    seen = sure(ink).max(1,keepdims=True); R = np.maximum(S*seen+need*(1-seen),need) # Only rows completely hidden (e.g. under a hat) hug the inner core; visible rows stay smooth without 2D mask cliffs.
+    # Smoothly blend each facing view's reach with sharp facing weights so each view governs its own side cleanly without a 45-degree cut.
+    p = on(R); ws = [(f:=np.maximum(face(v),0.))*f*f*f for v,_,_ in ends]; ds = [at.look(free,v,p)+loose+.5 for v,free,loose in ends]
+    wsum = sum(ws,np.zeros(R.shape)); edge = np.where(wsum>0,sum((w*d for w,d in zip(ws,ds)),np.zeros(R.shape))/np.maximum(wsum,1e-9),R)
+    keep = np.minimum(np.minimum(R,np.broadcast_to(np.minimum(ys-ys[0],ys[-1]-ys)[:,None],R.shape)),edge)
     full = R-np.maximum(need-pad,0); thick = full*np.sqrt(1-(1-np.clip(np.divide(keep,full,out=np.zeros(R.shape),where=full>0),0,1))**2); return sheet(ys,cx,cz,R,R-thick,keep) # Toward its border it gets thinner, down to nothing.
 
 
@@ -369,7 +377,11 @@ def on_field(q, size):
     net = field_net(q,size); at = np.meshgrid(*net,indexing="ij"); p,on = field_at(q,*(k.ravel() for k in at)); ends = ending(read(q["edge"],corners(q["edge"].shape,*at,False))[0],*net); return np.vstack([p[on],across(*field_at(q,*ends)[0],size)])
 
 
-def field_net(q, size): return [np.arange(0,k-1+1e-9,size) for k in q["edge"].shape]
+def field_net(q, size):
+    ys,xs = np.nonzero(q["edge"]>=0)
+    if not len(ys): return [np.zeros(0),np.zeros(0)]
+    h,w = q["edge"].shape
+    return [np.arange(max(0,int(a.min())-1),min(k-1,int(a.max())+1)+1e-9,size) for a,k in ((ys,h),(xs,w))]
 
 
 def field_at(q, i, j):
@@ -428,7 +440,7 @@ def nets(q, size):
     return next((k["nets"] for k in q.get("skin",()) if k["size"]==size),None) or skin_net(q,size)
 
 
-SETTLED = dict(limb=lambda q,size: dict(skin=[dict(size=float(size),nets=skin_net(q,size))])) # What is worked out once of a part of this kind, for its places and for its surface.
+SETTLED = dict(limb=lambda q,size: dict(skin=[dict(size=float(size),nets=nets(q,size))])) # What is worked out once of a part of this kind, for its places and for its surface.
 
 
 def on_limb(q, size):
@@ -444,7 +456,11 @@ def on_limb(q, size):
 def on_head(q, size):
     """From the line where the face goes over into the side of the head outward, for every height, and the level end above."""
     ys = q["ys"]; y = np.linspace(ys[0],ys[-1]+q["tipped"],int(np.ceil((np.ptp(ys)+q["tipped"])/size))+2)[1:-1]; g = lambda k: np.interp(y,ys,np.broadcast_to(q[k],ys.shape)); wide = float(max(np.max(q["half"]),np.max(q["front"]-q["turn"])+np.max(q["bump"]),np.max(q["turn"]-q["back"])))
-    def side(y, x, z): start,way = np.broadcast_arrays(*rays(y,x,z,int(np.ceil(2*np.pi*wide/size)))); p = (start+way*crossing(q,start,way,2*wide)[...,None]).reshape(-1,3); return p[abs(out(q,p))<.05]
+    def side(y, x, z):
+        start,way = np.broadcast_arrays(*rays(y,x,z,int(np.ceil(2*np.pi*wide/size))))
+        lo,hi = np.zeros(way.shape[:-1]),np.full(way.shape[:-1],2*wide)
+        for _ in range(int(np.ceil(np.log2(max(2*wide,1.)/1e-5)))): mid = (lo+hi)/2; inside = share(q,(start+way*mid[...,None]).reshape(-1,3))[0].reshape(lo.shape)<=1; lo,hi = np.where(inside,mid,lo),np.where(inside,hi,mid)
+        p = (start+way*((lo+hi)/2)[...,None]).reshape(-1,3); return p[abs(share(q,p)[0]-1)<.05]
     mid = np.array([np.broadcast_to(q["X"],ys.shape)[0],ys[0],np.broadcast_to(q["turn"],ys.shape)[0]]); top = side(*mid[[1,0,2],None]); return np.vstack([side(y,g("X"),g("turn")),across(np.broadcast_to(mid,top.shape),top,size)])
 
 
@@ -468,7 +484,14 @@ def sample(q, size):
 
 
 def normal(q, p):
-    """Outward unit direction of the surface at places p, from the gradient of out."""
-    h = 1e-2
-    if q["kind"]=="sheet" and not (q["inner"]>0).any(): q = dict(q,keep=np.full_like(q["keep"],FAR)); p = np.c_[p[:,0],np.clip(p[:,1],q["ys"][0]+h,q["ys"][-1]-h),p[:,2]]
+    """Outward unit direction of the surface at places p, analytically where cheap and otherwise from the gradient of out."""
+    p = np.asarray(p,float); h = 1e-2; kind = q["kind"]
+    if kind=="ball": return solid.unit((p-q["mid"])/np.asarray(q["size"],float)**2)
+    if kind=="plate":
+        key = tuple((k,np.shape(q[k]),np.asarray(q[k],float).tobytes()) for k in ("root","rim","bulge","rise","lift","cloth","ts"))
+        tree = cloth_tree(key); return solid.unit(p-tree.data[tree.query(p,workers=-1)[1]])
+    if kind=="head":
+        g = np.stack([share(q,p+h*k)[0]-share(q,p-h*k)[0] for k in np.eye(3)],-1); n = solid.unit(g)
+        return np.where((p[:,1]<=q["ys"][0]+h)[:,None],np.array([0.,-1.,0.]),n)
+    if kind=="sheet" and not (q["inner"]>0).any(): q = dict(q,keep=np.full_like(q["keep"],FAR)); p = np.c_[p[:,0],np.clip(p[:,1],q["ys"][0]+h,q["ys"][-1]-h),p[:,2]]
     return solid.unit(np.stack([out(q,p+h*k)-out(q,p-h*k) for k in np.eye(3)],-1))

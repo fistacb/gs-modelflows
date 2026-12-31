@@ -92,9 +92,8 @@ def plate_edge(rule, mid):
     across = np.array(rule["across"])+mid[0]*rule["follow_x"]; zb,zf = np.array(rule["depth"])+mid[2]*rule["follow_z"]
     plan = ((across[0]+across[1])/2,np.ptp(across)/2,float(mid[2]),zf,zb)
     heights = dict(profile=lambda:rule["heights"],side=lambda:side_heights(plan,rule["tips"],rule["count"]))[rule["curve"]]()
-    outer = rim_curve(plan,heights,rule["line"]); k = np.linspace(*across,len(outer)); lines_ = np.split(outer,2)
-    t_ = np.minimum(*(np.interp(k,*(q[np.argsort(q[:,0])][:,:2].T)) for q in lines_))
+    outer = rim_curve(plan,heights,rule["line"]); k = np.linspace(*across,len(outer))
     def unlimited():
         z = np.arange(zb+.5,zf); return z,np.full(len(z),np.inf)
     top = dict(profile=lambda:rule["top"],unlimited=unlimited)[rule["limit"]]()
-    return dict(rim=outer,top=top,outline=(k,t_))
+    return dict(rim=outer,top=top,outline=(k,np.full_like(k,-np.inf)))
