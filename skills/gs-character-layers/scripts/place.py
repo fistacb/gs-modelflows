@@ -62,8 +62,16 @@ class Placer(Parts):
         Where its own outline is measured, that is as far as it goes. What lies beyond it shows beside the part in the drawing too, and the part does not go around it. What lies inside has as much air around it as there is room up to the outline, and the full gap where something hides the outline."""
         top,low,_ = self.rows(name); more = 2*(self.step+1+self.gap_of(name)); ys = np.arange(int(np.floor(top-more)),int(np.ceil(low+more))+1); sign = np.array([-1,1,-1,1])[:,None]; ends = np.pad(sign*self.edges(name,ys,self.is_wrap(name))[1],((0,0),(1,1)),constant_values=-np.inf); covers = self.bones_of(name); out = {}
         for n in [n for n in self.holds.get(name,()) if n in self.values]:
-            p = self.places[n]; i = np.clip(np.floor(p[:,1]).astype(int)-ys[0]+1,0,len(ys)+1); room = np.nan_to_num(ends[:,i]-sign*p[:,[0,0,2,2]].T,nan=shape.FAR).min(0)
-            out[n] = shape.held(self.values[n],(room>=0)&np.isin(self.bone_under(n,p),covers),room)
+            p = self.places[n]; i = np.clip(np.floor(p[:,1]).astype(int)-ys[0]+1,0,len(ys)+1); room = np.nan_to_num(ends[:,i]-sign*p[:,[0,0,2,2]].T,nan=shape.FAR,neginf=-np.inf).min(0)
+            keep = room>=0
+            if not keep.all() and n in self.sheet.id and hasattr(self,"tables"):
+                shows = np.zeros(len(p),bool)
+                for v,k in [q for v,_ in self.views_of(name) for q in self.views_of(n,[v])]:
+                    t = self.tables.get(f"{v}/seen/{k}")
+                    if t is not None: x,y = self.sheet.place(v,p); shows |= sampled(t,np.floor(y).astype(int),np.floor(x).astype(int))
+                keep |= np.isfinite(room)&~shows
+            else: keep |= np.isfinite(room)
+            out[n] = shape.held(self.values[n],keep&np.isin(self.bone_under(n,p),covers),np.maximum(room,0.))
         return {n:v for n,v in out.items() if len(v["places"])}
 
     def rows(self, name):
@@ -119,7 +127,7 @@ class Placer(Parts):
                 at = np.clip(np.floor(self.sheet.place(view,at_view(view,c,ys))[0]).astype(int),0,lab.shape[1]-1); mine[hid,at[hid]] = lab[hid,at[hid]] # Hidden, it lies in the stretch around the axis in which the view leaves it room.
                 m = (lab>0)&np.stack([np.isin(q,k[k>0]) for q,k in zip(lab,mine)]); some = m.any(1); first,last = m.argmax(1),m.shape[1]-1-m[:,::-1].argmax(1); deep = np.pad(room,((0,0),(1,1)),constant_values=-1.)[i]
                 part = lambda at,step: deep[row,at+1]/(deep[row,at+1]-np.minimum(deep[row,at+1+step],0)) # How far from the middle of that pixel to the next the outline runs.
-                a,b = np.sort([self.sheet.across(view,first+.5-part(first,-1)),self.sheet.across(view,last+.5+part(last,1))],0); ends = kept_wide(np.where(some,(-a,b),np.nan),ys,self.rows(n)[:2],self.is_wrap(n)); out[j:j+2] = np.where(some,ends+(c,-c),np.inf); out[j:j+2] = np.minimum(out[j:j+2],np.where(hid,least[j:j+2],np.inf))
+                a,b = np.sort([self.sheet.across(view,first+.5-part(first,-1)),self.sheet.across(view,last+.5+part(last,1))],0); ends = kept_wide(np.where(some,(-a,b),np.nan),ys,self.rows(n)[:2],self.is_wrap(n)); out[j:j+2] = np.minimum(out[j:j+2],np.where(some,ends+(c,-c),np.inf)); out[j:j+2] = np.minimum(out[j:j+2],np.where(hid,least[j:j+2],np.inf))
             wide[n] = np.maximum(out,0)
         return [*wide[name]]
 
@@ -129,16 +137,16 @@ class Placer(Parts):
         cx,cz = (x0+x1)/2,(z0+z1)/2; count = self.turns(sides); left_,right_,back_,front_ = self.free(name,ys,cx,cz)
         own = np.minimum(shape.quarters(cx-x0,x1-cx,cz-z0,z1-cz,count),form.frame(left_,right_,back_,front_,count)); self.wound(name,ys,sides,(cx,cz),own,hold,lambda r: {})
 
-    def stands_out(self, name, host, ys):
+    def stands_out(self, name, core, ys):
         """How far a band comes out of what it is wound around, to the left, right, back and front, and no less than the gap.
         Where a band runs aslant, many rows show only a piece of it, which ends before the outline of what lies inside. So of all rows that tell both, the one counts that has a quarter of them above it."""
-        at = np.array(self.lying_on(self.places[host],ys+.5)); off = np.array([-1,1,-1,1])[:,None]*(self.edges(name,ys.astype(int),False)[0]-at) # The middle of a row of pixels lies half a pixel below its number.
+        at = np.array(self.lying_on(core,ys+.5)); off = np.array([-1,1,-1,1])[:,None]*(self.edges(name,ys.astype(int),False)[0]-at) # The middle of a row of pixels lies half a pixel below its number.
         return np.array([max([self.gap_of(name),*(float(np.quantile(k,.75)) for k in [q[np.isfinite(q)]] if len(k))]) for q in off])
 
     def band(self, name):
         """Cloth around the axis of the one thing it is wound around: in every row it has the section of that, and stands out from it as far as it is seen to. It ends before a plate that grows from there."""
         host = self.host(name); grown = [n for n in self.names("flare") if n in self.values and self.role(n).get("host")==base(host)]; hats = getattr(self,"hats",{}); base_p = hats.get(host,{}).get("trunk",self.places[host])
-        top,low,_ = self.rows(name); ys = np.arange(top,low+1.); at = np.array(self.lying_on(base_p,ys)); out = self.stands_out(name,host,ys); self.notes.setdefault(name,{}).update(ends_before=grown,stands_out=dict(zip(("left","right","back","front"),out.round(2).tolist())))
+        top,low,_ = self.rows(name); ys = np.arange(top,low+1.); at = np.array(self.lying_on(base_p,ys)); out = self.stands_out(name,base_p,ys); self.notes.setdefault(name,{}).update(ends_before=grown,stands_out=dict(zip(("left","right","back","front"),out.round(2).tolist())))
         x0,x1,z0,z1 = at = filled(ys,at,np.full(at.shape,np.nan)); f = self.forms.get(host,dict(ys=ys,cx=(x0+x1)/2,cz=(z0+z1)/2)); cx,cz = (np.interp(ys,f["ys"],f[k]) for k in ("cx","cz")); sides = at+np.array([-1,1,-1,1])[:,None]*out[:,None]; count = self.turns(sides)
         def within(r):
             got = []

@@ -197,11 +197,13 @@ def tables(sheet, shape, line, boxes, brows, inner, skin, grooves):
 def faces(sheet, name, host):
     """The view that a part is made from, and the name it has there: the one that shows most pixels of it, of views that show as many the first. None if no view shows it. host: what it is fixed to, or None.
     What front and back both show is made from the one on whose side it lies. The side view tells that: there the middle of the part lies before or behind the middle of its host, on average over the rows that show both."""
-    shown = solid.views_of(sheet,name); two = [q for n in (name,host) if n for q in [solid.sideways(sheet,n)] if q]; off = np.zeros(0)
+    shown = solid.views_of(sheet,name); side_ = solid.sideways(sheet,name); off = np.zeros(0)
     def middle(n): m = sheet.owner["side"]==sheet.id[n]; ends_ = sheet.across("side",np.stack([m.argmax(1),m.shape[1]-m[:,::-1].argmax(1)])); return np.where(m.any(1),ends_.mean(0),np.nan)
-    if len(two)==2 and len({"front","back"}&{v for v,_ in shown})==2: off = middle(two[0])-middle(two[1]); off = off[np.isfinite(off)]
+    if side_ and len({"front","back"}&{v for v,_ in shown})==2: off = middle(side_); off = off[np.isfinite(off)]
     other = {("front","back")[int(off.mean()>0)]} if len(off) else {} # The view from the other side.
-    return max([q for q in shown if q[0] not in other],key=lambda q:(sheet.owner[q[0]]==sheet.id[q[1]]).sum(),default=None)
+    cand = [q for q in shown if q[0] not in other]
+    if not name.endswith(("_R","_L")) and any(v in ("front","back") for v,_ in cand): cand = [q for q in cand if q[0]!="side"]
+    return max(cand,key=lambda q:(sheet.owner[q[0]]==sheet.id[q[1]]).sum(),default=None)
 
 
 def tip(own):

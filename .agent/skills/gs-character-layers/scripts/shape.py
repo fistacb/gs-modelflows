@@ -180,7 +180,7 @@ def covering(need, wide, wrap):
         for axis,k,mode in zip((0,1),np.maximum(np.ceil(np.broadcast_to(wide,2)).astype(int),1),("nearest","wrap" if wrap else "nearest")):
             w = np.exp(-.5*(np.arange(-k,k+1)/k)**2); table = nd.convolve1d(nd.maximum_filter1d(table,2*k+1,axis=axis,mode=mode) if most else table,w/w.sum(),axis=axis,mode=mode)
         return table
-    need = np.asarray(need,float); usual = even(need,False); return usual+even(need-usual,True)
+    need = np.asarray(need,float); usual = even(need,False); return np.minimum(usual+even(need-usual,True),even(need,True))
 
 
 def larger(a, b, w):

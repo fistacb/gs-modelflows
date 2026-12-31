@@ -115,7 +115,7 @@ def describe(parts, seen, points, relations=None, report=reject):
         # The bones that it covers: those that run through it (and onto the trunk for what falls from the head), and the one that most of it lies nearest to, as a hat lies above the line of the head. What covers one of a pair covers the other. A leg garment that goes on under something further out continues up through the thigh to the hips.
         onto = r["limbs"] or [on[n]]; lines = {(on[n],i):[s] for i,s in enumerate(chains.get(on[n],()))}; over = {bone[q] for q in {q for q in runs[n] if q[0] in onward(onto,FALLS)}|{nearest(front[n],q) for q in [lines] if q}}
         up_leg = "leg" in onto and kind[n] in CLOTH and not r["foot"] and any(m in r["meets"] and n in behind[m] for m in names)
-        over |= ({"hips",*(f"thigh{s}" for s in SUFFIX)} if up_leg else set()); over |= {twin(b) for b in over if r["paired"]}; over |= {k+b.removeprefix(base(b)) for b in over for k in JOINED.get(base(b),())}
+        over |= (({*(("hips",) if not r["paired"] else ()),*(f"thigh{s}" for s in SUFFIX)}) if up_leg else set()); over |= {twin(b) for b in over if r["paired"]}; over |= {k+b.removeprefix(base(b)) for b in over for k in JOINED.get(base(b),())}
         r["covers_bones"] = sorted((over-{*r["beside"]},{HOME.get(kind[n])}&{"head"})[kind[n] in BODY]) # Of the body itself only what lies on the head is held as it is drawn. The rest is there as the estimated body.
         # SAM 3 answers with 288 cells along a picture. Both borders of a gap can be off by one of them, so what is no wider than two is no gap.
         r["open"] = kind[n] in PARTED or kind[n]=="wrap" and bool(solid.opened(rows[n]&inner,2*max(shown.shape)/288).any())
@@ -124,9 +124,14 @@ def describe(parts, seen, points, relations=None, report=reject):
 
 def holds(names, roles, grown):
     """What every part goes around, from the inside out: what lies further in, the body before all else, and covers at least one bone that the part covers too, on its own side. A hand covers none of them, so nothing goes around it.
+    A band is wound around its host and what that holds, not around unrelated parts on another chain.
     grown: the plates that grow out of a part. It ends before these. The limbs of the body and the ears are named as the placement names them."""
     mine = lambda n: {b for b in roles[base(n)]["covers_bones"] if together(b,n)}; body = {f"body_{b}{s}":{b+s} for b,c in CHAIN.items() for s in (("",),SUFFIX)[c in LIMBS]}|{"body_ear"+s:{"head"} for s in SUFFIX}; out = {}
-    for n in names: over = mine(n); inner = further_in(base(n),roles); out[n] = [k for k,q in {**body,**{k:mine(k) for k in sorted(names,key=lambda k:roles[base(k)]["layer"]) if base(k) in inner and k not in grown.get(n,())}}.items() if q&over]
+    for n in sorted(names,key=lambda k:roles[base(k)]["layer"]):
+        r = roles[base(n)]; over = mine(n); inner = further_in(base(n),roles)
+        if r["shape"]=="band" and r.get("host") in roles:
+            host = r["host"]; inner = {host,*further_in(host,roles)}&{*inner}
+        out[n] = [k for k,q in {**body,**{k:mine(k) for k in sorted(names,key=lambda k:roles[base(k)]["layer"]) if base(k) in inner and k not in grown.get(n,())}}.items() if q&over]
     return out
 
 
@@ -162,7 +167,7 @@ def hiding(names, roles, view="front", facing=1):
     for i,a in enumerate(r):
         for j,b in enumerate(r):
             same = a["on"]==b["on"]; out[i,j] = b["layer"] in below[a["layer"]] and base(names[j]) not in a["unsure"]
-            if deep[i]!=deep[j] and (same or "arm" in (a["on"],b["on"]) and a["on"] not in b["limbs"] and b["on"] not in a["limbs"]): out[i,j] = deep[i]>deep[j] # What hangs down over a leg lies before both legs.
+            if deep[i]!=deep[j] and (same and a["on"] in LIMBS or "arm" in (a["on"],b["on"]) and a["on"] not in b["limbs"] and b["on"] not in a["limbs"]): out[i,j] = deep[i]>deep[j] # What hangs down over a leg lies before both legs.
     return out
 
 
