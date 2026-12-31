@@ -4,9 +4,10 @@ from types import SimpleNamespace
 import numpy as np
 from PIL import Image
 from scipy import ndimage as nd
+import shape
 import sheet as drawn_sheet
 from names import base
-from schema import read,save,stored,surfaces
+from schema import kept,read,save,stored
 from solid import INTO,away,depth_map,views_of
 
 TOWARD = dict(front=1,back=-1)
@@ -130,10 +131,9 @@ def outlines(sheet, surfaces):
     return out
 
 
-def on_surface(made, surfaces):
+def on_surface(made, values):
     """How far the splats of every part lie from the surface that was settled for it, at most, in pixels."""
-    from scipy.spatial import cKDTree
-    return {n:float(cKDTree(surfaces[n]).query(q["p"])[0].max()) for n,q in made.items()}
+    return {n:float(np.abs(shape.out(values[n]["value"],q["p"]-np.asarray(values[n]["move"],float))).max()) for n,q in made.items()}
 
 
 def from_above(ply, picture):
@@ -156,7 +156,7 @@ def check(work, out):
     bare_head([q for n,q in made.items() if rows[n]["unit"]=="body"],(skull.min()-5,skull.max()+.35*np.ptp(skull)),out/"bare_head.png")
     from_above(out/"full/static.ply",out/"preview.png"); from_above(out/"units/body/static.ply",out/"body.png")
     (out/"parts.png").write_bytes((work/"placed/owners.png").read_bytes()) # Which part every pixel was given to, those without a name as well.
-    tone = colors(sheet,figure,b,out); save(out/"colors.json",tone); face = {n:q["p"] for n,q in surfaces(work,made).items()}; away = on_surface(made,face); save(out/"outlines.json",outlines(sheet,{n:q for n,q in face.items() if n not in alone}))
+    tone = colors(sheet,figure,b,out); save(out/"colors.json",tone); away = on_surface(made,kept(work/"placed/values.npz")); save(out/"outlines.json",outlines(sheet,{n:q["p"] for n,q in figure.items()}))
     bad = [*cfg["problems"],*compare(sheet,figure,b,out,1.),*(f"{v}: the color of {n} is off, {s:.0%} of it is plainly another color" for v,e in tone.items() for n,(_,_,s) in e.items() if s>SHARE),
            *(f"the splats of {n} lie up to {d:.1f} px off its surface" for n,d in away.items() if d>rows[n]["spacing"])]
     save(out/"check.json",bad); print(f"DIFFERENCES: {len(bad)}",*bad,sep="\n")

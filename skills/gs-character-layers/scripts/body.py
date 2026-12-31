@@ -490,7 +490,7 @@ class Body(Plans):
             """Every row of one edge: as it is measured, and between two measured rows in straight lines. Above the first of them the section of the table goes on, in the median proportion measured along the face."""
             m = np.flatnonzero(np.isfinite(seen)); out = joined(ys,ys[m],seen[m])
             with np.errstate(divide="ignore",invalid="ignore"):
-                for i in m[:1]: out[:i] = axis[:i]+(usual-axis)[:i]*float(np.nanmedian((seen[m]-axis[m])/(usual[m]-axis[m])))
+                for i in m[:1]: out[:i] = axis[:i]+(usual-axis)[:i]*max(1.,float(np.nanmedian((seen[m]-axis[m])/(usual[m]-axis[m]))))
             return known_or(out,usual)
         def evened(q):
             """One edge without the steps of the pixels, over the width of a drawn line. Beyond both ends it goes on turned around them, so the first and the last row stay where they are."""

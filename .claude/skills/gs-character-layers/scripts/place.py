@@ -9,7 +9,7 @@ import shape
 import solid
 from names import base,together
 from parts import ACROSS,ALONG,Parts,SECTION,WORD,at_view,plane_at,known_or,paint,sampled
-from shapes import CLOTH
+from shapes import CHAIN,CLOTH
 from solid import fill_gaps,reaches,smooth
 
 
@@ -68,7 +68,7 @@ class Placer(Parts):
                 shows = np.zeros(len(p),bool)
                 for v,k in [q for v,_ in self.views_of(name) for q in self.views_of(n,[v])]:
                     t = self.tables.get(f"{v}/seen/{k}")
-                    if t is not None: x,y = self.sheet.place(v,p); shows |= sampled(t,np.floor(y).astype(int),np.floor(x).astype(int))
+                    if t is not None: x,y = self.sheet.place(v,p); near = self.toward(v)*(p[:,ACROSS[v]]-self.middle*(ACROSS[v]==2))>0; shows |= near&sampled(t,np.floor(y).astype(int),np.floor(x).astype(int))
                 keep |= np.isfinite(room)&~shows
             else: keep |= np.isfinite(room)
             out[n] = shape.held(self.values[n],keep&np.isin(self.bone_under(n,p),covers),np.maximum(room,0.))
@@ -221,14 +221,24 @@ class Placer(Parts):
 
     def outermost(self, view, chosen=lambda n: True):
         """How deep the nearest of the chosen parts lies at every pixel of a view, and which of them it is: 0 for none, or else its place in the list of names, from 1 on."""
-        names = [n for n in self.values if chosen(n)]; deep = np.stack([np.full(self.told("figure",view).shape,-np.inf),*(self.depth(n,view,self.toward(view)) for n in names)])
-        return deep.max(0)*self.toward(view),deep.argmax(0),names
+        names = [n for n in self.values if chosen(n)]; sign = self.toward(view); cache = getattr(self,"_depths",None)
+        if cache is None: cache = self._depths = {}
+        def get(n):
+            k = (n,view,sign)
+            if k not in cache: cache[k] = self.depth(n,view,sign)
+            return cache[k]
+        deep = np.stack([np.full(self.told("figure",view).shape,-np.inf),*(get(n) for n in names)])
+        return deep.max(0)*sign,deep.argmax(0),names
 
     def lies_under(self, name, view):
-        """Whether a built part can lie under this one: the body, and what is not drawn over it, holds nothing in the hand, and does not flare out beside it."""
-        r = self.role(name); me = self.sheet.id[name]-1
+        """Whether a built part can lie under this one: along its host chain and matching body chains, not drawn over it, holding nothing in the hand, and not flaring out beside it."""
+        r = self.role(name); me = self.sheet.id[name]-1; hosts = getattr(self,"plans",{}).get("hosts",{}); anc = set(); cur = hosts.get(name)
+        while cur and cur not in anc: anc.add(cur); cur = hosts.get(cur)
+        chains = {r["on"],*r["limbs"],*(c for h in anc if base(h) in self.roles for c in (self.role(h)["on"],*self.role(h)["limbs"]))}
         def under(k):
-            q = self.role(k); return k not in self.sheet.id or k!=name and q["shape"]!="separate" and (q["shape"]!="flare" or r.get("host")==base(k)) and not self.sheet.hides[view][self.sheet.id[k]-1,me]
+            if k in anc: return True
+            if k not in self.sheet.id: return CHAIN.get(base(k.removeprefix("body_")),"torso") in chains
+            q = self.role(k); return k!=name and ({q["on"],*q["limbs"]}&chains) and q["shape"]!="separate" and (q["shape"]!="flare" or r.get("host")==base(k)) and not self.sheet.hides[view][self.sheet.id[k]-1,me]
         return under
 
     def attached(self, name):

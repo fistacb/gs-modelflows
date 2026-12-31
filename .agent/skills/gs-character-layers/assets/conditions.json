@@ -1,464 +1,459 @@
 {
- "about": "Every comparison by size that decides which way the scripts go, by the reason why it is needed. None of them tells how a certain garment is made. checks.py refuses any other.",
- "reasons": {
-  "bounds": "inside of the picture, the rows or the list, or between the two ends of a stretch",
-  "enough": "the calculation needs that many values, or a value above zero, or it has no answer",
-  "side": "left or right, front or back, up or down",
-  "order": "which of two comes first, lies nearer, is larger or has more pixels",
-  "step": "a step of the calculation: the search goes on until it has met its end",
-  "published": "a threshold that the author of the model published, or one half for a model that answers yes or no",
-  "exact": "finer than what is measured can tell: the width of the drawn line, one answer of SAM 3, or the distance of two splats",
-  "half": "the surface of a part lies where a cell or a pixel is half full, by definition",
-  "between": "which of two measured values it is nearer to, or whether it lies above the level that was measured in this drawing",
-  "report": "only what is reported when the finished figure is compared with the drawing, or what a picture for people shows",
-  "assumed": "an assumption that was not measured: how far something reaches, in gaps, cells or shares of a measured size"
- },
- "conditions": {
-  "bounds": {
-   "body.py": {
-    "body_config": [
-     "g['y'][0] <= y <= g['y'][1]"
-    ],
-    "drawn_neck": [
-     "k <= last"
-    ],
-    "far_limbs": [
-     "{n + near, n + far} <= {*shapes}"
-    ],
-    "head": [
-     "W > 1",
-     "Y > top",
-     "ys < lips",
-     "ys > corner",
-     "ys > lobe"
-    ],
-    "limbs": [
-     "np.arange(len(room))[:, None] < self.joints['chin'][1]"
-    ],
-    "plain_neck": [
-     "l < a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) < r"
-    ],
-    "root_of_neck": [
-     "y < y[-1] - 0.5",
-     "y >= start"
-    ],
-    "roundness": [
-     "0 < s < 1",
-     "0 < u < 1",
-     "e['rows'][0] < low",
-     "e['rows'][1] > t"
-    ],
-    "rows": [
-     "{*q} <= {*self.joints}"
-    ],
-    "sections_of": [
-     "a > -far",
-     "b < far"
-    ],
-    "slope_of_shoulders": [
-     "y < start",
-     "y <= top",
-     "y_ < start"
-    ],
-    "sockets": [
-     "0 < s < 1",
-     "0 < u < 1"
-    ]
-   },
-   "branch.py": {
-    "strips": [
-     "min(rows[y][i][1], rows[y + 1][j][1]) > max(rows[y][i][0], rows[y + 1][j][0])"
-    ]
-   },
-   "gauge.py": {
-    "hair_and_skin": [
-     "nd.distance_transform_edt(eyes != i) < far"
-    ],
-    "hand": [
-     "np.diff(e) > 1",
-     "y <= fy[-1]",
-     "y >= fy[0]"
-    ],
-    "missing": [
-     "np.diff(q) > 1"
-    ],
-    "other_half": [
-     "sheet.owner[view] > 0"
-    ]
-   },
-   "infer.py": {
-    "figure_of": [
-     "y < len(o)"
-    ]
-   },
-   "relate.py": {
-    "describe": [
-     "{kind[m] for m in q} <= BODY"
-    ],
-    "level": [
-     "y >= a[0]"
-    ],
-    "table_of": [
-     "np.diff(ys) > 1"
-    ]
-   },
-   "review.py": {
-    "open_rows": [
-     "x < wide"
-    ]
-   }
+  "about": "Every comparison by size that decides which way the scripts go, by the reason why it is needed. None of them tells how a certain garment is made. checks.py refuses any other.",
+  "reasons": {
+    "bounds": "inside of the picture, the rows or the list, or between the two ends of a stretch",
+    "enough": "the calculation needs that many values, or a value above zero, or it has no answer",
+    "side": "left or right, front or back, up or down",
+    "order": "which of two comes first, lies nearer, is larger or has more pixels",
+    "step": "a step of the calculation: the search goes on until it has met its end",
+    "published": "a threshold that the author of the model published, or one half for a model that answers yes or no",
+    "exact": "finer than what is measured can tell: the width of the drawn line, one answer of SAM 3, or the distance of two splats",
+    "half": "the surface of a part lies where a cell or a pixel is half full, by definition",
+    "between": "which of two measured values it is nearer to, or whether it lies above the level that was measured in this drawing",
+    "report": "only what is reported when the finished figure is compared with the drawing, or what a picture for people shows",
+    "assumed": "an assumption that was not measured: how far something reaches, in gaps, cells or shares of a measured size"
   },
-  "enough": {
-   "body.py": {
-    "body_config": [
-     "whole(g) >= 3"
-    ],
-    "fit_body": [
-     "sum((np.isfinite(q[1]) for q in skeleton.outline(table, ['face'], 'side').values())) < 3"
-    ]
-   },
-   "gauge.py": {
-    "follow": [
-     "len(points) < 2"
-    ],
-    "one_feature": [
-     "len(q) < 2"
-    ]
-   },
-   "infer.py": {
-    "named": [
-     "len(set(names)) < len(names)"
-    ]
-   },
-   "joints.py": {
-    "complete": [
-     "points[k][2] > 0"
-    ]
-   },
-   "label.py": {
-    "name_views": [
-     "len(left) > 1"
-    ]
-   },
-   "relate.py": {
-    "describe": [
-     "len({q[:2] for q in segs}) < len(segs)"
-    ],
-    "hosts": [
-     "len(of) > 1"
-    ],
-    "level": [
-     "min(np.diff(a).min(), np.diff(b).min()) <= 0"
-    ]
-   }
-  },
-  "side": {
-   "body.py": {
-    "outward": [
-     "sign * ((q[-1][1] - q[-2][1]) * (e[0] - q[-2][0]) - (e[1] - q[-2][1]) * (q[-1][0] - q[-2][0])) <= 0"
-    ]
-   },
-   "place.py": {
-    "kept_wide": [
-     "ys >= top + (low - top + 1) // 2"
-    ],
-    "within": [
-     "np.median(first + last, 1) > top + low"
-    ]
-   },
-   "relate.py": {
-    "level": [
-     "near < 0"
-    ],
-    "split": [
-     "facing < 0"
-    ],
-    "table_of": [
-     "axes[v]['facing'] > 0"
-    ]
-   },
-   "rim.py": {
-    "heights": [
-     "tips[0] < tips[1]"
-    ]
-   }
-  },
-  "order": {
-   "body.py": {
-    "head": [
-     "ys >= brow"
-    ]
-   },
-   "draft.py": {
-    "regions": [
-     "2 * (owner == i + 1).sum() < k['mask'].sum()"
-    ]
-   },
-   "infer.py": {
-    "line_width": [
-     "past >= level[:4].argmin()"
-    ]
-   },
-   "joints.py": {
-    "nearer": [
-     "left < right"
-    ]
-   },
-   "label.py": {
-    "far_limbs": [
-     "nd.mean(far[nearest(far | rest)], lab, np.arange(c + 1)) > 0.5"
-    ]
-   },
-   "place.py": {
-    "free": [
-     "self.role(n)['layer'] > self.role(name)['layer']"
-    ]
-   },
-   "relate.py": {
-    "describe": [
-     "q[0] < q[1]"
-    ],
-    "hiding": [
-     "deep[i] > deep[j]",
-     "roles[m]['layer'] < at"
-    ]
-   },
-   "solid.py": {
-    "radius": [
-     "d >= nd.maximum_filter(d, 3) - 1e-06"
-    ]
-   }
-  },
-  "step": {
-   "body.py": {
-    "outward": [
-     "len(q) > 1"
-    ]
-   },
-   "mesh.py": {
-    "lay": [
-     "i + j < k",
-     "i + j < k - 1"
-    ],
-    "refine": [
-     "np.linalg.norm(rest['p'][e[..., 0]] - rest['p'][e[..., 1]], axis=-1) > size"
-    ]
-   }
-  },
-  "published": {
-   "draft.py": {
-    "regions": [
-     "firm(q) >= SURE",
-     "q['score'] >= SURE",
-     "same(k['mask'], m) >= SURE"
-    ],
-    "words": [
-     "s >= SAID"
-    ]
-   },
-   "label.py": {
-    "name_views": [
-     "get(best, *words) >= 0.35",
-     "get(k, 'no_humans') < 0.5"
-    ]
-   }
-  },
-  "exact": {
-   "assign.py": {
-    "areas": [
-     "np.linalg.norm(a[p] - a[q], axis=-1) <= 256 / BINS"
-    ],
-    "narrow": [
-     "far <= cell",
-     "nd.distance_transform_edt(np.pad(~rim, 1, constant_values=False))[1:-1, 1:-1] + 1 > cell"
-    ],
-    "owners": [
-     "away(o == k) > cell"
-    ]
-   },
-   "body.py": {
-    "body_room": [
-     "solid.signed(self.told('figure', view)) > self.gap"
-    ],
-    "sections_of": [
-     "got > self.step"
-    ]
-   },
-   "draft.py": {
-    "pieces": [
-     "size >= cell * cell"
-    ],
-    "regions": [
-     "nd.distance_transform_edt(np.pad(lab == j + 1, 1)).max() >= cell",
-     "nd.distance_transform_edt(np.pad(lab[s] == i + 1, 1)).max() < cell"
-    ]
-   },
-   "gauge.py": {
-    "beyond": [
-     "abs(last - first(last)) <= line"
-    ],
-    "face_colors": [
-     "deep <= line + 1",
-     "deep > line + 1"
-    ],
-    "hair_and_skin": [
-     "far > line"
-    ],
-    "nearest": [
-     "far(k) <= reach"
-    ]
-   },
-   "infer.py": {
-    "figure_of": [
-     "np.array([0.0, *(p['radius'] for p in told['pieces'])]) > cell"
-    ],
-    "line_width": [
-     "d <= k + 1",
-     "d > k"
-    ]
-   },
-   "joints.py": {
-    "drawn_wrists": [
-     "d < d[own].min() + 0.5"
-    ],
-    "raster": [
-     "q > 0.5"
-    ]
-   },
-   "measure.py": {
-    "closed": [
-     "deep < cell / 2"
-    ]
-   },
-   "place.py": {
-    "within": [
-     "np.hypot(q[:, 0] - np.interp(q[:, 1], ys, cx), q[:, 2] - np.interp(q[:, 1], ys, cz)) <= r.max(0)[form.toward(q, ys, cx, cz, count)] + self.step"
-    ]
-   },
-   "sheet.py": {
-    "further_in": [
-     "deep <= line",
-     "far <= line"
-    ],
-    "tint": [
-     "deep <= line"
-    ]
-   },
-   "solid.py": {
-    "opened": [
-     "2 * nd.distance_transform_edt(np.pad(mask, 1))[1:-1, 1:-1] >= width",
-     "nd.distance_transform_edt(~core) < width / 2"
-    ],
-    "radius": [
-     "(yy - y) ** 2 + (xx - x) ** 2 < r * r + 1"
-    ]
-   }
-  },
-  "half": {
-   "assign.py": {
-    "areas": [
-     "ink(image, solid_) <= 0.5"
-    ],
-    "beside_lines": [
-     "ink(image, solid_) > 0.5"
-    ],
-    "halfway": [
-     "t < 0.5"
-    ]
-   },
-   "gauge.py": {
-    "hair_and_skin": [
-     "across > 0.5"
-    ],
-    "other_half": [
-     "assign.ink(pic, sheet.owner[view] > 0) < 0.5"
-    ]
-   },
-   "infer.py": {
-    "figure_of": [
-     "assign.ink(pic, solid_) > 0.5"
-    ]
-   }
-  },
-  "between": {
-   "assign.py": {
-    "halfway": [
-     "np.linalg.norm(p - t[:, None] * n, axis=1) <= off[y, x] / 2"
-    ]
-   },
-   "gauge.py": {
-    "face_colors": [
-     "tone < (np.mean(usual) + np.median(tone[over & nd.binary_dilation(own, iterations=int(np.ceil(line)) + 1)])) / 2"
-    ],
-    "grooves": [
-     "ridge > split(ridge[own])"
-    ],
-    "hair_and_skin": [
-     "(a - one) @ (two - one) / ((two - one) @ (two - one)) > 0.5"
-    ],
-    "hand": [
-     "(cols - m[:, None]) * thumb > t"
-    ],
-    "iris": [
-     "col < (col.min() + hi) / 2"
-    ],
-    "marks": [
-     "off > split(off[m])"
-    ]
-   },
-   "infer.py": {
-    "line_width": [
-     "level > (np.median(level[5:]) + level[:4].min()) / 2"
-    ]
-   }
-  },
-  "report": {
-   "refit.py": {
-    "fit": [
-     "q > rows[n]['spacing'] / 2"
-    ]
-   },
-   "review.py": {
-    "bare_head": [
-     "p[:, 1] < y1 + 5",
-     "p[:, 1] > y0 - 5"
-    ],
-    "beside": [
-     "p[:, 1] < y1 + 5",
-     "p[:, 1] > y0 - 5"
-    ],
-    "check": [
-     "d > rows[n]['spacing']",
-     "s > SHARE"
-    ],
-    "colors": [
-     "d >= deep[r, c] - 1",
-     "inner > builder.line + 1",
-     "off > PLAIN"
-    ],
-    "compare": [
-     "away(g == kind[i]) > 2 * slack",
-     "size > limit"
-    ],
-    "seen_better": [
-     "abs(q['p'][:, INTO[view]] - deep[r, c]) <= 1",
-     "faces(q, o) > faces(q, view)",
-     "sheet.look(sheet.field(o, name), o, q['p']) > -1"
-    ]
-   }
-  },
-  "assumed": {
-   "body.py": {
-    "sections_in": [
-     "away <= 2 * half[:, None]",
-     "away <= half[:, None]"
-    ]
-   },
-   "gauge.py": {
-    "grooves": [
-     "n > 2 * nd.median(far, lab, same) + line"
-    ]
-   }
+  "conditions": {
+    "bounds": {
+      "body.py": {
+        "body_config": [
+          "g['y'][0] <= y <= g['y'][1]"
+        ],
+        "drawn_neck": [
+          "k <= last"
+        ],
+        "far_limbs": [
+          "{n + near, n + far} <= {*shapes}"
+        ],
+        "head": [
+          "W > 1",
+          "Y > top",
+          "ys < lips",
+          "ys > corner",
+          "ys > lobe"
+        ],
+        "limbs": [
+          "np.arange(len(room))[:, None] < self.joints['chin'][1]"
+        ],
+        "plain_neck": [
+          "l < a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) < r"
+        ],
+        "root_of_neck": [
+          "y < y[-1] - 0.5",
+          "y >= start"
+        ],
+        "roundness": [
+          "0 < s < 1",
+          "0 < u < 1",
+          "e['rows'][0] < low",
+          "e['rows'][1] > t"
+        ],
+        "rows": [
+          "{*q} <= {*self.joints}"
+        ],
+        "sections_of": [
+          "a > -far",
+          "b < far"
+        ],
+        "slope_of_shoulders": [
+          "y < start",
+          "y <= top",
+          "y_ < start"
+        ],
+        "sockets": [
+          "0 < s < 1",
+          "0 < u < 1"
+        ]
+      },
+      "branch.py": {
+        "strips": [
+          "min(rows[y][i][1], rows[y + 1][j][1]) > max(rows[y][i][0], rows[y + 1][j][0])"
+        ]
+      },
+      "gauge.py": {
+        "hair_and_skin": [
+          "nd.distance_transform_edt(eyes != i) < far"
+        ],
+        "hand": [
+          "np.diff(e) > 1",
+          "y <= fy[-1]",
+          "y >= fy[0]"
+        ],
+        "missing": [
+          "np.diff(q) > 1"
+        ],
+        "other_half": [
+          "sheet.owner[view] > 0"
+        ]
+      },
+      "infer.py": {
+        "figure_of": [
+          "y < len(o)"
+        ]
+      },
+      "relate.py": {
+        "describe": [
+          "{kind[m] for m in q} <= BODY"
+        ],
+        "level": [
+          "y >= a[0]"
+        ],
+        "table_of": [
+          "np.diff(ys) > 1"
+        ]
+      },
+      "review.py": {
+        "open_rows": [
+          "x < wide"
+        ]
+      }
+    },
+    "enough": {
+      "body.py": {
+        "body_config": [
+          "whole(g) >= 3"
+        ],
+        "fit_body": [
+          "sum((np.isfinite(q[1]) for q in skeleton.outline(table, ['face'], 'side').values())) < 3"
+        ]
+      },
+      "gauge.py": {
+        "follow": [
+          "len(points) < 2"
+        ],
+        "one_feature": [
+          "len(q) < 2"
+        ]
+      },
+      "infer.py": {
+        "named": [
+          "len(set(names)) < len(names)"
+        ]
+      },
+      "joints.py": {
+        "complete": [
+          "points[k][2] > 0"
+        ]
+      },
+      "label.py": {
+        "name_views": [
+          "len(left) > 1"
+        ]
+      },
+      "relate.py": {
+        "describe": [
+          "len({q[:2] for q in segs}) < len(segs)"
+        ],
+        "hosts": [
+          "len(of) > 1"
+        ],
+        "level": [
+          "min(np.diff(a).min(), np.diff(b).min()) <= 0"
+        ]
+      }
+    },
+    "side": {
+      "body.py": {
+        "outward": [
+          "sign * ((q[-1][1] - q[-2][1]) * (e[0] - q[-2][0]) - (e[1] - q[-2][1]) * (q[-1][0] - q[-2][0])) <= 0"
+        ]
+      },
+      "place.py": {
+        "kept_wide": [
+          "ys >= top + (low - top + 1) // 2"
+        ],
+        "within": [
+          "np.median(first + last, 1) > top + low"
+        ]
+      },
+      "relate.py": {
+        "level": [
+          "near < 0"
+        ],
+        "split": [
+          "facing < 0"
+        ],
+        "table_of": [
+          "axes[v]['facing'] > 0"
+        ]
+      },
+      "rim.py": {
+        "heights": [
+          "tips[0] < tips[1]"
+        ]
+      }
+    },
+    "order": {
+      "body.py": {
+        "head": [
+          "ys >= brow"
+        ]
+      },
+      "draft.py": {
+        "regions": [
+          "2 * (owner == i + 1).sum() < k['mask'].sum()"
+        ]
+      },
+      "infer.py": {
+        "line_width": [
+          "past >= level[:4].argmin()"
+        ]
+      },
+      "joints.py": {
+        "nearer": [
+          "left < right"
+        ]
+      },
+      "label.py": {
+        "far_limbs": [
+          "nd.mean(far[nearest(far | rest)], lab, np.arange(c + 1)) > 0.5"
+        ]
+      },
+      "place.py": {
+        "free": [
+          "self.role(n)['layer'] > self.role(name)['layer']"
+        ]
+      },
+      "relate.py": {
+        "describe": [
+          "q[0] < q[1]"
+        ],
+        "hiding": [
+          "deep[i] > deep[j]",
+          "roles[m]['layer'] < at"
+        ]
+      },
+      "solid.py": {
+        "radius": [
+          "d >= nd.maximum_filter(d, 3) - 1e-06"
+        ]
+      }
+    },
+    "step": {
+      "body.py": {
+        "outward": [
+          "len(q) > 1"
+        ]
+      },
+      "mesh.py": {
+        "lay": [
+          "i + j < k",
+          "i + j < k - 1"
+        ],
+        "refine": [
+          "np.linalg.norm(rest['p'][e[..., 0]] - rest['p'][e[..., 1]], axis=-1) > size"
+        ]
+      }
+    },
+    "published": {
+      "draft.py": {
+        "regions": [
+          "firm(q) >= SURE",
+          "q['score'] >= SURE",
+          "same(k['mask'], m) >= SURE"
+        ],
+        "words": [
+          "s >= SAID"
+        ]
+      },
+      "label.py": {
+        "name_views": [
+          "get(best, *words) >= 0.35",
+          "get(k, 'no_humans') < 0.5"
+        ]
+      }
+    },
+    "exact": {
+      "assign.py": {
+        "areas": [
+          "np.linalg.norm(a[p] - a[q], axis=-1) <= 256 / BINS"
+        ],
+        "narrow": [
+          "far <= cell",
+          "nd.distance_transform_edt(np.pad(~rim, 1, constant_values=False))[1:-1, 1:-1] + 1 > cell"
+        ],
+        "owners": [
+          "away(o == k) > cell"
+        ]
+      },
+      "body.py": {
+        "body_room": [
+          "solid.signed(self.told('figure', view)) > self.gap"
+        ],
+        "sections_of": [
+          "got > self.step"
+        ]
+      },
+      "draft.py": {
+        "pieces": [
+          "size >= cell * cell"
+        ],
+        "regions": [
+          "nd.distance_transform_edt(np.pad(lab == j + 1, 1)).max() >= cell",
+          "nd.distance_transform_edt(np.pad(lab[s] == i + 1, 1)).max() < cell"
+        ]
+      },
+      "gauge.py": {
+        "beyond": [
+          "abs(last - first(last)) <= line"
+        ],
+        "face_colors": [
+          "deep <= line + 1",
+          "deep > line + 1"
+        ],
+        "hair_and_skin": [
+          "far > line"
+        ],
+        "nearest": [
+          "far(k) <= reach"
+        ]
+      },
+      "infer.py": {
+        "figure_of": [
+          "np.array([0.0, *(p['radius'] for p in told['pieces'])]) > cell"
+        ],
+        "line_width": [
+          "d <= k + 1",
+          "d > k"
+        ]
+      },
+      "joints.py": {
+        "drawn_wrists": [
+          "d < d[own].min() + 0.5"
+        ],
+        "raster": [
+          "q > 0.5"
+        ]
+      },
+      "place.py": {
+        "within": [
+          "np.hypot(q[:, 0] - np.interp(q[:, 1], ys, cx), q[:, 2] - np.interp(q[:, 1], ys, cz)) <= r.max(0)[form.toward(q, ys, cx, cz, count)] + self.step"
+        ]
+      },
+      "sheet.py": {
+        "further_in": [
+          "deep <= line",
+          "far <= line"
+        ],
+        "tint": [
+          "deep <= line"
+        ]
+      },
+      "solid.py": {
+        "opened": [
+          "2 * nd.distance_transform_edt(np.pad(mask, 1))[1:-1, 1:-1] >= width",
+          "nd.distance_transform_edt(~core) < width / 2"
+        ],
+        "radius": [
+          "(yy - y) ** 2 + (xx - x) ** 2 < r * r + 1"
+        ]
+      }
+    },
+    "half": {
+      "assign.py": {
+        "areas": [
+          "ink(image, solid_) <= 0.5"
+        ],
+        "beside_lines": [
+          "ink(image, solid_) > 0.5"
+        ],
+        "halfway": [
+          "t < 0.5"
+        ]
+      },
+      "gauge.py": {
+        "hair_and_skin": [
+          "across > 0.5"
+        ],
+        "other_half": [
+          "assign.ink(pic, sheet.owner[view] > 0) < 0.5"
+        ]
+      },
+      "infer.py": {
+        "figure_of": [
+          "assign.ink(pic, solid_) > 0.5"
+        ]
+      }
+    },
+    "between": {
+      "assign.py": {
+        "halfway": [
+          "np.linalg.norm(p - t[:, None] * n, axis=1) <= off[y, x] / 2"
+        ]
+      },
+      "gauge.py": {
+        "face_colors": [
+          "tone < (np.mean(usual) + np.median(tone[over & nd.binary_dilation(own, iterations=int(np.ceil(line)) + 1)])) / 2"
+        ],
+        "grooves": [
+          "ridge > split(ridge[own])"
+        ],
+        "hair_and_skin": [
+          "(a - one) @ (two - one) / ((two - one) @ (two - one)) > 0.5"
+        ],
+        "hand": [
+          "(cols - m[:, None]) * thumb > t"
+        ],
+        "iris": [
+          "col < (col.min() + hi) / 2"
+        ],
+        "marks": [
+          "off > split(off[m])"
+        ]
+      },
+      "infer.py": {
+        "line_width": [
+          "level > (np.median(level[5:]) + level[:4].min()) / 2"
+        ]
+      }
+    },
+    "report": {
+      "refit.py": {
+        "fit": [
+          "q > rows[n]['spacing'] / 2"
+        ]
+      },
+      "review.py": {
+        "bare_head": [
+          "p[:, 1] < y1 + 5",
+          "p[:, 1] > y0 - 5"
+        ],
+        "beside": [
+          "p[:, 1] < y1 + 5",
+          "p[:, 1] > y0 - 5"
+        ],
+        "check": [
+          "d > rows[n]['spacing']",
+          "s > SHARE"
+        ],
+        "colors": [
+          "d >= deep[r, c] - 1",
+          "inner > builder.line + 1",
+          "off > PLAIN"
+        ],
+        "compare": [
+          "away(g == kind[i]) > 2 * slack",
+          "size > limit"
+        ],
+        "seen_better": [
+          "abs(q['p'][:, INTO[view]] - deep[r, c]) <= 1",
+          "faces(q, o) > faces(q, view)",
+          "sheet.look(sheet.field(o, name), o, q['p']) > -1"
+        ]
+      }
+    },
+    "assumed": {
+      "body.py": {
+        "sections_in": [
+          "away <= 2 * half[:, None]",
+          "away <= half[:, None]"
+        ]
+      },
+      "gauge.py": {
+        "grooves": [
+          "n > 2 * nd.median(far, lab, same) + line"
+        ]
+      }
+    }
   }
- }
 }

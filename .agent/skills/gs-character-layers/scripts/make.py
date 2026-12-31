@@ -3,7 +3,7 @@
 python make.py measure WORK      Reads WORK/sheet.png, writes WORK/measured: the numbered regions and pieces for the agent, who then writes WORK/parts.json and WORK/relations.json.
 python make.py infer WORK        Reads WORK/measured, WORK/parts.json and WORK/relations.json, writes WORK/inferred.
 python make.py place WORK        Reads WORK/inferred, writes WORK/placed.
-python make.py build WORK OUT    Makes the surfaces from WORK/placed, writes WORK/surface, lays the splats on them, assembles them and draws them beside the drawing.
+python make.py build WORK OUT    Lays the splats directly from WORK/placed, assembles them and draws them beside the drawing.
 python make.py fit SOURCE WEARER OUT   Makes the clothes of one WORK for the body of another and builds them.
 Clothes are changed with gs-character-rig: wardrobe.py dress, on OUT/set.
 
@@ -19,11 +19,9 @@ sys.path[:0] = [str(HERE.parents[2]),str(HERE),str(HERE.parents[1]/"gs-character
 import build
 import infer
 import measure
-import refit
 import review
 import schema
 import settle
-import surface
 from schema import read,save
 
 def result(folder):
@@ -56,7 +54,7 @@ def attempt(work, out, sheet):
     rows = read(log); n = 1+sum(q["sheet"]==sheet for q in rows); rows.append(dict(sheet=sheet,number=n,work=work.name,out=str(out))); save(log,rows); save(out/"attempt.json",rows[-1]); print("generation",n,"of this drawing")
 
 
-def lay(work, out, step): schema.surfaced(work/"surface"); print(build.build(work,out,step))
+def lay(work, out, step): print(build.build(work,out,step))
 
 
 if __name__=="__main__":
@@ -70,7 +68,7 @@ if __name__=="__main__":
     p.add_argument("--comfy",type=folder,default=env("GS_COMFYUI_DIR")); p.add_argument("--comfy-python",default=env("GS_COMFYUI_PYTHON")); p.add_argument("--pose",type=folder,default=env("GS_POSE_DIR"))
     command("infer",lambda a: run(a.work,"inferred",hashlib.sha256((a.work/"measured/sheet.png").read_bytes()).hexdigest(),infer.infer),"work")
     command("place",lambda a: run(a.work,"placed",current(a.work,"inferred"),settle.settle),"work")
-    command("build",lambda a: ((sheet := current(a.work,"placed")),surface.build(a.work),lay(a.work,a.out,a.step),attempt(a.work,a.out,sheet),review.check(a.work,a.out)),"work","out").add_argument("--step",type=float,help="lay at most one splat per cell of this many pixels. Without it every settled place gets one")
-    p = command("fit",lambda a: (current(a.source,"placed"),current(a.wearer,"placed"),surface.build(a.source),surface.build(a.wearer),refit.fit(a.source,a.wearer,a.out,a.units,a.keep),lay(a.out,a.out/"out",None),review.from_above(a.out/"out/full/static.ply",a.out/"out/preview.png")),"source","wearer","out") # WORK of the character whose clothes are taken, WORK of the one that puts them on.
+    command("build",lambda a: ((sheet := current(a.work,"placed")),lay(a.work,a.out,a.step),attempt(a.work,a.out,sheet),review.check(a.work,a.out)),"work","out").add_argument("--step",type=float,help="lay at most one splat per cell of this many pixels. Without it every settled place gets one")
+    p = command("fit",lambda a: (current(a.source,"placed"),current(a.wearer,"placed"),__import__("refit").fit(a.source,a.wearer,a.out,a.units,a.keep),lay(a.out,a.out/"out",None),review.from_above(a.out/"out/full/static.ply",a.out/"out/preview.png")),"source","wearer","out") # WORK of the character whose clothes are taken, WORK of the one that puts them on.
     p.add_argument("--units",nargs="*",default=[],help="which units to take. Without it all"); p.add_argument("--keep",nargs="*",default=[],help="which units of the wearer stay on, such as the hair")
     a = cli.parse_args(); a.do(a)

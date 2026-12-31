@@ -289,8 +289,7 @@ class Ends(unittest.TestCase):
         """The surface of what lies around that axis, between its two lines."""
         import form
         import shape
-        import surface
-        r = f["radius"]; start,way = shape.rays(f["ys"],f["cx"],f["cz"],r.shape[1]); p = (start+way*r[...,None]).reshape(-1,3); keep = np.minimum(p[:,1]-form.line_at(f,"begin",p),form.line_at(f,"end",p)-p[:,1]).reshape(r.shape); return surface.made(shape.sheet(f["ys"],f["cx"],f["cz"],r,0.,keep),1.)
+        r = f["radius"]; start,way = shape.rays(f["ys"],f["cx"],f["cz"],r.shape[1]); p = (start+way*r[...,None]).reshape(-1,3); keep = np.minimum(p[:,1]-form.line_at(f,"begin",p),form.line_at(f,"end",p)-p[:,1]).reshape(r.shape); q = shape.sheet(f["ys"],f["cx"],f["cz"],r,0.,keep); pts = shape.sample(q,1.); return dict(p=pts,n=shape.normal(q,pts))
 
     def test_a_narrow_place_is_not_the_end(self):
         """Wide, narrow, and wide again, like a boot with a cuff. In the outer columns paper shows between the two wide places."""
@@ -307,10 +306,10 @@ class Ends(unittest.TestCase):
         slant = (x,80-x/2); f["end"]["front"] = f["end"]["back"] = slant; self.assertTrue(np.allclose(form.line_at(f,"end",np.array([[-20.,60.,20.],[20.,60.,20.]])),[90,70])) # A real slant stays.
 
     def test_what_goes_around_an_axis_faces_outward(self):
-        """Its directions, and the order of the corners of its triangles, both point away from the axis."""
-        import mesh
+        """Its outward directions point away from the axis."""
+        import solid
         f = self.pipe(); m = self.cut(f); away = m["p"]*[1,0,1]-np.stack([np.interp(m["p"][:,1],f["ys"],f["cx"]),0*m["p"][:,0],np.interp(m["p"][:,1],f["ys"],f["cz"])],1)
-        for n in (m["n"],mesh.facing(m["p"],m["f"])): self.assertGreater((n*mesh.unit(away)).sum(1).min(),.9)
+        self.assertGreater((m["n"]*solid.unit(away)).sum(1).min(),.9)
 
     def test_what_is_held_between_two_parts_ends_with_the_one_it_is_wound_around(self):
         import form
@@ -344,8 +343,8 @@ class Around(unittest.TestCase):
         b.plans = q.plans(getattr(b,"hosts",{}))
 
     def surface_of(self, b, name):
-        import surface
-        return surface.made(b.values[name],b.step)
+        import shape
+        q = b.values[name]; p = shape.sample(q,b.step); return dict(p=p,n=shape.normal(q,p))
 
     def placer(self, solids, name, role, rows, edges=(), kind="place.Placer"):
         """solids: {name: sides}. edges: {(view, name): (first row, last row, one end, other end)}, what is measured of a part. In all other rows its ends are hidden. kind: the class it is of."""
@@ -502,11 +501,10 @@ class Around(unittest.TestCase):
     def test_a_plate_goes_on_outward_over_what_reaches_out_below_it(self):
         """Hair reaches out further than the ring that the plate grows from, and the side view shows the plate bulged. In every direction the plate goes on from its ring to its rim without turning back, and it lies outside of the hair and the air around that."""
         import shape
-        import surface
         h = np.linspace(-np.pi,np.pi,721)[:-1]; ring = lambda r,y: np.stack([r*np.cos(h),0*h+y,r*np.sin(h)],-1); hold = [shape.known(self.solid(*k),1.) for k in ((-34,34,52,90,-30,30),(-8,8,52,90,-44,44))]; z = np.arange(-60.,61.)
         q = shape.plate(ring(20,50.),np.zeros(3),ring(60,66.),(z,66-20*np.sqrt(np.clip(1-(z/60)**2,0,1))),(z,np.full(len(z),40.)),2.,2.,1.,hold,2.)
         far = np.linalg.norm(shape.cloth(q,.5)[...,[0,2]],axis=-1); self.assertLess((np.maximum.accumulate(far,0)-far).max(),1.)
-        p = surface.made(q,1.)["p"]; self.assertGreater(min(shape.out(k,p).min() for k in hold),2.-1.)
+        p = shape.sample(q,1.); self.assertGreater(min(shape.out(k,p).min() for k in hold),2.-1.)
 
     def crown(self, tip, under):
         """A placer that has built a closed shape, 40 wide, with a foot that lies at 30 in front and at 50 behind. tip: whether a tip hangs beside it. under: the sides of what it sits on."""
@@ -577,8 +575,9 @@ class Around(unittest.TestCase):
         from scipy.spatial import cKDTree
         b,bare = self.hatted("hair","hat","brim"),self.hatted("hat","brim"); p = self.surface_of(b,"hair")["p"]; far = np.hypot(p[:,0],p[:,2]); self.assertGreater(p[far<14][:,1].min(),14.); self.assertGreater((p[:,1]-40-np.maximum(far-16,0)*2/3)[(far>18)&(far<33)].min(),0.)
         for k in abs(p[(p[:,1]>26)&(p[:,1]<50)][:,[0,2]]).max(0): self.assertAlmostEqual(k,8+b.gap_of("hair"),delta=b.step) # The head is 8 wide to each side.
+        import shape
         for n in ("hat","brim"):
-            q,k = (self.surface_of(e,n) for e in (b,bare)); off = lambda e,f: cKDTree(mesh.refine({i:f[i] for i in "pnf"},b.step/4)["p"]).query(e["p"][np.hypot(e["p"][:,0],e["p"][:,2])>dict(hat=0,brim=18)[n]])[0].max(); self.assertLess(max(off(q,k),off(k,q)),b.step,n)
+            q,k = (e.values[n] for e in (b,bare)); off = lambda e,f: cKDTree(shape.sample(f,b.step/4)).query(shape.sample(e,b.step)[np.hypot(shape.sample(e,b.step)[:,0],shape.sample(e,b.step)[:,2])>dict(hat=0,brim=18)[n]])[0].max(); self.assertLess(max(off(q,k),off(k,q)),b.step,n)
 
     def test_only_what_lies_before_the_root_is_not_under_the_plate(self):
         """Three places of the hair come to pixels that show hair. The first lies before the middle of the root in front, the last one at the side. The second shares a pixel with each of them and lies behind the middle in both views, so it alone stays."""
@@ -663,7 +662,7 @@ class Stages(unittest.TestCase):
         """Stages hand over files, not functions: none imports a script of another one, also not inside of a function. What several of them need lies in the shared scripts.
         The measurement does not read the answers of the agent. Only the inference knows the pictures and which part every pixel shows. Neither the placement nor the generation reads them, and the placement makes no surface."""
         import ast
-        stages = dict(measure="measure draft figures landmarks sam3_words tags",infer="infer agent sheet gauge joints relate body skeleton rim",place="settle place",build="surface build color",check="review",refit="refit"); stage = {n:k for k,q in stages.items() for n in q.split()}
+        stages = dict(measure="measure draft figures landmarks sam3_words tags",infer="infer agent sheet gauge joints relate body skeleton rim",place="settle place",build="build color",check="review",refit="refit"); stage = {n:k for k,q in stages.items() for n in q.split()}
         allowed = {("review","sheet")} # The check reads the drawing again.
         bad = [f"{n} ({k}) imports {m} ({stage[m]})" for n,k in stage.items() for m in sorted(self.imported(n+".py")) if m in stage and stage[m]!=k and (n,m) not in allowed]
         def named(name): q = [*ast.walk(self.tree(name))]; return {n.attr for n in q if isinstance(n,ast.Attribute)}|{k for n in q if isinstance(n,ast.Constant) and isinstance(n.value,str) for k in n.value.split("/")}|self.imported(name) # A name inside of a sentence does not count.
@@ -766,7 +765,7 @@ class Stages(unittest.TestCase):
         import draft
         import infer
         import measure
-        h,w = regions.shape; ids = [f"r{i}" for i in range(1,regions.max()+1)]; cell = draft.cell_of((w,h)); paint = (image<250).any(-1); solid = measure.closed(paint,cell); piece,rows = draft.pieces(image,regions,solid,cell,ids)
+        h,w = regions.shape; ids = [f"r{i}" for i in range(1,regions.max()+1)]; cell = draft.cell_of((w,h)); paint = (image<250).any(-1); solid = paint; piece,rows = draft.pieces(image,regions,solid,cell,ids)
         return infer.figure_of(dict(region=regions,piece=piece,drawn=paint,solid=solid,image=image),dict(cell=cell,pieces=rows),ids,dict(crop=[0,0,w,h],box=[0,0,w,h]),view,parts,parts,{q["id"]:q["id"] for q in parts},h,h)
 
     def test_the_number_of_a_piece_counts_more_than_that_of_its_region(self):

@@ -50,15 +50,6 @@ def kept(path):
     with np.load(path) as z: return json.loads(str(z["told"]),object_hook=lambda q: z[str(q[""])][()] if {*q}=={""} else q)
 
 
-def surfaces(work, names):
-    """The surface of every one of these parts."""
-    with np.load(work/"surface/surfaces.npz") as z: return {n:{k:z[f"{n}/{k}"].astype(np.result_type(t,np.int64)) for k,t in SURFACE.items()} for n in names}
-
-
-def save_surfaces(work, made):
-    out = work/"surface"; out.mkdir(exist_ok=True); np.savez(out/"surfaces.npz",**{f"{n}/{k}":q[k].astype(t) for n,q in made.items() for k,t in SURFACE.items()})
-
-
 def there(name, names):
     """This name if there is such a part, or else None."""
     return next(iter({name}&{*names}),None)
@@ -91,16 +82,3 @@ def inferred(folder):
                 if i==0: continue
                 n = names[int(i)-1]; bad += [f"{v}/{k}/{n}" for k,need in NEEDED.items() if table[stem(n)]["shape"] in need and f"{v}/{k}/{n}" not in have]
     if bad: raise Broken("inferred/ is not complete: "+", ".join(bad))
-
-
-def surfaced(folder):
-    """Before the splats are laid: every surface is whole, with a direction and a color for every point."""
-    bad = []
-    with np.load(Path(folder)/"surfaces.npz") as z:
-        for n in sorted({k.rsplit("/",1)[0] for k in z.files}):
-            q = {k:z[f"{n}/{k}"] for k in ("p","n","f","rgb") if f"{n}/{k}" in z.files}
-            if len(q)<4: bad.append(f"{n}: only {', '.join(q)}"); continue
-            if not len(q["p"])==len(q["n"])==len(q["rgb"]): bad.append(f"{n}: points, directions and colors do not match")
-            if not all(np.isfinite(q[k]).all() for k in ("p","n","rgb")): bad.append(f"{n}: a value is missing")
-            if len(q["f"]) and q["f"].max()>=len(q["p"]): bad.append(f"{n}: a face names a point that is not there")
-    if bad: raise Broken("surface/ is not complete: "+"; ".join(bad))

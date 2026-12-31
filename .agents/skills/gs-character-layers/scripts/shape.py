@@ -219,7 +219,7 @@ def laid(q, held, pad, sign, line, step):
     """A field that lies on other parts. Its back stays where it is, and its front comes out of them and the air around them. sign: the side of its view on which it is seen. step: how far apart the places on the other parts lie."""
     on = q["edge"]>0; back = nearest(sign*q["mid"]-q["half"],on); p = (places_of(held)-q["move"])@q["turn"]; rho = air(pad,step)
     ys,xs = np.nonzero(on); i,j = place(q["view"],q["origin"],q["facing"],p); m = (i>=ys.min()-rho-2)&(i<=ys.max()+rho+2)&(j>=xs.min()-rho-2)&(j<=xs.max()+rho+2)
-    need = np.maximum(back,above(on.shape,i[m],j[m],sign*p[m,solid.INTO[q["view"]]],rho)); front = np.maximum(back+2*q["half"],covering(nearest(need,on),line,False)); return dict(q,mid=sign*(front+back)/2,half=(front-back)/2)
+    need = np.maximum(back,above(on.shape,i[m],j[m],sign*p[m,solid.INTO[q["view"]]],rho)); front = np.maximum(back+2*q["half"],covering(nearest(need,on),line,False)); return dict(q,mid=sign*(front-q["half"]))
 
 
 def mirrored(q, across):
@@ -334,9 +334,11 @@ def across(a, b, size):
 
 
 def on_sheet(q, size):
-    """The outer side, the inner one where it has one, and what lies between them, or between the outer side and the axis, where it ends."""
-    i,j = sheet_net(q,size); p,on = sheet_at(q,*(k.ravel() for k in np.meshgrid(i,j,indexing="ij"))); shape = q["radius"].shape; keep = lambda i,j: read(q["keep"],corners(shape,i,j,True))[0]
-    ends = np.stack(np.meshgrid(i[[0,-1]],j,indexing="ij")).reshape(2,-1); ends = ends[:,keep(*ends)>=0]; j = np.r_[j,shape[1]]; ends = np.hstack([ends,ending(keep(*np.meshgrid(i,j,indexing="ij")),i,j)]); return np.vstack([p[on],across(*sheet_at(q,*ends)[0],size)])
+    """The outer side, the inner one where it has one, and what lies between them where it ends."""
+    i,j = sheet_net(q,size); p,on = sheet_at(q,*(k.ravel() for k in np.meshgrid(i,j,indexing="ij")))
+    if not (q["inner"]>0).any(): return p[on]
+    shape = q["radius"].shape; keep = lambda i,j: read(q["keep"],corners(shape,i,j,True))[0]
+    ends = np.stack(np.meshgrid(i[[0,-1]],j,indexing="ij")).reshape(2,-1); ends = ends[:,keep(*ends)>0]; j = np.r_[j,shape[1]]; ends = np.hstack([ends,ending(keep(*np.meshgrid(i,j,indexing="ij")),i,j)]); return np.vstack([p[on],across(*sheet_at(q,*ends)[0],size)])
 
 
 def between(x, long, size):
@@ -353,7 +355,7 @@ def sheet_net(q, size):
 def sheet_at(q, i, j):
     """The places of the outer and of the inner side at these rows and columns of the tables, and which of them there are."""
     rows,count = q["radius"].shape; at = corners((rows,count),i,j,True); t = j*2*np.pi/count; y,cx,cz = (np.interp(i,np.arange(rows),q[k]) for k in ("ys","cx","cz")); outer,inner,keep = (read(q[k],at)[0] for k in ("radius","inner","keep"))
-    return np.stack([np.stack([cx+r*np.sin(t),y,cz+r*np.cos(t)],-1) for r in (outer,inner)]),np.stack([keep>=0,(keep>=0)&(inner>0)])
+    return np.stack([np.stack([cx+r*np.sin(t),y,cz+r*np.cos(t)],-1) for r in (outer,inner)]),np.stack([keep>0,(keep>0)&(inner>0)])
 
 
 def on_plate(q, size):
@@ -463,3 +465,10 @@ SAMPLES = dict(sheet=on_sheet,plate=on_plate,field=on_field,limb=on_limb,head=on
 def sample(q, size):
     """Places on the surface of a part, about size apart, for whoever has to know where it lies or how wide it is."""
     return SAMPLES[q["kind"]](q,size)
+
+
+def normal(q, p):
+    """Outward unit direction of the surface at places p, from the gradient of out."""
+    h = 1e-2
+    if q["kind"]=="sheet" and not (q["inner"]>0).any(): q = dict(q,keep=np.full_like(q["keep"],FAR)); p = np.c_[p[:,0],np.clip(p[:,1],q["ys"][0]+h,q["ys"][-1]-h),p[:,2]]
+    return solid.unit(np.stack([out(q,p+h*k)-out(q,p-h*k) for k in np.eye(3)],-1))

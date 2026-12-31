@@ -19,11 +19,6 @@ def call(python, script, *args, paths=()):
     subprocess.run([str(python),str(HERE/script),*map(str,args)],check=True,env=env)
 
 
-def closed(solid_, cell):
-    """A glint as light as the paper is no gap. What the figure encloses and is thinner than one answer of SAM 3 is drawn."""
-    lab,c = nd.label(np.pad(~solid_,1,constant_values=True)); deep = nd.maximum(nd.distance_transform_edt(np.pad(lab>0,1))[1:-1,1:-1],lab,np.arange(c+1)); thin = deep<cell/2; thin[[0,lab[0,0]]] = False; return solid_|thin[lab][1:-1,1:-1]
-
-
 def measure(work, comfy, python, pose, device):
     """Asks the local models about the drawing, numbers the regions they tell, and cuts these into pieces."""
     extra = sorted({q.name for q in work.iterdir()}-{"sheet.png","measured"})
@@ -56,7 +51,7 @@ def divide(out):
     """Cuts the regions of every figure into pieces of one color and measures these. Writes pieces.npz, pieces.json, and the pictures the agent looks at: one of every figure with its regions, and one of every region with its pieces."""
     im = Image.open(out/"sheet.png").convert("RGB"); fg,_,_ = figures.foreground(im); cfg,info = read(out/"figures.json"),read(out/"regions.json"); told,tables = {},{}
     for k in cfg["figures"]:
-        l,t,r,b = cfg[k]["crop"]; pic = im.crop((l,t,r,b)); drawn = fg[t:b,l:r]; cell = draft.cell_of(pic.size); solid = closed(drawn,cell); ids = [q["id"] for q in info["regions"][k]]
+        l,t,r,b = cfg[k]["crop"]; pic = im.crop((l,t,r,b)); drawn = fg[t:b,l:r]; cell = draft.cell_of(pic.size); solid = drawn; ids = [q["id"] for q in info["regions"][k]]
         with np.load(out/f"{k}.npz") as z: owner = z["owner"]
         piece,rows = draft.pieces(pic,owner,solid,cell,ids); told[k] = dict(cell=cell,pieces=rows); tables.update({f"{k}/{n}":q for n,q in dict(region=owner,piece=piece,drawn=drawn,solid=solid,image=np.asarray(pic)).items()})
         draft.picture(pic,owner,ids,out/f"{k}.png")
