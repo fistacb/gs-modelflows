@@ -6,9 +6,9 @@ import numpy as np
 from scipy import ndimage as nd
 import solid
 from agent import HANDS
-from joints import bones,nearest
-from names import SIDES,SUFFIX,base,further_in,twin
-from shapes import AROUND,BARE,BODY,BONES,FIXED,HOME,LIMB,PARTED,RESTS
+from joints import LIMBS,bones,nearest
+from names import SIDES,SUFFIX,base,further_in,together,twin
+from shapes import AROUND,BARE,BODY,BONES,CHAIN,FALLS,FIXED,HANGS,HOME,JOINED,LIMB,PARTED,RESTS,onward
 
 SEEN = "measured with the joints of the pose model"
 
@@ -60,6 +60,7 @@ def describe(parts, seen, points, relations=None):
                 x,y = np.linspace(s[2],s[3],int(np.linalg.norm(s[3]-s[2]))+2).astype(int).T; runs[n][c,k] = free[np.clip(y,0,len(free)-1),np.clip(x,0,free.shape[1]-1)].any()
         runs[n] = {q:chains[q[0]][q[1]] for q,inside in runs[n].items() if inside}
     through = {n:{c for c,_ in runs[n]} for n in names}
+    bone = {(c,k):b+s for c,segs in chains.items() for k,(s,b) in zip(range(len(segs)),((s,b) for s in (("",),SUFFIX)[c in paired] for b in (BONES[c] or (c,))[:len(segs)//(1+(c in paired))]))} # The name of every line between two joints. The head has only one.
     for n in names:
         if not front[n].any() and kind[n] not in {*HOME,"separate","strand"}: on[n] = "torso" # The front does not show it, so no bone tells.
         if kind[n]=="wrap": on[n] = next(iter({"torso"}&through[n]),on[n]) # The trunk carries it wherever it runs through it.
@@ -106,9 +107,30 @@ def describe(parts, seen, points, relations=None):
         r["limbs"] = [c for c in r["limbs"] if c==on[n] or c not in {on[m] for m in r["unsure"]}]; inner = np.isin(shown,[names.index(m)+1 for m in further_in(n,out)])
         # Its upper end is that of the limb that carries it, not of the others that it covers.
         r["from"] = min((s for (c,_),s in runs[n].items() if c in r["limbs"] and c==on[n]),key=lambda s:s[2][1],default=[""])[0]; r["to"] = max((s for (c,_),s in runs[n].items() if c in r["limbs"]),key=lambda s:s[3][1],default=[""]*2)[1]
+        # The bones that it covers: those that run through it, and the one that most of it lies nearest to, as a hat lies above the line of the head. What covers one of a pair covers the other. What covers a leg or the head goes on to the trunk.
+        onto = r["limbs"] or [on[n]]; lines = {(on[n],i):[s] for i,s in enumerate(chains.get(on[n],()))}; over = {bone[q] for q in {q for q in runs[n] if q[0] in onto}|{nearest(front[n],q) for q in [lines] if q}}
+        over |= {twin(b) for b in over if r["paired"]}|{b for c in onward(onto,HANGS,FALLS)-{*onto} for b in BONES[c]}; over |= {k+b.removeprefix(base(b)) for b in over for k in JOINED.get(base(b),())}
+        r["covers_bones"] = sorted((over-{*r["beside"]},{HOME.get(kind[n])}&{"head"})[kind[n] in BODY]) # Of the body itself only what lies on the head is held as it is drawn. The rest is there as the estimated body.
         # SAM 3 answers with 288 cells along a picture. Both borders of a gap can be off by one of them, so what is no wider than two is no gap.
         r["open"] = kind[n] in PARTED or kind[n]=="wrap" and bool(solid.opened(rows[n]&inner,2*max(shown.shape)/288).any())
     return out,dict(unfixed=[n for n in names if kind[n] in FIXED and n not in ring and not told[n].get("attached_to")],undecided=open_,contradicting=dropped,unused=unused,source=source)
+
+
+def holds(names, roles, grown):
+    """What every part goes around, from the inside out: what lies further in, the body before all else, and covers at least one bone that the part covers too, on its own side. A hand covers none of them, so nothing goes around it.
+    grown: the plates that grow out of a part. It ends before these. The limbs of the body and the ears are named as the placement names them."""
+    mine = lambda n: {b for b in roles[base(n)]["covers_bones"] if together(b,n)}; body = {f"body_{b}{s}":{b+s} for b,c in CHAIN.items() for s in (("",),SUFFIX)[c in LIMBS]}|{"body_ear"+s:{"head"} for s in SUFFIX}; out = {}
+    for n in names: over = mine(n); inner = further_in(base(n),roles); out[n] = [k for k,q in {**body,**{k:mine(k) for k in sorted(names,key=lambda k:roles[base(k)]["layer"]) if base(k) in inner and k not in grown.get(n,())}}.items() if q&over]
+    return out
+
+
+def hosts(sheet, roles):
+    """{part: {view: what it is fixed to}}: the part that the table names, of its own side. Of a pair, a part without a side is fixed to the one that has more pixels beside its own in this view."""
+    out = {}
+    for n in sheet.names:
+        of = [k for k in sheet.names if base(k)==roles[base(n)].get("host") and together(k,n)]
+        out[n] = {v:max(of,key=lambda k:(near&(o==sheet.id[k])).sum()) for v,o in sheet.owner.items() if of for near in [nd.binary_dilation(o==sheet.id[n])]}
+    return out
 
 
 def hiding(names, roles, view="front", facing=1):

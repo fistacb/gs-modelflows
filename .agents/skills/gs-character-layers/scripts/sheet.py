@@ -57,16 +57,25 @@ def spread(value, weight, scales):
     return out
 
 
+def further_in(blank, own, line):
+    """For every pixel the row and the column of the one whose color counts for it. Beside the outline against the paper the paper and a light rim are mixed into the colors. A pixel of the part that lies no further from the paper than a drawn line is wide
+    stands for the one that lies furthest in, of the pixels of the part within that width, and of those that lie as far in the nearest. On a narrow strand that is its middle. All other pixels stand for themselves."""
+    deep = nd.distance_transform_edt(np.pad(~blank,1))[1:-1,1:-1]; i,j = np.indices(own.shape); y,x = np.nonzero(own&(deep<=line)); r = int(np.ceil(line)); off = np.indices((2*r+1,2*r+1)).reshape(2,-1).T-r; far = np.hypot(*off.T); off = off[np.argsort(far,kind="stable")][:(far<=line).sum()]
+    rows,cols = (q[:,None]+k for q,k in zip((y,x),off.T)); best = np.pad(np.where(own,deep,-1.),r,constant_values=-1.)[rows+r,cols+r].argmax(1); at = np.arange(len(y)); i[y,x],j[y,x] = rows[at,best],cols[at,best]; return i,j
+
+
 def tint(sheet, view, name, line):
     """The colors of the surface of a part in one view: (box, colors, where the view shows the part, 0 to 1). A pixel at the edge is a mixture of the surface, the drawn line, and the paper or the part beside it.
-    How much of it is of those follows from its color, and that share is taken out again: what is left is the surface itself, with its pattern. No pixel is taken or dropped as a whole."""
+    How much of it is of those follows from its color, and that share is taken out again: what is left is the surface itself, with its pattern. Only beside the paper a pixel is taken as a whole for one further in, see further_in."""
     own = sheet.owner[view]==sheet.id[name]; y,x = np.nonzero(own); pad = int(np.ceil(4*(line+1)))
     box = slice(max(0,y.min()-pad),y.max()+pad+1),slice(max(0,x.min()-pad),x.max()+pad+1); m = own[box]; pic = sheet.image[view][box]; blank = sheet.owner[view]==0
     deep = nd.distance_transform_edt(np.pad(m,1))[1:-1,1:-1]; edge_ = np.exp(-(np.maximum(deep-1,0)/(line+1))**2); known = m*~np.broadcast_to(sheet.alien[view],own.shape)[box].astype(bool)*1.
     white = np.full((1,3),float(np.iinfo(np.uint8).max)); ink = np.median(pic[m&(deep<=line)],axis=0); paper = np.median(np.r_[sheet.image[view][blank],white],axis=0); next_ = ~blank[box]&~m
     # What another part has mixed into the pixel at the border comes from it. Its color is read behind its own line, not at the border.
-    inner = nd.distance_transform_edt(np.pad(next_,1))[1:-1,1:-1]; scales = [(line+1)*2**k for k in range(5)]; beyond = spread(pic,next_*(1-np.exp(-(np.maximum(inner-1,0)/(line+1))**2)+1e-3),scales); clean = known*(1-edge_+1e-3)
-    others = (ink,edge_),(paper,nd.maximum_filter(blank,3)[box]),(beyond,nd.maximum_filter(next_,3))
+    inner = nd.distance_transform_edt(np.pad(next_,1))[1:-1,1:-1]; scales = [(line+1)*2**k for k in range(5)]
+    beyond = spread(pic,next_*(1-np.exp(-(np.maximum(inner-1,0)/(line+1))**2)+1e-3),scales)
+    i,j = further_in(blank[box],known>0,line); pic,edge_ = pic[i,j],edge_[i,j]; clean = known*(1-edge_+1e-3)
+    others = (ink,edge_),(paper,nd.maximum_filter(blank,3)[box][i,j]),(beyond[i,j],nd.maximum_filter(next_,3)[i,j])
     for _ in range(4): # The surface tells what is mixed in, and that tells the surface.
         under = spread(pic,clean,scales); uneven = max(float(np.sum(np.linalg.norm(pic-under,axis=-1)*clean)/clean.sum()),1.); own = pic; pure = 1.
         for other,near in others:

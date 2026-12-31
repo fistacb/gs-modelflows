@@ -16,6 +16,7 @@ CHAIN = {b:c for c,q in BONES.items() for b in q}
 RIG = dict(head=("head",),torso=("chest","pelvis","neck"),arm=("upper_arm","forearm","hand"),leg=("thigh","shin","foot")) # The bones that what lies on a limb can move with.
 HANGS = dict(leg=("torso",)) # What a part of the body hangs from: the legs go on below the trunk, so what covers a leg and goes on above it goes around the trunk. An arm is fixed at the side of the trunk, so it is not here.
 FALLS = dict(head=("torso",)) # What covers the head and goes on below it goes around the trunk, but only as far as it is seen to reach there.
+JOINED = dict(torso=("neck",),shin=("foot",)) # The pose model gives no line for the neck and the foot. Each counts with the bone that it is joined to.
 HOME = dict(head="head",ear="head",eye="head",neck="torso",hand="arm") # Where a part of the body belongs. Bare skin belongs to the limb it lies on.
 
 

@@ -6,6 +6,8 @@ Z toward the viewer. All views share Y, so a row of one view is the same height 
 import numpy as np
 from scipy import ndimage as nd
 
+from names import side_of,twin
+
 VIEWS = ("front","side","back")
 # Of every view: the coordinate that runs across it and the one that runs into it, the half of a body it shows (1: toward the front, -1: toward the back, 0: one side, which stands for both), and from where one meets a surface there.
 ALONG,INTO,HALF,SEEN = dict(front=0,back=0,side=2),dict(front=2,back=2,side=0),dict(front=1,back=-1,side=0),dict(front=(1,),back=(-1,),side=(1,-1))
@@ -51,6 +53,16 @@ def views_from(q):
     """The views from their tables: axes, names, hides, shown, line and skin as in Views, and by view and part the measured colors (tint), how surely the part is drawn there (sure), the row and column where both begin (corner), and its edges (border)."""
     inks = {(v,n):(tuple(slice(a,a+k) for a,k in zip(q["corner"][v][n],c.shape)),c.astype(float),q["sure"][v][n].astype(float)) for v,row in q["tint"].items() for n,c in row.items()}
     return Views(q["axes"],q["names"],q["hides"],{v:{*k} for v,k in q["shown"].items()},q["line"],inks,{(v,n):c for v,row in q["border"].items() for n,c in row.items()},q["skin"])
+
+
+def sideways(sheet, n):
+    """Whose picture in the side view stands for this part. The near arm or leg stands for both."""
+    near = {-1:"_L",1:"_R"}[sheet.facing]; return next((k for k in sorted([n,twin(n)],key=lambda k:side_of(k)!=near) if sheet.seen("side",k)),None)
+
+
+def views_of(sheet, name):
+    """The views that show a part, with the name it has there."""
+    return [(v,k) for v in sheet.views() for k in [sideways(sheet,name) if v=="side" else name if sheet.seen(v,name) else None] if k]
 
 
 def unit(v): return v/np.maximum(np.linalg.norm(v,axis=-1,keepdims=True),1e-12)

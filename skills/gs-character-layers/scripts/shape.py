@@ -122,34 +122,27 @@ def beside(q, p):
     return np.min([field(l,p) for l in q["own"]],0)-np.min([field(l,p) for l in q["near"]],0,initial=np.inf)
 
 
-ONLY = dict(limb=beside) # What some shapes have in common with their neighbours, and which share of it is theirs. Where the skin of one limb ends, that of the next goes on.
-
-
-def outside(q, p):
-    """How far places lie outside of the rows and the two sides between which a part is held."""
-    left,right = (np.interp(p[:,1],q["ys"],q[k]) for k in ("left","right")); return np.max([left-p[:,0],p[:,0]-right,q["ys"][0]-p[:,1],p[:,1]-q["ys"][-1]],0)
-
-
-def out_held(q, p):
-    """What another part goes around of this one."""
-    one = q["of"]; return np.max([out(one,p),outside(q,p),ONLY.get(one["kind"],lambda *_: np.full(len(p),-FAR))(one,p)],0)
-
 
 # ---- one part around another
 
 def known(q, size):
-    """A part with places all over its surface, about size apart. They belong to these values: whoever changes a value takes the part without them."""
-    return dict(plain(q),places=sample(q,size))
+    """A part with places all over its surface, about size apart, and with the net of its skin where its surface is made of one. They belong to these values: whoever changes a value takes the part without them."""
+    q = dict(plain(q),**SETTLED.get(q["kind"],lambda *_: {})(q,size)); return dict(q,places=sample(q,size))
 
 
 def plain(q):
-    """The values alone."""
+    """The part without the places on its surface."""
     return {k:v for k,v in q.items() if k!="places"}
 
 
 def places_of(held):
     """The places on the surfaces of all these parts."""
     return np.vstack([np.zeros((0,3)),*(h["places"] for h in held)])
+
+
+def room_of(held):
+    """How much room for air every one of these places has. FAR where nothing limits it, see held."""
+    return np.hstack([np.zeros(0),*(np.broadcast_to(h.get("room",FAR),len(h["places"])) for h in held)])
 
 
 def air(pad, step):
@@ -163,16 +156,16 @@ def stretches(first, last):
 
 
 def balls(size, i, high, across, line, rho, wrap):
-    """A table of this size with a straight line in every place: how far along it one comes out of the last of many balls, and -inf where it meets none. rho: the radius of the balls.
+    """A table of this size with a straight line in every place: how far along it one comes out of the last of many balls, and -inf where it meets none. rho: the radius of the balls, one for all or one for each.
     i: the row of the middle of every ball, high: how many rows it reaches up and down. across: from the numbers of balls and rows, the column of the middle there and how many columns the ball reaches to both sides.
     line: from the numbers of balls, rows and columns, how far along the line the middle of the ball lies, and the square of its distance from the line. wrap: the last column is next to the first."""
-    k,a = stretches(np.maximum(np.ceil(i-high),0),np.minimum(np.floor(i+high),size[0]-1)); j,wide = across(k,a); first,last = np.ceil(j-wide),np.floor(j+wide); m,b = stretches(*((first,last) if wrap else (np.maximum(first,0),np.minimum(last,size[1]-1))))
-    k,a = k[m],a[m]; along,off = line(k,a,b); left = rho**2-off; on = left>=0; table = np.full(size,-np.inf); np.maximum.at(table,(a[on],b[on]%size[1]),along[on]+np.sqrt(left[on])); return table
+    rho = np.broadcast_to(rho,np.shape(i)); k,a = stretches(np.maximum(np.ceil(i-high),0),np.minimum(np.floor(i+high),size[0]-1)); j,wide = across(k,a); first,last = np.ceil(j-wide),np.floor(j+wide); m,b = stretches(*((first,last) if wrap else (np.maximum(first,0),np.minimum(last,size[1]-1))))
+    k,a = k[m],a[m]; along,off = line(k,a,b); left = rho[k]**2-off; on = left>=0; table = np.full(size,-np.inf); np.maximum.at(table,(a[on],b[on]%size[1]),along[on]+np.sqrt(left[on])); return table
 
 
 def above(size, i, j, high, rho, down=1., along=1., wrap=False):
     """The same for lines that stand side by side, square to the table. i, j, high: the row, the column and the height of the middle of every ball. down, along: how many pixels lie there from one row and from one column to the next."""
-    down,along = (np.broadcast_to(k,np.shape(i)) for k in (down,along)); return balls(size,i,rho/down,lambda k,a: (j[k],np.minimum(rho/along[k],size[1])),lambda k,a,b: (high[k],((a-i[k])*down[k])**2+((b-j[k])*along[k])**2),rho,wrap)
+    down,along,rho = (np.broadcast_to(k,np.shape(i)) for k in (down,along,rho)); return balls(size,i,rho/down,lambda k,a: (j[k],np.minimum(rho[k]/along[k],size[1])),lambda k,a,b: (high[k],((a-i[k])*down[k])**2+((b-j[k])*along[k])**2),rho,wrap)
 
 
 def reached(places, start, way, step):
@@ -202,9 +195,9 @@ def sheet(ys, cx, cz, radius, inner=0., keep=np.inf):
     radius = np.asarray(radius,float); wide = lambda k: np.broadcast_to(np.asarray(k,float),radius.shape).copy(); return dict(kind="sheet",ys=np.asarray(ys,float),cx=np.asarray(cx,float),cz=np.asarray(cz,float),radius=radius,inner=wide(inner),keep=np.clip(wide(keep),-FAR,FAR))
 
 
-def held(of, ys=(-FAR,FAR), left=(-FAR,-FAR), right=(FAR,FAR)):
-    """The values of what another part goes around of a part: all that lies in these rows, between a left and a right end for every row, as one sees it from in front. A row without ends (nan) holds nothing. Without rows and ends it is the whole part. of: a part with its places, see known."""
-    ends = lambda k,none: np.clip(np.where(np.isnan(k),none,k),-FAR,FAR); q = dict(kind="held",of=of,ys=np.asarray(ys,float),left=ends(np.asarray(left,float),FAR),right=ends(np.asarray(right,float),-FAR)); p = of["places"]; return dict(q,places=p[outside(q,p)<=0])
+def held(of, on=slice(None), room=np.array(FAR)):
+    """What another part goes around of a part: these of the places on its surface. room: how far every place lies inside of the outline that is measured of the other part. There is no more air around it than that. of: a part with its places, see known."""
+    return dict(places=of["places"][on],room=np.broadcast_to(room,len(of["places"]))[on])
 
 
 def viewed(view, edge, mid, half, at):
@@ -238,22 +231,27 @@ def oval_radius(ys, x0, x1, z0, z1, count):
     s,c = directions(count); hx,hz = (np.broadcast_to(np.maximum((np.asarray(b,float)-a)/2,1e-6),len(ys))[:,None] for a,b in ((x0,x1),(z0,z1))); return 1/np.sqrt((s/hx)**2+(c/hz)**2)
 
 
+def quarters(left, right, back, front, count):
+    """The same from an axis that need not lie in the middle: how far its four sides lie from it, for every row. From one side to the next runs a quarter of an oval."""
+    s,c = directions(count); x,z = (np.maximum(np.where(k<0,np.asarray(a,float)[:,None],np.asarray(b,float)[:,None]),1e-6) for k,a,b in ((s,left,right),(c,back,front))); return 1/np.sqrt((s/x)**2+(c/z)**2)
+
+
 def rays(ys, cx, cz, count):
     """The places on an axis and the ways from there, for every row and direction."""
     s,c = directions(count); return np.stack(np.broadcast_arrays(*(np.asarray(k,float)[:,None] for k in (cx,ys,cz))),-1),np.stack([s,0*s,c],-1)[None]
 
 
 def turned(p, ys, cx, cz, count, rho):
-    """The radius at which the line from an axis comes out of the last of the balls around these places, for every row and direction. -inf where it meets none. The rows are one pixel apart, and each has its own place of the axis. rho: the radius of the balls."""
-    each = count/(2*np.pi); at = lambda k,a: (p[k,0]-np.asarray(cx)[a],p[k,2]-np.asarray(cz)[a])
-    def across(k, a): x,z = at(k,a); r = np.hypot(x,z); return np.arctan2(x,z)*each,np.where(r>rho,np.arcsin(rho/np.maximum(r,rho)),np.pi)*each # A ball around the axis itself lies in every direction.
+    """The radius at which the line from an axis comes out of the last of the balls around these places, for every row and direction. -inf where it meets none. The rows are one pixel apart, and each has its own place of the axis. rho: the radius of the balls, one for all or one for each."""
+    rho = np.broadcast_to(rho,len(p)); each = count/(2*np.pi); at = lambda k,a: (p[k,0]-np.asarray(cx)[a],p[k,2]-np.asarray(cz)[a])
+    def across(k, a): x,z = at(k,a); r = np.hypot(x,z); return np.arctan2(x,z)*each,np.where(r>rho[k],np.arcsin(rho[k]/np.maximum(r,rho[k])),np.pi)*each # A ball around the axis itself lies in every direction.
     def line(k, a, b): (x,z),s,c = at(k,a),np.sin(b/each),np.cos(b/each); return x*s+z*c,(p[k,1]-np.asarray(ys)[a])**2+(x*c-z*s)**2
     return balls((len(ys),count),p[:,1]-ys[0],rho,across,line,rho,True)
 
 
 def needed(held, pad, ys, cx, cz, count, step):
-    """The radius that a part has to have at least to go around others and the air around them, for every row and direction. Every place also covers what those next to it need, so that this holds between them too. step: how far apart the places on the others lie."""
-    return nd.maximum_filter(np.maximum(turned(places_of(held),ys,cx,cz,count,air(pad,step)),0),3,mode=("nearest","wrap"))
+    """The radius that a part has to have at least to go around others and the air around them, for every row and direction. A place has less air where there is less room for it, see held. Every place also covers what those next to it need, so that this holds between them too. step: how far apart the places on the others lie."""
+    return nd.maximum_filter(np.maximum(turned(places_of(held),ys,cx,cz,count,air(np.minimum(pad,room_of(held)),step)),0),3,mode=("nearest","wrap"))
 
 
 def around(own, need, line, gap):
@@ -372,41 +370,74 @@ def field_at(q, i, j):
     return p@np.asarray(q["turn"],float).T+q["move"],np.stack([edge>=0]*2)
 
 
-def leaving(q, start, way, far, step):
-    """How far one goes on these ways until one first comes out of a part, step by step and then between the last two steps. 0 for ways that do not come out of it."""
-    start,way = np.broadcast_arrays(start,way); size = start.shape[:-1]; start,way = start.reshape(-1,3),way.reshape(-1,3); end = np.zeros(len(start)); was = np.zeros(len(start),bool); left = np.arange(len(start))
-    for k in range(int(np.ceil(far/step))+1): on = out(q,start[left]+way[left]*(k*step))<=0; done = was[left]&~on; end[left[done]] = k*step; was[left] = on; left = left[~done]
-    k = np.flatnonzero(end); start,way,b = start[k],way[k],end[k]; a = b-step
-    for _ in range(int(np.ceil(np.log2(max(step,1.)/1e-3)))+1): mid = (a+b)/2; on = out(q,start+way*mid[:,None])<=0; a,b = np.where(on,mid,a),np.where(on,b,mid)
-    end[k] = b; return end.reshape(size)
+FLAT = .03 # How far, in pixels, the middle of an edge may lie inside of a round line that it follows.
+EXACT = 1e-4 # So close to a surface, in pixels, a place counts as on it.
 
 
-def met(q, start, way, far, step):
-    """The places where one first comes out of a part on these ways. Ways that do not end in its surface give none."""
-    b = leaving(q,start,way,far,step); on = b>0; start,way = np.broadcast_arrays(start,way); p = start[on]+way[on]*b[on][:,None]; return p[abs(out(q,p))<.05]
+def pieces(radius, angle, size):
+    """Into how many edges a round line is divided: none much longer than size, and none that cuts off more than FLAT of the round."""
+    r = max(float(radius),FLAT); return max(int(np.ceil(angle*r/size)),int(np.ceil(angle/(2*np.arccos(1-min(FLAT/r,1))))),3)
+
+
+def crossing(q, start, way, far):
+    """How far one goes from start until one comes out of a part. far: a distance at which one is outside."""
+    lo,hi = np.zeros(way.shape[:-1]),np.broadcast_to(np.asarray(far,float),way.shape[:-1]).copy()
+    for _ in range(int(np.ceil(np.log2(max(float(hi.max()),1.)/1e-5)))): mid = (lo+hi)/2; inside = out(q,start+way*mid[...,None])<=0; lo,hi = np.where(inside,mid,lo),np.where(inside,hi,mid)
+    return (lo+hi)/2
+
+
+def settled(q, start, way, first, far):
+    """How far one goes on these ways to the surface of a part. first: how far it is without the neighbours and the room. Where that place is not on the surface, the secant method goes on from there: always between a place inside and one outside, up to far. 0 for ways that do not come out."""
+    shape_ = way.shape[:-1]; start,way = (np.broadcast_to(k,way.shape).reshape(-1,3) for k in (start,way)); at = np.broadcast_to(first,shape_).ravel().astype(float).copy(); off = out(q,start+way*at[:,None]); k = np.flatnonzero(abs(off)>EXACT)
+    start,way,t,f = start[k],way[k],at[k],off[k]; inside = f<=0; a,b = np.where(inside,t,0),np.where(inside,far,t); fa,fb = np.where(inside,f,out(q,start)),np.where(inside,out(q,start+way*far),f); at[k] = 0; ok = (fa<=0)&(fb>0); k,start,way,a,b,fa,fb = (c[ok] for c in (k,start,way,a,b,fa,fb))
+    for _ in range(100):
+        if not len(k): break
+        t = b-fb*(b-a)/(fb-fa); f = out(q,start+way*t[:,None]); at[k] = t; inside = f<=0; go = abs(f)>EXACT
+        a,b,fa,fb = np.where(inside,t,a),np.where(inside,b,t),np.where(inside,f,fa/2),np.where(inside,fb/2,f); k,start,way,a,b,fa,fb = (c[go] for c in (k,start,way,a,b,fa,fb)) # The end that stays counts half, or it would hold the other one back.
+    return at.reshape(shape_)
+
+
+def skin_net(q, size):
+    """The net of the skin of every bone: where its ways begin, their directions, and how far it is to the surface, by row and direction. Every bone gets rings around it, and rings around both of its ends that close toward its direction. Its own sections tell how far it is. Where limbs flow into each other or a view leaves less room, it goes on from there. The floor is no part of it."""
+    from shared.bones import axes,ends
+    got = []
+    for one in q["own"]:
+        a,long,e,u,v = axes(one); t = np.asarray(one["t"],float); s = between(t,np.diff(t)*long,size); w,d = (np.interp(s,t,one[k]) for k in ("w","d")); wide = float(max(w.max(),d.max())); h = np.linspace(0,2*np.pi,pieces(wide,2*np.pi,size)+1)[:-1]; first,last = ends(one)
+        tip = lambda c: np.linspace(0,np.pi/2,pieces(max(c,wide),np.pi/2,size)+1)[1:]; lo,hi = tip(first)[::-1],tip(last); rows = np.r_[np.full(len(lo),s[0]),s,np.full(len(hi),s[-1])]; bent = np.r_[lo,0*s,hi]; to = np.r_[np.full(len(lo),-first),0*s,np.full(len(hi),last)]
+        w,d,cu,cv = (np.interp(rows,t,one[k])[:,None,None] for k in ("w","d","cu","cv")); c,z = np.cos(h)[:,None],np.sin(h)[:,None]; way = np.where(bent<np.pi/2,np.cos(bent),0)[:,None,None]*(w*c*u+d*z*v)+(np.sin(bent)*to)[:,None,None]*e
+        start = np.broadcast_to(a+rows[:,None,None]*long*e+cu*u+cv*v,way.shape); reach = np.linalg.norm(way,axis=-1); far = 2*max(wide,first,last)+q["blend"]*(1+np.log(len(q["own"])+len(q["near"]))) # So far out no bone of its own thickness reaches, however softly it flows into others.
+        way = way/reach[...,None]; got.append(dict(start=start,way=way,reach=settled(dict(q,floor=np.inf),start,way,reach,far)))
+    return got
+
+
+def nets(q, size):
+    """The nets of a limb. They are worked out once, see known, and only anew for another size."""
+    return next((k["nets"] for k in q.get("skin",()) if k["size"]==size),None) or skin_net(q,size)
+
+
+SETTLED = dict(limb=lambda q,size: dict(skin=[dict(size=float(size),nets=skin_net(q,size))])) # What is worked out once of a part of this kind, for its places and for its surface.
 
 
 def on_limb(q, size):
-    """From the middle of every section outward, and around both ends."""
-    from shared.bones import axes,ends,field
+    """The places of its nets that lie on the skin, those below the floor drawn back toward the bone as far as that."""
+    from shared.bones import field
     got = []
-    for one in q["own"]:
-        a,long,e,u,v = axes(one); t = np.asarray(one["t"],float); s = np.linspace(t[0],t[-1],int(np.ceil((t[-1]-t[0])*long/size))+1); wide = float(max(*one["w"],*one["d"],*ends(one))); h = np.linspace(0,2*np.pi,int(np.ceil(2*np.pi*wide/size))+3)[:-1]; bent = np.linspace(0,np.pi/2,int(np.ceil(np.pi/2*wide/size))+2)[1:]
-        s,b = np.r_[np.full(len(bent),t[0]),s,np.full(len(bent),t[-1])],np.r_[-bent,0*s,bent]; cu,cv = (np.interp(s,t,one[k])[:,None,None] for k in ("cu","cv")); b = b[:,None,None]
-        p = met(q,a+(s*long)[:,None,None]*e+cu*u+cv*v,np.cos(b)*(np.cos(h)[:,None]*u+np.sin(h)[:,None]*v)+np.sin(b)*e,2*wide+4*q["blend"],min(size,min(*one["w"],*one["d"])/2)); others = [*(l for l in q["own"] if l is not one),*q["near"]]
-        got.append(p[field(one,p)<=np.min([field(l,p) for l in others],0,initial=np.inf)]) # Where another limb lies nearer, the skin is that one's.
+    for one,net in zip(q["own"],nets(q,size)):
+        on = net["reach"]>0; a = net["start"][on]; way = net["way"][on]*net["reach"][on][:,None]; down = np.maximum(way[:,1],1e-9); p = a+way*np.clip((q["floor"]-a[:,1])/down,0,1)[:,None]; p = p[abs(out(q,p))<.05]
+        others = [*(l for l in q["own"] if l is not one),*q["near"]]; got.append(p[field(one,p)<=np.min([field(l,p) for l in others],0,initial=np.inf)]) # Where another limb lies nearer, the skin is that one's.
     return np.vstack(got)
 
 
 def on_head(q, size):
     """From the line where the face goes over into the side of the head outward, for every height, and the level end above."""
     ys = q["ys"]; y = np.linspace(ys[0],ys[-1]+q["tipped"],int(np.ceil((np.ptp(ys)+q["tipped"])/size))+2)[1:-1]; g = lambda k: np.interp(y,ys,np.broadcast_to(q[k],ys.shape)); wide = float(max(np.max(q["half"]),np.max(q["front"]-q["turn"])+np.max(q["bump"]),np.max(q["turn"]-q["back"])))
-    side = lambda y,x,z: met(q,*rays(y,x,z,int(np.ceil(2*np.pi*wide/size))),2*wide,min(size,.5)); mid = np.array([np.broadcast_to(q["X"],ys.shape)[0],ys[0],np.broadcast_to(q["turn"],ys.shape)[0]]); top = side(*mid[[1,0,2],None]); return np.vstack([side(y,g("X"),g("turn")),across(np.broadcast_to(mid,top.shape),top,size)])
+    def side(y, x, z): start,way = np.broadcast_arrays(*rays(y,x,z,int(np.ceil(2*np.pi*wide/size)))); p = (start+way*crossing(q,start,way,2*wide)[...,None]).reshape(-1,3); return p[abs(out(q,p))<.05]
+    mid = np.array([np.broadcast_to(q["X"],ys.shape)[0],ys[0],np.broadcast_to(q["turn"],ys.shape)[0]]); top = side(*mid[[1,0,2],None]); return np.vstack([side(y,g("X"),g("turn")),across(np.broadcast_to(mid,top.shape),top,size)])
 
 
 def on_ball(q, size):
     """From the middle outward."""
-    wide = float(np.max(q["size"])); up = np.linspace(0,np.pi,int(np.ceil(np.pi*wide/size))+2)[:,None]; s,c = directions(int(np.ceil(2*np.pi*wide/size))+3); return met(q,np.asarray(q["mid"],float),np.stack([np.sin(up)*s,-np.cos(up)+0*s,np.sin(up)*c],-1),2*wide,min(size,np.min(q["size"])/2))
+    half = np.asarray(q["size"],float); wide = float(half.max()); up = np.linspace(0,np.pi,int(np.ceil(np.pi*wide/size))+2)[:,None]; s,c = directions(int(np.ceil(2*np.pi*wide/size))+3); way = np.stack([np.sin(up)*s,-np.cos(up)+0*s,np.sin(up)*c],-1).reshape(-1,3); return np.asarray(q["mid"],float)+way/np.linalg.norm(way/half,axis=1)[:,None]
 
 
 def on_several(q, size):
@@ -414,7 +445,7 @@ def on_several(q, size):
     p = np.vstack([sample(k,size) for k in q["parts"]]); return p[abs(out(q,p))<.1]
 
 
-KINDS = dict(held=out_held,sheet=out_sheet,plate=out_plate,field=out_field,limb=out_limb,head=out_head,ball=out_ball,several=out_several)
+KINDS = dict(sheet=out_sheet,plate=out_plate,field=out_field,limb=out_limb,head=out_head,ball=out_ball,several=out_several)
 SAMPLES = dict(sheet=on_sheet,plate=on_plate,field=on_field,limb=on_limb,head=on_head,ball=on_ball,several=on_several)
 
 

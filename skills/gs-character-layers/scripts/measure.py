@@ -18,7 +18,7 @@ import relate
 import shapes
 import sheet as drawn_sheet
 import solid
-from names import bands_of,base,brims,further_in,inside
+from names import bands_of,base,brims,further_in,gaps,inside
 from schema import read,save,stored
 from solid import VIEWS
 
@@ -231,13 +231,16 @@ def divide(work, unnamed):
     tables = tool.tables(sheet,shape,line,[q["box"] for q in num["features"].values() if q],num["brows"],{n:inner(n) for n in new if row(n).get("open") or n in groups},sheet.skin,{(v,n):q for (v,k),q in data.get("groove",{}).items() for n in new if base(n)==k})
     for n,whole in groups.items():
         rows = {v:np.flatnonzero(np.isin(o,[sheet.id[k] for k in whole]).any(1)) for v,o in owner.items()}; low = max(int(y) for q in rows.values() for y in q[-1:]); tables.update({f"{v}/strips/{n}":tool.strips(sheet,v,whole,low) for v,q in rows.items() if len(q)})
+    # Every step in an outline is the cloth and the air under it. The least of them comes closest to the cloth alone. Where the drawing shows no cloth edge over what it covers: the thinnest thing it shows, its line. It is no less than a pixel.
+    gap = max(min((num["clearance"][base(n)] for n in new if base(n) in num["clearance"]),default=line),1.); around = np.array([np.isin(new,inside(n,new,table)) for n in new]); most = {n:max(q,key=lambda q:tables[f"{q[0]}/shape/{q[1]}"].sum()) for n in new for q in [solid.views_of(sheet,n)] if q} # The view that shows most pixels of a part, of views that show as many the first.
+    tables.update({f"{v}/over/{n}":tool.layers_over(sheet,v,n,around,gaps(new,table,gap),{k:row(k)["layer"] for k in new}) for v,n in shown})
     told = {v:[n for n in new if sheet.seen(v,n)] for v in views} # Which parts every view shows.
     for v in items:
         # Something drawn once, on its own.
         o = data["owner"][v,""]; alone = drawn_sheet.Sheet({"front":data["image"][v,""]},{"front":o},names,{"front":dict(origin=float(np.nonzero(o)[1].mean()))},np.zeros((len(names),)*2,bool)); tables[f"{v}/origin/all"] = np.array(alone.axes["front"]["origin"])
         told[v] = [n for n in names if alone.seen("front",n)]
         for n in told[v]: own = o==alone.id[n]; tables[f"{v}/shape/{n}"],tables[f"{v}/round/{n}"] = own,solid.swell(own); tints[v,n] = alone.ink("front",n,line)
-    save(src/"described.json",dict(runs=relate.table_of(owner,new,table,axes),table=table,note=note,said=said,names=new,shown=told,hides=behind,marks=marks_of(num["marks"],read(src/"inferred.json")["eyes"],axes,line,views),chin_tip=tool.tip(owner["front"]==sheet.id["face"]),ends=[[*k,y,met] for k,(y,met) in tool.beyond(sheet,line,[n for n in new if shape(n)=="attached"]).items()]))
+    save(src/"described.json",dict(runs=relate.table_of(owner,new,table,axes),table=table,note=note,said=said,names=new,shown=told,hides=behind,holds=relate.holds(new,table,sheet.grown),hosts=relate.hosts(sheet,table),most=most,gap=gap,marks=marks_of(num["marks"],read(src/"inferred.json")["eyes"],axes,line,views),chin_tip=tool.tip(owner["front"]==sheet.id["face"]),ends=[[*k,y,met] for k,(y,met) in tool.beyond(sheet,line,[n for n in new if shape(n)=="attached"]).items()]))
     np.savez_compressed(src/"tables.npz",**tables)
     # For the last check only: the drawing and the regions that the finished figure is compared with.
     np.savez_compressed(src/"views.npz",names=np.array(new),**{f"{v}/{k}":q[v] for k,q in dict(owner=owner,image=image,drawn=drawn,alien=alien,hides=behind).items() for v in views})

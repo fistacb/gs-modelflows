@@ -11,6 +11,16 @@ def base(n): return n.removesuffix("_R").removesuffix("_L")
 def twin(n): return base(n)+OTHER.get(n[-2:],"")
 
 
+def side_of(n):
+    """_R or _L for what is one of a pair, or else nothing."""
+    return n[-2:] if n[-2:] in OTHER else ""
+
+
+def together(a, b):
+    """Whether two things can belong to one another: they are not on different sides."""
+    return {side_of(a),side_of(b)}!={*OTHER}
+
+
 def further_in(name, parts):
     """The parts that come before this one in the order from the inside out. All that asks what lies below what takes it from here."""
     row = sorted(parts,key=lambda n:parts[n]["layer"]); return row[:[parts[n]["layer"] for n in row].index(parts[name]["layer"])]
@@ -24,6 +34,11 @@ def inside(name, names, roles):
 def bands_of(names, roles, name):
     """The bands that are wound around a part."""
     return [n for n in names if roles[base(n)]["shape"]=="band" and roles[base(n)]["host"]==base(name)]
+
+
+def gaps(names, roles, usual):
+    """How far every part keeps from what it covers. Skin has no cloth on it, and a thing in the hand goes around nothing. usual: how far cloth does in this drawing."""
+    return {n:usual*(not (roles[base(n)].get("skin") or roles[base(n)]["shape"]=="separate")) for n in names}
 
 
 def brims(sheet, roles):

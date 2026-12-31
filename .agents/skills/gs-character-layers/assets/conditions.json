@@ -53,6 +53,9 @@
     "drawn_neck": [
      "k <= last"
     ],
+    "plain_neck": [
+     "l < a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) < r"
+    ],
     "far_limbs": [
      "{n + near, n + far} <= {*shapes}"
     ],
@@ -135,9 +138,6 @@
     "body_config": [
      "whole(g) >= 3"
     ],
-    "drawn_neck": [
-     "q[1] > q[0]"
-    ],
     "fit_body": [
      "sum((np.isfinite(q[1]) for q in skeleton.outline(table, ['face'], 'side').values())) < 3"
     ]
@@ -208,9 +208,6 @@
     ],
     "head": [
      "ys >= brow"
-    ],
-    "within": [
-     "self.role(n)['layer'] <= me['layer']"
     ]
    },
    "relate.py": {
@@ -332,6 +329,10 @@
    "sheet.py": {
     "tint": [
      "deep <= line"
+    ],
+    "further_in": [
+     "deep <= line",
+     "far <= line"
     ]
    },
    "solid.py": {

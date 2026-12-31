@@ -11,15 +11,9 @@ import shape
 import solid
 from color import color
 from schema import kept,save_surfaces
-from shape import between
+from shape import between,crossing,pieces
 
-FLAT = .03 # How far, in pixels, the middle of an edge may lie inside of a round line that it follows.
 MOST = 1e4 # Stands for a part that goes on without an end, in pixels.
-
-
-def pieces(radius, angle, size):
-    """Into how many edges a round line is divided: none much longer than size, and none that cuts off more than FLAT of the round."""
-    r = max(float(radius),FLAT); return max(int(np.ceil(angle*r/size)),int(np.ceil(angle/(2*np.arccos(1-min(FLAT/r,1))))),3)
 
 
 def read(table, i, j, wrap=False):
@@ -47,13 +41,6 @@ def doubled(outer, inner, f, same):
     same: a number for every corner. Corners with one number are one place of the net, so there is no border between them."""
     count = len(outer); a,b = f.ravel(),np.roll(f,-1,1).ravel(); some = int(same.max())+1; edge = ~np.isin(same[a].astype(np.int64)*some+same[b],same[b].astype(np.int64)*some+same[a]); a,b = a[edge],b[edge]
     return whole(np.vstack([outer,inner]),np.vstack([f,f[:,::-1]+count,np.stack([b,a,a+count],1),np.stack([b,a+count,b+count],1)]))
-
-
-def crossing(q, start, way, far):
-    """How far one goes from start until one comes out of a part. far: a distance at which one is outside."""
-    lo,hi = np.zeros(way.shape[:-1]),np.broadcast_to(np.asarray(far,float),way.shape[:-1]).copy()
-    for _ in range(int(np.ceil(np.log2(max(float(hi.max()),1.)/1e-5)))): mid = (lo+hi)/2; inside = shape.out(q,start+way*mid[...,None])<=0; lo,hi = np.where(inside,mid,lo),np.where(inside,hi,mid)
-    return (lo+hi)/2
 
 
 def sheet(q, size):
@@ -92,16 +79,10 @@ def field(q, size):
 
 
 def limb(q, size):
-    """The skin around bones. Every bone gets rings around it, and rings around both of its ends that close toward its direction. Where another bone lies nearer by more than the largest radius of this one, that one alone has the skin. Up to there both have the same. A way that does not come out of the skin gives no corner. Below the floor there is none, and the surface is level there."""
-    from shared.bones import axes,ends
+    """The skin around bones, on the nets of the bones, see shape.skin_net. Where another bone lies nearer by more than the largest radius of this one, that one alone has the skin. Up to there both have the same. A way that does not come out of the skin gives no corner. Below the floor there is none, and the surface is level there."""
     got = []
-    for one in q["own"]:
-        a,long,e,u,v = axes(one); t = np.asarray(one["t"],float); s = between(t,np.diff(t)*long,size); step = min(size,min(*one["w"],*one["d"])/2); w,d = (np.interp(s,t,one[k]) for k in ("w","d")); wide = float(max(w.max(),d.max())); h = np.linspace(0,2*np.pi,pieces(wide,2*np.pi,size)+1)[:-1]; first,last = ends(one)
-        tip = lambda c: np.linspace(0,np.pi/2,pieces(max(c,wide),np.pi/2,size)+1)[1:]; lo,hi = tip(first)[::-1],tip(last); rows = np.r_[np.full(len(lo),s[0]),s,np.full(len(hi),s[-1])]; bent = np.r_[lo,0*s,hi]; to = np.r_[np.full(len(lo),-first),0*s,np.full(len(hi),last)]
-        w,d,cu,cv = (np.interp(rows,t,one[k])[:,None,None] for k in ("w","d","cu","cv")); start = a+rows[:,None,None]*long*e+cu*u+cv*v; c,z = np.cos(h)[:,None],np.sin(h)[:,None]
-        way = mesh.unit(np.where(bent<np.pi/2,np.cos(bent),0)[:,None,None]*(w*c*u+d*z*v)+(np.sin(bent)*to)[:,None,None]*e)
-        skin = dict(q,floor=np.inf); others = [*(l for l in q["own"] if l is not one),*q["near"]]; far = 2*max(wide,first,last)+q["blend"]*(1+np.log(1+len(others))) # So far out no bone of its own thickness reaches, however softly it flows into others.
-        reach = shape.leaving(skin,start,way,far,step); m = mesh.net(start+way*reach[...,None]); m["f"] = m["f"][(reach.ravel()[m["f"]]>0).all(1)]; m["from"] = np.broadcast_to(start,way.shape).reshape(-1,3); above,below = (mesh.ends(m,side*(q["floor"]-m["p"][:,1])) for side in (1,-1))
+    for one,net in zip(q["own"],shape.nets(q,size)):
+        start,way,reach = (net[k] for k in ("start","way","reach")); wide = float(max(*one["w"],*one["d"])); others = [*(l for l in q["own"] if l is not one),*q["near"]]; m = mesh.net(start+way*reach[...,None]); m["f"] = m["f"][(reach.ravel()[m["f"]]>0).all(1)]; m["from"] = start.reshape(-1,3); above,below = (mesh.ends(m,side*(q["floor"]-m["p"][:,1])) for side in (1,-1))
         below["p"] = below["from"]+(below["p"]-below["from"])*((q["floor"]-below["from"][:,1])/(below["p"][:,1]-below["from"][:,1]))[:,None] # What would lie below goes back toward the bone as far as the floor.
         m = joined([above,below]); m = whole(m["p"],m["f"]); got.append(mesh.ends(m,wide-form.beside(dict(own=[one],near=others),m["p"])))
     return joined(got)

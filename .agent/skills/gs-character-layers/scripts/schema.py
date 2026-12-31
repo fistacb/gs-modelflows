@@ -8,9 +8,9 @@ import shapes
 
 ANY = frozenset(shapes.SHAPES)
 # kind of table: the shapes that need it in every view that shows them.
-NEEDED = dict(may=ANY,brim=ANY,cover=ANY,rows=ANY,span=shapes.SWELLS,locks=shapes.LOCKS,course=shapes.PIECES,beside=shapes.CLOTH,clear=frozenset(("skin",)))
+NEEDED = dict(may=ANY,brim=ANY,over=ANY,rows=ANY,span=shapes.SWELLS,locks=shapes.LOCKS,strips=shapes.PIECES,beside=shapes.CLOTH,clear=frozenset(("skin",)))
 EVERY = ("shape","round","opening") # One table for every part in every view, whether that view shows it or not.
-WHOLE = ("figure","bare","skin") # One table per view, for the figure as a whole.
+WHOLE = ("figure","bare","skin","shows") # One table per view, for the figure as a whole.
 
 
 SURFACE = dict(p=np.float32,n=np.float32,f=np.int32,rgb=np.float32) # A surface: places, directions, triangles, colors.

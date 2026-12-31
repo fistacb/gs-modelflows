@@ -109,11 +109,6 @@ def face_colors(sheet, line, usual, boxes, brows):
     return (drawn*w+even*(1-w))*(1-share[...,None])+hue*share[...,None]
 
 
-def course(own):
-    """[row, middle column, width] of a part in every row that shows it: between its two ends there, whatever lies between them."""
-    y = np.flatnonzero(own.any(1)); a = own[y].argmax(1); b = own.shape[1]-own[y][:,::-1].argmax(1); return np.stack([y,(a+b)/2,b-a],1)
-
-
 def cuff(sheet, name):
     """The pixels around a hand in front that belong to what lies over it, as far from it as half its height."""
     own,_,over = lying(sheet,"front",name); return over&nd.binary_dilation(own,iterations=max(1,int(np.ptp(np.flatnonzero(own.any(1)))/2)))
@@ -128,9 +123,16 @@ def opening(sheet, view, name, inner, small, line, closed):
     return known(nd.gaussian_filter(nd.distance_transform_edt(seen)-nd.distance_transform_edt(~seen),1.),seen.any())
 
 
+def layers_over(sheet, view, name, holds, gaps, layer):
+    """For every pixel in which a part is hidden: how much room the parts drawn over it need there. That is the thickness of the part over it, and of every layer in between.
+    holds: for every two parts, by their numbers, whether the first goes around the second. gaps, layer: of every part how far it keeps from what it covers, and its place in the order."""
+    me = sheet.id[name]-1; gaps,layer = (np.array([q[n] for n in sheet.names]) for q in (gaps,layer)); between = holds&holds[:,me]; more = np.sum([(between*gaps)[:,layer==k].max(1) for k in np.unique(layer)],0)
+    return np.r_[0.,sheet.hides[view][:,me]*holds[:,me]*(gaps+more)][sheet.owner[view]]
+
+
 def strips(sheet, view, names, low):
     """The strips of a shape together with what is wound around it: [strip, row, then for the left and the right end: its place in columns, whether it is a real
-    end and not hidden, whether a band lies there]. low: the last row of the shape in any view."""
+    end and not hidden, whether a band lies there]. low: the last row of the shape in any view, as far as it goes on behind what it meets below. 0 for what ends where it is drawn."""
     o = sheet.owner[view]; ids = [sheet.id[n] for n in names]; over = np.r_[False,sheet.hides[view][:,np.array(ids)-1].all(1)]; over[ids] = False; band = np.isin(o,ids[1:]); wide = o.shape[1]
     # Where it meets another part below it does not end, and what lies in the middle of it lies on it. It goes on there, down to its last row.
     m = np.isin(o,ids); y0 = np.flatnonzero(m.any(1))[0]; cols = np.flatnonzero(m.any(0)); last = len(m)-1-m[::-1][:,cols].argmax(0)
@@ -164,20 +166,20 @@ def tables(sheet, shape, line, boxes, brows, inner, skin, grooves):
     """What the views show of whole parts, as {"view/kind/part": numbers}. shape: how each part is built.
     inner: for every part that can be open, what lies inside it. skin: the parts that are skin.
     shape: its outline, round: half its depth if it is as deep as it is wide, opening: see there. These three are there for every part in every view: empty, 0 and nowhere (-inf) where that view shows no part or no opening.
-    may: where a part can lie, brim: where that is the far half of a brim, cover: which part lies over it, rows: its first and last row."""
+    shows: the number of the part that shows at every pixel, 0 for the paper. may: where a part can lie, brim: where that is the far half of a brim, rows: its first and last row."""
     out = {"all/stray/all":np.array(sheet.stray())}; base = lambda n: n.removesuffix("_R").removesuffix("_L"); of = lambda group,names=sheet.names: [n for n in names if shape(n) in group]; ids = lambda names: [sheet.id[n] for n in names]; hands = {}
     for v,o in sheet.owner.items():
         there = [n for n in sheet.names if sheet.seen(v,n)]; near = o[tuple(nd.distance_transform_edt(o==0,return_distances=False,return_indices=True))]; bare = np.isin(np.arange(len(sheet.names)+1),ids(of({"skin"}))); hands[v] = of({"hand"},there)
-        out[f"{v}/figure/all"],out[f"{v}/bare/all"],out[f"{v}/skin/all"] = o>0,np.isin(o,ids(of(BODY-{"hand","skin"}))),np.isin(o,ids(skin))
+        out[f"{v}/shows/all"],out[f"{v}/figure/all"],out[f"{v}/bare/all"],out[f"{v}/skin/all"] = o,o>0,np.isin(o,ids(of(BODY-{"hand","skin"}))),np.isin(o,ids(skin))
         for n in sheet.names: out[f"{v}/shape/{n}"],out[f"{v}/round/{n}"],out[f"{v}/opening/{n}"] = np.zeros(o.shape,bool),np.zeros(o.shape),np.full(o.shape,-np.inf)
         for n in there:
-            own,within,over = lying(sheet,v,n); r = np.flatnonzero(own.any(1))
-            out[f"{v}/may/{n}"],out[f"{v}/brim/{n}"],out[f"{v}/cover/{n}"],out[f"{v}/rows/{n}"],out[f"{v}/shape/{n}"] = (o>0)&~within|np.isin(o,ids([n,*sheet.grown.get(n,())])),sheet.behind(v,n),o*over,np.array([r[0],r[-1]]),own
+            own,within,_ = lying(sheet,v,n); r = np.flatnonzero(own.any(1))
+            out[f"{v}/may/{n}"],out[f"{v}/brim/{n}"],out[f"{v}/rows/{n}"],out[f"{v}/shape/{n}"] = (o>0)&~within|np.isin(o,ids([n,*sheet.grown.get(n,())])),sheet.behind(v,n),np.array([r[0],r[-1]]),own
         gaps = {n:opening(sheet,v,n,inner[n],of({"attached"}),line,shape(n)=="closed") for n in filter(inner.__contains__,there)}; out.update({f"{v}/opening/{n}":q for n,q in gaps.items() if q is not None})
         for n in of(CLOTH,there): out[f"{v}/beside/{n}"] = (o==0)&(near==sheet.id[n]) # The paper that lies nearest to this part.
         for n in of({"skin"},there): # An edge of skin is real beside the paper, or beside something that lies behind it. The other leg may cover it.
             out[f"{v}/clear/{n}"] = ~(bare|np.r_[False,sheet.hides[v][:,sheet.id[n]-1]]|np.array([False]+[base(k)==base(n) for k in sheet.names]))[o]
-        for n in of(PIECES,there): out[f"{v}/course/{n}"] = course(o==sheet.id[n])
+        for n in of(PIECES,there): out[f"{v}/strips/{n}"] = strips(sheet,v,[n],0) # It lies on others, so it ends where it is drawn.
         for n in of(WHOLE,there): out[f"{v}/shape/{n}"] = big(o==sheet.id[n])
         for n in there: out[f"{v}/round/{n}"] = solid.swell(out[f"{v}/shape/{n}"]) # As deep as it is wide.
         for n in of(SWELLS,there):

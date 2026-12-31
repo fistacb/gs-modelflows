@@ -5,9 +5,9 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage as nd
 import sheet as drawn_sheet
-from names import base,twin
+from names import base
 from schema import read,save,stored,surfaces
-from solid import INTO,away,depth_map
+from solid import INTO,away,depth_map,views_of
 
 TOWARD = dict(front=1,back=-1)
 PLAIN = 30 # From this distance on two colors are seen as different at a glance.
@@ -49,16 +49,6 @@ def outermost(sheet, builder, view):
     """The nearest point of all built parts at every pixel of a view, and which part it belongs to."""
     o = sheet.owner[view]; sign = TOWARD.get(view,-sheet.facing); names = list(builder.parts); deep = np.stack([np.full(o.shape,-np.inf),*(depth_map(builder.parts[n]["p"],o.shape,sheet,view,sign) for n in names)])
     return deep.max(0)*sign,deep.argmax(0),names
-
-
-def sideways(sheet, n):
-    """Whose picture in the side view stands for this part. The near arm or leg stands for both."""
-    near = {-1:"_L",1:"_R"}[sheet.facing]; return next((k for k in sorted([n,twin(n)],key=lambda k:k[-2:]!=near) if sheet.seen("side",k)),None)
-
-
-def views_of(sheet, name):
-    """The views that show a part, with the name it has there."""
-    return [(v,k) for v in sheet.views() for k in [sideways(sheet,name) if v=="side" else name if sheet.seen(v,name) else None] if k]
 
 
 def shown(sheet, builder, view):
@@ -129,6 +119,17 @@ def beside(sheet, parts, file, rows=None, zoom=1., step=1.25, skip=()):
     Image.fromarray(np.concatenate([np.concatenate(top,1),np.concatenate(low,1)],0)).save(file)
 
 
+def outlines(sheet, surfaces):
+    """Per view and part: drawn pixels that nothing of the part reaches, and places where the part shows on the background. surfaces: {part: its corners}."""
+    out = {}; stands = {k:dict(views_of(sheet,k)) for k in surfaces}
+    for view,o in sheet.owner.items():
+        far = away(o>0); out[view] = {}
+        for n in [n for n in sheet.names if sheet.seen(view,n)]:
+            p = np.vstack([np.zeros((0,3)),*(q for k,q in surfaces.items() if n in (k,stands[k].get(view)))]); own = o==sheet.id[n]; r,c,on = at(sheet,view,p,o.shape); got = np.zeros(o.shape,bool); got[r[on],c[on]] = True
+            got = nd.binary_closing(np.pad(got,2),np.ones((3,3)))[2:-2,2:-2]; past = got&(o==0); out[view][n] = dict(drawn=int(own.sum()),missing=int((own&~got).sum()),outside=int(past.sum()),outside_by=round(float(far[past].max(initial=0)),1))
+    return out
+
+
 def on_surface(made, surfaces):
     """How far the splats of every part lie from the surface that was settled for it, at most, in pixels."""
     from scipy.spatial import cKDTree
@@ -155,7 +156,7 @@ def check(work, out):
     bare_head([q for n,q in made.items() if rows[n]["unit"]=="body"],(skull.min()-5,skull.max()+.35*np.ptp(skull)),out/"bare_head.png")
     from_above(out/"full/static.ply",out/"preview.png"); from_above(out/"units/body/static.ply",out/"body.png")
     (out/"parts.png").write_bytes((work/"placed/owners.png").read_bytes()) # Which part every pixel was given to, those without a name as well.
-    tone = colors(sheet,figure,b,out); save(out/"colors.json",tone); away = on_surface(made,{n:q["p"] for n,q in surfaces(work,made).items()})
+    tone = colors(sheet,figure,b,out); save(out/"colors.json",tone); face = {n:q["p"] for n,q in surfaces(work,made).items()}; away = on_surface(made,face); save(out/"outlines.json",outlines(sheet,{n:q for n,q in face.items() if n not in alone}))
     bad = [*cfg["problems"],*sum(read(work/"placed/open.json").values(),[]),*compare(sheet,figure,b,out,1.),*(f"{v}: the color of {n} is off, {s:.0%} of it is plainly another color" for v,e in tone.items() for n,(_,_,s) in e.items() if s>SHARE),
            *(f"the splats of {n} lie up to {d:.1f} px off its surface" for n,d in away.items() if d>rows[n]["spacing"])]
     save(out/"check.json",bad); print(f"DIFFERENCES: {len(bad)}",*bad,sep="\n")

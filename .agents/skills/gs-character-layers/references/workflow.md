@@ -39,10 +39,10 @@ draft と find には、モデルの場所が要る。引数か環境変数で�
 | WORK/draft | figures.json（図の範囲）、tags.json（タグ）、words.json（探した言葉）、found（SAM 3 の答え）、points（関節と顔の点）、regions.json と figure番号.png（番号付きの領域） |
 | WORK/parts.json | エージェントが書く部品の一覧 |
 | WORK/relations.json | エージェントが書く、部品どうしの関係 |
-| WORK/measured | measurements.json（画素から測った値）、inferred.json（モデルの答え）、joints.json（関節の位置。手首は描かれた手に合わせて測った値、ほかはモデルの答えによる推定）、overlaps.json（どの部品とどの部品が、どのくらいの長さで接しているか、どれに囲まれているか。前後は入らない）、regions.npz（画素ごとの部品と色）、tables.npz（配置が使う範囲・輪郭・厚み）、figure.npz（部品ごとの色と輪郭線）、described.json（部品どうしの関係と、行ごとの幅。関係の表の limbs は、その部品が通す体の部位、paired は、左右に分ける部品かどうか）、views.npz（最後の比較だけに使う図）、open.json（見つからない部品）、owners.png |
-| WORK/placed | placement.json（関係、骨、推定の根拠。部品ごとの around は、その部品が包む物のうち、別々に外れる物の一覧）、values.npz（部品ごとの形の値、色の値、面の細かさ、置く位置への移動）、ink.npz（色を取るための、図の位置と、部品ごとの色の表）、outlines.json（輪郭のずれ）、views.npz、open.json、owners.png（計測の結果の写し） |
+| WORK/measured | measurements.json（画素から測った値）、inferred.json（モデルの答え）、joints.json（関節の位置。手首は描かれた手に合わせて測った値、ほかはモデルの答えによる推定）、overlaps.json（どの部品とどの部品が、どのくらいの長さで接しているか、どれに囲まれているか。前後は入らない）、regions.npz（画素ごとの部品と色）、tables.npz（配置が使う範囲・輪郭・厚み）、figure.npz（部品ごとの色と輪郭線）、described.json（部品どうしの関係と、行ごとの幅。関係の表の limbs は、その部品が通す体の部位、paired は、左右に分ける部品かどうか、covers_bones は、その部品が覆う骨。holds は包む相手、hosts は付く相手、most はいちばん大きく描かれている図、gap はすき間）、views.npz（最後の比較だけに使う図）、open.json（見つからない部品）、owners.png |
+| WORK/placed | placement.json（関係、骨、推定の根拠。部品ごとの around は、その部品が包む物のうち、別々に外れる物の一覧）、values.npz（部品ごとの形の値、色の値、面の細かさ、置く位置への移動）、ink.npz（色を取るための、図の位置と、部品ごとの色の表）、views.npz、open.json、owners.png（計測の結果の写し） |
 | WORK/surface | surfaces.npz（部品ごとの面と色）。build の最初に、placed だけから作る。fit では、着せ替えた後の面を書く |
-| OUT | units（部品ごとの点）、full（全部着せた姿）、set（着せ替え用）、compare.png、compare_head.png、bare_head.png、preview.png、body.png、differences.png、colors.png、parts.png、check.json、colors.json |
+| OUT | units（部品ごとの点）、full（全部着せた姿）、set（着せ替え用）、compare.png、compare_head.png、bare_head.png、preview.png、body.png、differences.png、colors.png、parts.png、check.json、colors.json、outlines.json（部品ごとの、原画の輪郭とできた面のずれ） |
 
 ## parts.json
 
