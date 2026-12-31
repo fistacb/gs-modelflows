@@ -1,21 +1,14 @@
 """Place one jointed human skeleton on estimated joints and describe the hidden body around its bones.
 
-Bone lengths, joint positions, waist and girth come from the drawing. assets/body.json holds plain ratios of
+Bone lengths, joint positions and girth come from the drawing. assets/body.json holds plain ratios of
 human thickness for what nothing in the drawing fixes. Splats are later placed around the bones; there is no mesh.
 """
-from pathlib import Path
-import json
 import numpy as np
-from PIL import Image,ImageDraw
 from scipy.optimize import least_squares
-import landmarks
-import measured_design as md
+from anatomy import MAIN,SIDES,require,template
 from shared.bones import axes,extent,field,rings
 
-ASSET = Path(__file__).resolve().parents[1]/"assets/body.json"
-SIDES = dict(R="right",L="left")
 LIMBS = dict(upper_arm=("shoulder","elbow"),forearm=("elbow","wrist"),thigh=("hip","knee"),shin=("knee","ankle"))
-MAIN = [f"{n}_{s}" for s in SIDES.values() for n in ("shoulder","elbow","wrist","hip","knee","ankle")]
 PARENT = dict(elbow="shoulder",wrist="elbow",knee="hip",ankle="knee")
 # The usual three standard errors before evidence counts as contradictory.
 REACH = 3.
@@ -25,16 +18,6 @@ MELT = .2
 CHAIN = [("head","neck"),("neck","torso"),("torso","hips")]+[pair for s in SIDES for pair in (
     ("torso","upper_arm_"+s),("upper_arm_"+s,"forearm_"+s),("forearm_"+s,"hand_"+s),
     ("hips","thigh_"+s),("thigh_"+s,"shin_"+s),("shin_"+s,"foot_"+s))]
-
-def require(ok,why):
-    if not ok: raise ValueError(why)
-
-def template(build):
-    data = md.read(ASSET)["builds"]
-    require(build in data,"build: female, male or neutral")
-    t = data[build]
-    turn = lambda v:{k:turn(q) for k,q in v.items()} if isinstance(v,dict) else np.asarray(v,float) if isinstance(v,list) else v
-    return turn(t)
 
 def grid(points):
     """The detector answers on a coarse grid. Its spacing is the least error any joint has."""
@@ -49,11 +32,10 @@ def bone(j,part):
     a,b = LIMBS[kind]
     return j[f"{a}_{SIDES[s]}"],j[f"{b}_{SIDES[s]}"]
 
-def joint_model(points,t,depth,trunk,floor):
+def joint_model(points,t,depth,trunk,floor,unit):
     """Left and right share bone lengths but not directions. Foreshortening becomes depth."""
     for k in MAIN:
         require(k in points and np.isfinite(points[k]).all() and points[k][2]>0,k+": joint missing")
-    unit = grid(points)
     seen = np.array([points[k][:2] for k in MAIN])
     spread = unit/np.minimum([points[k][2] for k in MAIN],1)
     tj = t["joints"]
@@ -101,7 +83,7 @@ def resize(limb,a,b,wide,deep):
     """One limb of the ratio table on a new bone. wide and deep are pixels per unit, one value or one per section."""
     return dict(a=np.asarray(a,float),b=np.asarray(b,float),t=limb["t"],w=limb["w"]*wide,cu=limb["cu"]*wide,d=limb["d"]*deep,cv=limb["cv"]*deep)
 
-def pose(t,j,scale,girth,head,feet,waist=None):
+def pose(t,j,scale,girth,head,feet):
     """All limbs of the body around the placed joints."""
     tj,L = t["joints"],t["limbs"]
     mid = lambda q,k:(q[k+"_right"]+q[k+"_left"])/2
@@ -116,17 +98,13 @@ def pose(t,j,scale,girth,head,feet,waist=None):
     neck,mark,low = spine(tj["neck"]),spine(tj["waist"]),hip.copy()
     chest,seat = gap(j,"shoulder")/gap(tj,"shoulder"),gap(j,"hip")/gap(tj,"hip")
     middle = (chest+seat)/2
-    if waist:
-        n = L["hips"]
-        middle = waist["wide"]/np.interp(waist["t"],n["t"],n["w"])
-        deep = waist["deep"]/np.interp(waist["t"],n["t"],n["d"]) if waist.get("deep") else scale*girth["torso"]
-    else: deep = scale*girth["torso"]
+    deep = scale*girth["torso"]
     s = L["torso"]["t"]
     top = (tsh[1]-tj["neck"][1])/(tj["waist"][1]-tj["neck"][1])
     ease = np.clip((s-top)/(1-top),0,1)
-    out["torso"] = resize(L["torso"],neck,mark,(chest*(1-ease)+middle*ease)*(1 if waist else girth["torso"]),scale*girth["torso"]*(1-ease)+deep*ease)
+    out["torso"] = resize(L["torso"],neck,mark,(chest*(1-ease)+middle*ease)*girth["torso"],scale*girth["torso"]*(1-ease)+deep*ease)
     s = L["hips"]["t"]; ease = np.clip(s,0,1)
-    out["hips"] = resize(L["hips"],mark,low,(middle*(1-ease)*(1 if waist else girth["torso"])+seat*ease*girth["hips"]),deep*(1-ease)+scale*girth["hips"]*ease)
+    out["hips"] = resize(L["hips"],mark,low,(middle*(1-ease)*girth["torso"]+seat*ease*girth["hips"]),deep*(1-ease)+scale*girth["hips"]*ease)
     hs,chin,tchin = head
     skull = lambda q:chin+(np.asarray(q)-tchin)*hs
     n = L["head"]; tall = np.linalg.norm(n["b"]-n["a"])*hs
@@ -149,7 +127,7 @@ def pose(t,j,scale,girth,head,feet,waist=None):
         way = np.arctan2(d[0],d[2])+yaw
         start = a+[c[0]*scale,c[1]*tall,c[2]*scale]
         out[n] = resize(f,start,start+[np.sin(way)*ahead,0,np.cos(way)*ahead],scale*wide,tall)
-    return connect(out,waist)
+    return connect(out)
 
 def section(limb,t):
     """Centre and half sizes of a limb at one place along its bone."""
@@ -169,7 +147,7 @@ def meet(a,b):
         out.append(dict(limb,w=limb["w"]*(wide/w)**k,d=limb["d"]*(deep/d)**k,cu=limb["cu"]+k*((middle-c)@u),cv=limb["cv"]+k*((middle-c)@v)))
     return out
 
-def connect(limbs,waist):
+def connect(limbs):
     """Close the trunk around the joints that carry the limbs."""
     out = dict(limbs)
     for s in SIDES:
@@ -180,12 +158,11 @@ def connect(limbs,waist):
     tops = [section(out["thigh_"+s],0) for s in SIDES]
     middle = section(h,1)[0][0]
     wide = max(abs(c[0]-middle)+w for c,w,_ in tops)
-    start = waist["t"] if waist else 0.
     t = np.linspace(h["t"][0],1,12)
     h = dict(h,**{k:np.interp(t,h["t"],h[k]) for k in ("w","d","cu","cv")},t=t)
-    k = np.clip((t-start)/(1-start),0,1); k = k*k*(3-2*k)
-    base = float(np.interp(start,t,h["w"]))
-    h["w"] = np.where(t<start,h["w"],base+(wide-base)*k)
+    k = np.clip(t,0,1); k = k*k*(3-2*k)
+    base = float(np.interp(0,t,h["w"]))
+    h["w"] = base+(wide-base)*k
     low = float(np.mean([w for _,w,_ in tops]))
     # Thighs leave the pelvis with its depth and taper from there, so the seat has no step.
     end,_,deep = section(h,1)
@@ -219,7 +196,7 @@ def cranium(limb,t,hs):
     back = n["cv"]-n["d"]
     # The skull ends where nothing of it is left behind the axis.
     left = np.flatnonzero(front-back<=0)
-    stop = left[0] if len(left) else len(y)
+    stop = left[0]
     require(stop>=3,"head: no skull above the chin")
     n = {k:(v[:stop] if k in ("t","w","cu") else v) for k,v in n.items()}
     return dict(n,d=((front-back)/2)[:stop],cv=((front+back)/2)[:stop])
@@ -228,10 +205,6 @@ def bounds(table,ids):
     """Limits in the front and side view. A view that does not show every listed piece still shows the whole figure,
     and nothing of the body can lie outside its silhouette."""
     return [outline(table,ids,v) if all(v in table[k].get("visible",{}) for k in ids) else silhouette(table,v) for v in ("front","side")]
-
-def span_of(d,y,view="side"):
-    runs = runs_of(d,view).get(y) if view in d.get("visible",{}) else None
-    return (min(a for a,b in runs),max(b for a,b in runs)) if runs else None
 
 def silhouette(table,view):
     out = {}
@@ -260,8 +233,15 @@ def outline(table,ids,view,sure=None):
         lim[y] = (-np.inf if l[2] else l[0],np.inf if r[3] else r[1])
     return lim
 
+def intervals(data, view):
+    """Runs per row, counted from the axis of the view. In the back view left and right are swapped."""
+    by = {}; origin,sign = dict(front=(0,1),side=data.get("side_axis"),back=(data.get("back_axis"),-1))[view]
+    for y,l,r in data.get("visible",{}).get(view,[]):
+        require(r>l,f"empty {view} interval")
+        by.setdefault(y,[]).append(tuple(sorted((sign*(l-origin),sign*(r-origin)))))
+    return {y:sorted(v) for y,v in by.items()}
+
 def runs_of(d,view):
-    from flow import intervals
     return intervals(d,view)
 
 def centre(d,view):
@@ -287,36 +267,13 @@ def pressure(over,pad):
     Both the amount and the worst place count, so a short breach is not averaged away."""
     return np.r_[(over/np.sqrt(len(over))).ravel(),over.max(0)]/pad
 
-def cover(table,ids,step):
-    """Clothes are one sampling step thick each, and one step of air lies on the skin."""
-    require(ids and all(k in table for k in ids),"layers: name every garment between skin and the measured edge")
-    return step*len(ids)
-
-def tight(table,g,step):
-    """Width, depth and middle of the trunk where a belt or waistband holds it."""
-    pad = cover(table,g["layers"],step)
-    d,(y0,y1) = table[g["id"]],g["y"]
-    rows = lambda d,view,y:[[f(q[i] for q in r) for f,i in ((min,0),(max,1))] for h,r in runs_of(d,view).items() if y[0]<=h<=y[1]]
-    front = np.array(rows(d,"front",(y0,y1)))
-    require(len(front)>=3,g["id"]+": no rows at the waist")
-    wide = float(np.median(front[:,1]-front[:,0]))
-    out = dict(y=(y0+y1)/2,wide=wide/2-pad,x=float(np.median(front.mean(1))))
-    s = g["side"]
-    e = np.array(rows(table[s["id"]],"side",s["y"]))
-    require(len(e)>=3,s["id"]+": no rows at the waist in the side view")
-    if s.get("edge")=="front": return dict(out,front=float(np.median(e[:,1]))-pad)
-    # The garment may already flare at the height where both edges are seen. Its front width tells by how much.
-    f = np.array(rows(table[s["id"]],"front",s["y"]))
-    flare = np.median(f[:,1]-f[:,0])/wide if len(f)>=3 else 1.
-    return dict(out,deep=float(np.median(e[:,1]-e[:,0]))/2/max(flare,1)-pad,z=float(np.median(e.mean(1))))
-
-def fit(cfg,table,points):
+def fit(cfg,table,points,unit):
+    """unit: the raster of the detector, as grid gives it for the points it found."""
     t = template(cfg["build"])
     tj,L = t["joints"],t["limbs"]
     require("pad" not in cfg and cfg.get("step",0)>0,"give the sampling step of the plan, not a pad")
     pad = float(cfg["step"])
     parts = list(L)
-    mid = lambda q,k:(q[k+"_right"]+q[k+"_left"])/2
     t["shoulder_to_hip"] = np.linalg.norm(tj["shoulder_left"]-tj["shoulder_right"])/np.linalg.norm(tj["hip_left"]-tj["hip_right"])
     depth = {k:centre(table[n],"side") for k,n in cfg.get("depth",{}).items()}
     require(set(depth)<=set(MAIN),"depth: joint names")
@@ -335,28 +292,14 @@ def fit(cfg,table,points):
     head = (hs,np.array([face[1][0],face[1][1],zchin]),tchin)
     size = float(np.median([np.linalg.norm(np.subtract(*(points[f"{k}_{s}"][:2] for k in q)))/np.linalg.norm(tj[f"{q[0]}_{s}"]-tj[f"{q[1]}_{s}"])
                             for q in LIMBS.values() for s in SIDES.values()]))
-    # The face places the shoulders. The waist places the hips, or the seat would press against the skirt.
+    # The face places the trunk.
     trunk = lambda k:zchin+(tj["skull"]-tchin)[2]*hs+(tj[k]-tj["skull"])[2]*size
-    waist = tight(table,cfg["waist"],pad) if "waist" in cfg else None
-    if waist:
-        hip = L["hips"]
-        top,seat = tj["waist"],mid(tj,"hip")
-        hy = np.mean([points[k][1] for k in ("hip_right","hip_left")]); sy = np.mean([points[k][1] for k in ("shoulder_right","shoulder_left")])
-        k = (hy-waist["y"])/(hy-sy)
-        ty = seat[1]+k*(mid(tj,"shoulder")-seat)[1]
-        waist["t"] = float(np.clip((ty-top[1])/(seat-top)[1],hip["t"][0],1))
-        # Middle of the section at the belt, seen from the hip joints.
-        middle = (top+waist["t"]*(seat-top))[2]+np.interp(waist["t"],hip["t"],hip["cv"])-seat[2]
-        if "z" not in waist: waist["z"] = waist["front"]-np.interp(waist["t"],hip["t"],hip["d"])*size
-        base = waist["z"]-middle*size
-        old = trunk
-        trunk = lambda k:base+(tj[k]-seat)[2]*size if k.split("_")[0] in ("hip","ankle") else old(k)
     feet = {}
     for n in ("foot_R","foot_L"):
         ids = cfg.get("feet",{}).get(n)
         feet[n] = np.array([0.,1.,1.,max(max(runs_of(table[k],"front")) for k in ids)-pad if ids else cfg["frame"][1]])
     floor = {side:feet["foot_"+s][3] for s,side in SIDES.items()}
-    v,error,unpack,seen,spread,unit,stray = joint_model(points,t,depth,trunk,floor)
+    v,error,unpack,seen,spread,unit,stray = joint_model(points,t,depth,trunk,floor,unit)
     def read(v):
         q,s,d = unpack(v)
         return dict(zip(MAIN,q)),float(np.exp(s)),dict(zip(LIMBS,np.exp(d)))
@@ -365,17 +308,17 @@ def fit(cfg,table,points):
     # Bone lengths may change with the clothes. The measure for girth must not, or both would trade against each other.
     j,scale,ratios = read(v)
     girth = {n:1. for n in parts}
-    make = lambda:pose(t,j,scale,girth,head,feet,waist)
+    make = lambda:pose(t,j,scale,girth,head,feet)
     # Seen skin and tight clothes fix the girth of their part. Hidden parts take the usual value of those.
     evidence = {}
     def read_girth():
         for n,g in cfg.get("girth",{}).items():
             require(n in parts,n+": unknown part")
-            off = cover(table,g["layers"],pad) if "layers" in g else 0
+            off = pad*len(g.get("layers",[])) # Clothes are one sampling step thick each.
             for _ in range(3):
                 rows = extent([make()[n]]); ratio = []
-                for y,(l,r) in outline(table,[g["id"]],"front",g.get("y")).items():
-                    if y in rows and np.isfinite([l,r]).all() and ("y" not in g or g["y"][0]<=y<=g["y"][1]):
+                for y,(l,r) in outline(table,[g["id"]],"front",g["y"]).items():
+                    if y in rows and np.isfinite([l,r]).all() and g["y"][0]<=y<=g["y"][1]:
                         ratio.append((r-l-2*off)/(rows[y][1]-rows[y][0]))
                 require(len(ratio)>=3,f"{n}: {g['id']} shows no complete width beside the body")
                 girth[n] *= float(np.median(ratio))
@@ -385,8 +328,7 @@ def fit(cfg,table,points):
     # Neck and head follow their own convention in a drawing, so they say nothing about the limbs.
     body = [g for n,g in evidence.items() if n not in ("neck","head")]
     usual = float(np.exp(np.mean(np.log(body)))) if body else 1.
-    for n in parts:
-        if n not in evidence: girth[n] = evidence.get(twin(n),usual)
+    for n in parts: girth[n] = evidence.get(n,evidence.get(twin(n),usual))
     first,slim = dict(girth),t["slim"]
     limits = {}
     for n,ids in cfg.get("inside",{}).items():
@@ -398,7 +340,7 @@ def fit(cfg,table,points):
     def place(q):
         j,_,ratios = read(q[:len(v)])
         girth.update({n:float(np.exp(g)) for n,g in zip(free,q[len(v):])})
-        limbs = pose(t,j,scale,girth,head,feet,waist)
+        limbs = pose(t,j,scale,girth,head,feet)
         return j,ratios,limbs
     def total(q):
         limbs = place(q)[2]
@@ -459,7 +401,7 @@ def fit(cfg,table,points):
     log = {k:dict(detected=points[k],spreads=float(m),final=j[k].tolist()) for k,m in zip(MAIN,moved)}
     lengths = {k:[float(np.linalg.norm(np.subtract(*bone(j,f"{k}_{s}")))) for s in SIDES] for k in LIMBS}
     report = dict(origin="inferred",build=cfg["build"],pixels_per_unit=scale,length_ratios=ratios,bone_length=lengths,
-                  detector_grid=unit,proportion_spread=stray,joints=log,waist=waist,
+                  detector_grid=unit,proportion_spread=stray,joints=log,
                   feet={n:dict(zip(("yaw","length","width","floor"),map(float,q))) for n,q in feet.items()},
                   girth={n:dict(start=first[n],final=girth[n],evidence=n in evidence,slimmest=slim[n]) for n in parts},
                   unresolved={n:dict(px=v[0].tolist(),y=v[1]) for n,v in left.items()})
@@ -493,46 +435,3 @@ def check(rows,j,limbs,unit,extra=[]):
         require(touch(whole(a),whole(b)),f"{a} and {b} do not touch")
     for n,r in rows.items():
         require(len(r)>=3 and list(r)==list(range(min(r),max(r)+1)) and np.isfinite(list(r.values())).all(),n+": broken section")
-
-def run(path,out):
-    from flow import evidence,save
-    root = path.parent
-    cfg = md.read(path)
-    raw,proof = md.verified(root/cfg["measurements"])
-    table = evidence(raw)
-    points = landmarks.bind(cfg,root,proof,{})
-    rows,shapes,report,problems = fit(cfg,table,points)
-    marks = md.read(Path(proof["marks"]))
-    side,back = marks["side"],marks.get("back",{}).get("origin")
-    parts = {}
-    for n,r in rows.items():
-        view = lambda b,f:sorted((side["origin"]+side["facing"]*b,side["origin"]+side["facing"]*f))
-        parts["body_"+n] = dict(side_axis=[side["origin"],side["facing"]],
-            visible=dict(front=[[y,a,b] for y,(a,b,_,_) in r.items()],side=[[y,*view(b,f)] for y,(_,_,b,f) in r.items()]),bones=shapes[n])
-    out.mkdir(parents=True)
-    save(out/"skeleton.json",dict(report,problems=problems))
-    preview(Path(proof["image"]),parts,report,marks,out/"body.png")
-    require(not problems,"; ".join(problems)+f". See {out/'body.png'}")
-    save(out/"parts.json",parts)
-    md.record(out/"parts.json",Path(proof["marks"]),Path(proof["image"]))
-    source = md.read(out/"parts.source.json")
-    for f in (path,root/cfg["landmarks"],root/cfg["measurements"],ASSET): source["inputs"][str(f.resolve())] = md.digest(f)
-    (out/"parts.source.json").write_text(json.dumps(source,indent=2),encoding="utf8")
-    print(json.dumps(dict(bone_length=report["bone_length"],unresolved=report["unresolved"]),indent=1))
-
-def preview(image,parts,report,marks,file):
-    im = Image.open(image).convert("RGB")
-    im = Image.blend(im,Image.new("RGB",im.size,"white"),.45)
-    d = ImageDraw.Draw(im)
-    colors = ["#d02020","#1060d0","#108040","#b06000","#8020a0"]
-    for i,(n,p) in enumerate(parts.items()):
-        if n=="body_cranium": continue
-        for v in ("front","side"):
-            q = p["visible"][v]
-            edge = [(l,y) for y,l,r in q]+[(r,y) for y,l,r in q[::-1]]
-            d.line(edge+edge[:1],fill=colors[i%5],width=2)
-    s = marks["side"]
-    for k,q in report["joints"].items():
-        for (x,y),c in ((q["detected"][:2],"cyan"),(q["final"][:2],"red"),((s["origin"]+s["facing"]*q["final"][2],q["final"][1]),"red")):
-            d.ellipse((x-4,y-4,x+4,y+4),fill=c,outline="black")
-    im.save(file)

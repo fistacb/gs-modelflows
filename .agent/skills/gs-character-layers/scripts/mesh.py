@@ -5,6 +5,7 @@ A shape that is changed is changed here, or before it gets here. Splats are laid
 """
 import numpy as np
 from scipy import ndimage as nd
+from scipy.spatial import cKDTree
 import solid
 
 
@@ -18,94 +19,53 @@ def facing(v, f):
     return unit(out)
 
 
-def wrap(volume, soft=0.):
-    """The surface where a volume is half full. One corner lies in every cell that the surface runs through."""
-    a = nd.gaussian_filter(np.pad(volume.v,3),soft) if soft else np.pad(volume.v,3); full = a>=.5
-    count = np.zeros(np.array(a.shape)-1,np.int8); corner = [(i,j,k) for i in (0,1) for j in (0,1) for k in (0,1)]
-    part = lambda q,c: q[tuple(slice(s,q.shape[i]-1+s) for i,s in enumerate(c))]
-    for c in corner: count += part(full,c)
-    cell = np.argwhere((count>0)&(count<len(corner)))
-    if not len(cell): raise ValueError("a part came out empty") # Placer.run goes on with the others and reports it.
-    value = np.stack([a[tuple((cell+c).T)] for c in corner],1); at = np.zeros((len(cell),3)); hits = np.zeros(len(cell))
-    for i,c in enumerate(corner):
-        for j,d in enumerate(corner):
-            if j<=i or np.abs(np.subtract(c,d)).sum()!=1: continue
-            p,q = value[:,i],value[:,j]; m = (p>=.5)!=(q>=.5); t = np.where(m,(.5-p)/np.where(m,q-p,1),0)
-            at += m[:,None]*(np.array(c)+t[:,None]*np.subtract(d,c)); hits += m
-    at = cell+at/hits[:,None]
-    ids = np.full(count.shape,-1,np.int32); ids[tuple(cell.T)] = np.arange(len(cell)); f = []
-    for k in range(3):
-        i,j = (k+1)%3,(k+2)%3; lo = [slice(1,-1)]*3; hi = list(lo); lo[k],hi[k] = slice(0,-1),slice(1,None)
-        x,y = full[tuple(lo)],full[tuple(hi)]; e = np.argwhere(x!=y); e[:,i] += 1; e[:,j] += 1
-        four = []
-        for s,t in ((1,1),(0,1),(0,0),(1,0)): q = e.copy(); q[:,i] -= s; q[:,j] -= t; four.append(ids[tuple(q.T)])
-        four = np.stack(four,1); out = full[tuple(e.T)]; four[~out] = four[~out][:,::-1]; f += [four[:,[0,1,2]],four[:,[0,2,3]]]
-    slope = np.stack([nd.map_coordinates(np.gradient(a,axis=k),at.T,order=1) for k in range(3)],1)
-    v = (at[:,[2,0,1]]-3)*volume.h+volume.low; n = -unit(slope[:,[2,0,1]]); f = np.vstack(f)
-    # The grid counts height, depth, width. That is a turn of width, height, depth, so the triangles keep their sense.
-    return dict(p=v,n=n,f=f)
-
-
 def ends(m, room):
     """The surface up to where room, one number per corner, falls to zero. The border runs along that line, not along corners."""
-    room = np.asarray(room,float); room = np.where(room==0,1e-9,room); f = m["f"]; on = room[f]>0; total = on.sum(1)
-    keys = [k for k in m if k!="f"]; done = [f[total==3]]; new = {k:[m[k]] for k in keys}; at = len(m["p"])
-    for want in (1,2):
-        q,s = f[total==want],on[total==want]
-        if not len(q): continue
-        lone = (s if want==1 else ~s).argmax(1); r = np.arange(len(q)); a,b,c = (q[r,(lone+i)%3] for i in range(3)); two = []
+    room = np.asarray(room,float); f = m["f"]; rest = {k:[m[k]] for k in {*m}-{"f"}}; on = room[f]>0; total = on.sum(1); done = [f[total==3]]; at = len(m["p"])
+    # One corner that stays gives one triangle, one that goes leaves a square, which is two.
+    for want,lone,left in ((1,on,((0,3,4),)),(2,~on,((3,1,2),(3,2,4)))):
+        q = f[total==want]; first = lone[total==want].argmax(1); r = np.arange(len(q)); a,b,c = (q[r,(first+i)%3] for i in range(3))
         for other in (b,c):
             t = room[a]/(room[a]-room[other])
-            for k in keys: new[k].append(m[k][a]+(m[k][other]-m[k][a])*t[:,None])
-            two.append(at+r); at += len(q)
-        done += [np.stack([a,*two],1)] if want==1 else [np.stack([two[0],b,c],1),np.stack([two[0],c,two[1]],1)]
-    out = {k:np.vstack(q) for k,q in new.items()}; out["f"] = np.vstack(done); out["n"] = unit(out["n"]); return tidy(out)
+            for k in rest: rest[k].append(m[k][a]+(m[k][other]-m[k][a])*t[:,None])
+        five = np.stack([a,b,c,at+r,at+len(q)+r],1); done += [five[:,list(k)] for k in left]; at += 2*len(q)
+    out = {k:np.vstack(q) for k,q in rest.items()}; return tidy({**out,"n":unit(out["n"]),"f":np.vstack(done)})
 
 
 def tidy(m):
     """Corners that no triangle uses are dropped, and corners at one place are one."""
-    key = np.round(m["p"]*1e4).astype(np.int64); _,first,same = np.unique(key,axis=0,return_index=True,return_inverse=True); same = same.ravel()
-    side = np.einsum("ij,ij->i",m["n"],m["n"][first][same])>0 # Two sides of a sheet without thickness stay two.
-    to = np.where(side,first[same],np.arange(len(same))); f = to[m["f"]]; f = f[(f[:,0]!=f[:,1])&(f[:,1]!=f[:,2])&(f[:,0]!=f[:,2])]
-    used,f = np.unique(f,return_inverse=True)
-    return {**{k:q[used] for k,q in m.items() if k!="f"},"f":f.reshape(-1,3)}
+    _,first,same = np.unique(np.round(m["p"]*1e4).astype(np.int64),axis=0,return_index=True,return_inverse=True); used,f = np.unique(first[same.ravel()][m["f"]],return_inverse=True)
+    return {**{k:m[k][used] for k in {*m}-{"f"}},"f":f.reshape(-1,3)}
 
 
 def refine(m, size):
     """Edges longer than size get a corner in the middle, until there are none. The surface itself stays as it is."""
-    keys = [k for k in m if k!="f"]; m = dict(m)
-    while True:
-        f = m["f"]; e = np.sort(np.stack([f,np.roll(f,-1,1)],-1),-1); long = np.linalg.norm(m["p"][e[...,0]]-m["p"][e[...,1]],axis=-1)>size
-        if not long.any(): m["n"] = unit(m["n"]); return m
-        code = e[...,0].astype(np.int64)*len(m["p"])+e[...,1]; some,which = np.unique(code[long],return_inverse=True); mid = np.full(f.shape,-1); mid[long] = len(m["p"])+which.ravel()
-        a,b = some//len(m["p"]),some%len(m["p"])
-        for k in keys: m[k] = np.vstack([m[k],(m[k][a]+m[k][b])/2])
-        out = [f[~long.any(1)]]; total = long.sum(1)
+    rest = {k:m[k] for k in {*m}-{"f"}}; f = m["f"]; far = np.linalg.norm(m["p"][f]-m["p"][np.roll(f,-1,1)],axis=-1).max()
+    for _ in range(int(np.ceil(np.log2(max(far/size,1))))+1):
+        e = np.sort(np.stack([f,np.roll(f,-1,1)],-1),-1); long = np.linalg.norm(rest["p"][e[...,0]]-rest["p"][e[...,1]],axis=-1)>size; count = len(rest["p"])
+        code = e[...,0].astype(np.int64)*count+e[...,1]; some,which = np.unique(code[long],return_inverse=True); mid = np.full(f.shape,-1); mid[long] = count+which.ravel()
+        for k in rest: rest[k] = np.vstack([rest[k],(rest[k][some//count]+rest[k][some%count])/2])
+        total = long.sum(1); six = np.c_[f,mid]; out = [f[total==0]]
         for turn in range(3):
             i,j,k = turn,(turn+1)%3,(turn+2)%3
-            q = (total==1)&long[:,i]; g,h = f[q],mid[q]; out += [np.stack([g[:,i],h[:,i],g[:,k]],1),np.stack([h[:,i],g[:,j],g[:,k]],1)]
-            q = (total==2)&~long[:,k]; g,h = f[q],mid[q]; out += [np.stack([h[:,i],g[:,j],h[:,j]],1),np.stack([g[:,i],h[:,i],h[:,j]],1),np.stack([g[:,i],h[:,j],g[:,k]],1)]
-        g,h = f[total==3],mid[total==3]; out += [np.stack([g[:,0],h[:,0],h[:,2]],1),np.stack([h[:,0],g[:,1],h[:,1]],1),np.stack([h[:,2],h[:,1],g[:,2]],1),h]
-        m["f"] = np.vstack(out)
+            for q,four in (((total==1)&long[:,i],((i,i+3,k),(i+3,j,k))),((total==2)&~long[:,k],((i+3,j,j+3),(i,i+3,j+3),(i,j+3,k))),(total==3,((i,i+3,k+3),))): out += [six[q][:,list(t)] for t in four]
+        f = np.vstack([*out,mid[total==3]])
+    return {**rest,"n":unit(rest["n"]),"f":f}
 
 
-def join(parts):
-    """Several surfaces as one."""
-    at = np.cumsum([0]+[len(q["p"]) for q in parts]); keys = [k for k in parts[0] if k!="f"]
-    return {**{k:np.vstack([q[k] for q in parts]) for k in keys},"f":np.vstack([q["f"]+i for q,i in zip(parts,at)])}
-
-
-def net(g, closed):
-    """A surface through rows of places, g[row, place]. closed: the last place of a row is next to the first."""
-    a,b = g.shape[:2]; i = np.arange(a*b).reshape(a,b); j = np.roll(i,-1,1); q = [i[:-1],i[1:],j[1:],j[:-1]]
-    if not closed: q = [k[:,:-1] for k in q]
-    q = [k.ravel() for k in q]; v = g.reshape(-1,3); f = np.vstack([np.stack([q[0],q[1],q[2]],1),np.stack([q[0],q[2],q[3]],1)])
+def net(g):
+    """A surface through rows of places, g[row, place]. The last place of a row is next to the first."""
+    i = np.arange(g.shape[0]*g.shape[1]).reshape(g.shape[:2]); j = np.roll(i,-1,1); q = [k.ravel() for k in (i[:-1],i[1:],j[1:],j[:-1])]; v = g.reshape(-1,3); f = np.vstack([np.stack(q[:3],1),np.stack([q[0],*q[2:]],1)])
     return dict(p=v,n=facing(v,f),f=f)
 
 
-def turned(m):
-    """The same surface with its two sides exchanged."""
-    return {**m,"n":-m["n"],"f":m["f"][:,::-1]}
+def calm(m, width):
+    """The directions of a surface, each averaged with those around it as far as width along the surface. A view is chosen by them, and unevenness finer than a drawn line is not seen in any view."""
+    from scipy.sparse import coo_matrix
+    f,n = m["f"],unit(m["n"]); i,j = f.ravel(),np.roll(f,-1,1).ravel(); size = float(np.linalg.norm(m["p"][i]-m["p"][j],axis=1).mean()); k = len(n)
+    near = coo_matrix((np.ones(2*len(i)),(np.r_[i,j],np.r_[j,i])),(k,k)).tocsr(); near.data[:] = 1; much = np.asarray(near.sum(1)).ravel()[:,None]+1
+    for _ in range(int(np.ceil((width/size)**2))): n = (near@n+n)/much # So many steps of one edge reach that far.
+    return unit(n)
 
 
 def lay(m, step):
@@ -125,53 +85,31 @@ def lay(m, step):
     return P[first],n[first],np.einsum("nk,nkd->nd",W[first],m["rgb"][f[T[first]]])
 
 
-def filled(p, size):
-    """What a surface encloses, as cells. In every cross section, along each of the three directions, what lies inside of a
-    closed line is filled, so that a garment that is open below counts as full too. Returns the corner of the cells and the cells."""
-    from scipy import ndimage as nd
-    low = np.floor(p.min(0)/size).astype(int)-3; at = np.round(p/size).astype(int)-low; v = np.zeros(at.max(0)+4,bool); v[tuple(at.T)] = True; v = nd.binary_closing(v,np.ones((3,3,3))); out = v.copy()
-    for k in range(3): out |= nd.binary_fill_holes(v,nd.generate_binary_structure(3,1)&(np.abs(np.indices((3,3,3))[k]-1)==0))
-    return low,out
-
-
 class Under:
-    """Everything a garment is worn over, as one solid. Tells how far outside of it a place lies, negative inside, and the way out."""
-    def __init__(self, solids, places, size, margin=16):
-        """solids: from filled. places: the corners of the garment, which say how much space is needed."""
-        from scipy import ndimage as nd
-        self.size = size; self.low = np.floor(places.min(0)/size).astype(int)-margin; shape = np.ceil(places.max(0)/size).astype(int)+margin-self.low; v = np.zeros(shape,bool)
-        for low,s in solids:
-            a = np.maximum(low,self.low); b = np.minimum(low+s.shape,self.low+shape)
-            if (a<b).all(): v[tuple(slice(*q) for q in zip(a-self.low,b-self.low))] |= s[tuple(slice(*q) for q in zip(a-low,b-low))]
-        self.any = v.any(); d = (nd.distance_transform_edt(~v)-nd.distance_transform_edt(v)).astype(np.float32) if self.any else np.full(shape,np.inf,np.float32)
-        self.d = nd.gaussian_filter(d,1.) if self.any else d
+    """Everything a garment is worn over. Tells how far outside of it a place lies, negative inside, and the way out."""
+    def __init__(self, parts):
+        """parts: the surfaces of what lies below, each with p and n."""
+        self.parts = [(cKDTree(m["p"]),m["p"],m["n"]) for m in parts]
 
     def __call__(self, p):
-        from scipy import ndimage as nd
-        if not self.any: return np.full(len(p),np.inf),np.zeros((len(p),3))
-        q = (p/self.size-self.low).T; at = lambda k,o: nd.map_coordinates(self.d,q+o*np.eye(3)[k][:,None],order=1,mode="nearest")
-        return at(0,0)*self.size,unit(np.stack([at(k,1)-at(k,-1) for k in range(3)],1))
+        """The nearest corner of every part tells how far away it is, and its direction on which side. The part with the smallest value counts."""
+        d,way = [],[]
+        for tree,q,n in self.parts: far,i = tree.query(p); d.append(far*np.sign(((p-q[i])*n[i]).sum(1))); way.append(n[i])
+        k = np.argmin(d,0),np.arange(len(p)); return np.stack(d)[k],np.stack(way)[k]
 
 
-def over(m, own, new, gap, scale, size, turns=16):
+def over(m, own, new, gap, scale, size, turns=8):
     """A garment laid over what is under it on another body, from the inside out.
 
     m: its surface, already in the size and place for the new body. own: how far each corner lay outside of what is under it on
     its own body. new: Under, on the new body. Every corner keeps that room, up to gap. What has to give way takes the cloth
     around it along, both sides of it alike, so that it keeps its thickness and gets no step. A corner that was inside on its own
-    body closes an end of the garment, across the body, and only goes along. Returns the surface, how far each corner went, and by how much something below still comes out."""
-    from scipy import ndimage as nd
-    p = m["p"].copy(); out = own>=0; room = np.where(out,np.minimum(own,gap)*scale,-np.inf); wide = 4.
-    for turn in range(turns):
-        d,way = new(p); lack = solid.over(d,room,np.inf)-d
-        if not (lack>.05*size).any(): break
-        push = lack[:,None]*way
-        if turn<turns//2: # The last turns only make sure of the room.
-            low = np.floor(p.min(0)/size).astype(int); at = tuple((np.floor(p/size).astype(int)-low).T); shape = [k.max()+1 for k in at]; flat = np.ravel_multi_index(at,shape)
-            blur = lambda w: nd.gaussian_filter(np.bincount(flat,w,int(np.prod(shape))).reshape(shape),wide)[at]
-            near = np.stack([blur(push[:,k]) for k in range(3)],1)/np.maximum(blur(np.ones(len(p))),1e-9)[:,None]
-            short = np.maximum(lack-np.einsum("ij,ij->i",near,way),0); push = near+short[:,None]*way
-        else: push = 2*push # On an even slope one step is enough. In a fold the way out turns, and only going on past it gets there.
-        p += push
-    left = float(np.maximum(-new(p)[0][out],0).max(initial=0)) # How far something below still comes out. Nothing, unless there was no room.
-    return dict(m,p=p,n=facing(p,m["f"])),p-m["p"],left
+    body closes an end of the garment, across the body. Returns the surface, how far each corner went, and by how much something below still comes out."""
+    p = m["p"].copy(); room = np.minimum(own,gap)*scale; wide = 4.
+    for _ in range(turns):
+        d,way = new(p); lack = solid.over(d,room,np.inf)-d; push = lack[:,None]*way
+        low = np.floor(p.min(0)/size).astype(int); at = tuple((np.floor(p/size).astype(int)-low).T); shape = [k.max()+1 for k in at]; flat = np.ravel_multi_index(at,shape)
+        blur = lambda w: nd.gaussian_filter(np.bincount(flat,w,int(np.prod(shape))).reshape(shape),wide)[at]
+        near = np.stack([blur(push[:,k]) for k in range(3)],1)/np.maximum(blur(np.ones(len(p))),1e-9)[:,None]; p += near+np.maximum(lack-np.einsum("ij,ij->i",near,way),0)[:,None]*way
+    for _ in range(turns): d,way = new(p); p += 2*(solid.over(d,room,np.inf)-d)[:,None]*way # Only to make sure of the room. On an even slope one step is enough. In a fold the way out turns, and only going on past it gets there.
+    return dict(m,p=p,n=facing(p,m["f"])),p-m["p"],float(np.maximum(np.minimum(room,0)-new(p)[0],0).max(initial=0))

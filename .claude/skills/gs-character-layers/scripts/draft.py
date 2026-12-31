@@ -15,9 +15,9 @@ BODY = ("face","hair","neck","ear","eye","hand") # Everybody has these, so they 
 
 def words(tags, views, items):
     """{figure: words}. A tag counts in every figure of the person, because each view hides something."""
-    said = lambda ks: {t.replace("_"," ") for k in ks for t,s in tags[k].items() if s>=SAID and "(" not in t and any(c.isalpha() for c in t)}
-    person = [k for k in tags if k not in items]; every = said(person)
-    return {k:sorted(every|set(BODY)) if k in person else sorted(said([k])) for k in tags}
+    said = lambda ks: {t.replace("_"," ") for k in ks for t,s in tags[k].items() if s>=SAID and "(" not in t}
+    person = set(tags)-set(items)
+    return {k:sorted(said([k])) for k in tags}|dict.fromkeys(person,sorted(said(person)|set(BODY)))
 
 
 def tiles(size, across=2):
@@ -40,7 +40,6 @@ def regions(rows, masks, solid, cell):
     firm = lambda q: q.get("stable",1.)
     for i in sorted([i for i,q in enumerate(rows) if q["score"]>=SURE and firm(q)>=SURE],key=lambda i:-rows[i]["score"]*firm(rows[i])):
         m = masks[i]&solid
-        if not m.any(): continue
         twin = next((k for k in kept if same(k["mask"],m)>=SURE),None)
         if twin: twin["words"].setdefault(rows[i]["word"],rows[i]["score"])
         else: kept.append(dict(mask=m,words={rows[i]["word"]:rows[i]["score"]}))
@@ -57,9 +56,7 @@ def regions(rows, masks, solid, cell):
         # Where drawn lines meet, a blot is left that is hardly wider than one answer. What is smaller than two and still a thing is looked for by its name.
         if nd.distance_transform_edt(np.pad(lab[s]==i+1,1)).max()<cell: continue
         out.append(dict(words={})); owner[s][lab[s]==i+1] = len(out)
-    seam = solid&(owner==0)
-    if seam.any() and (owner>0).any():
-        _,(y,x) = nd.distance_transform_edt(owner==0,return_indices=True); owner[seam] = owner[y,x][seam]
+    y,x = nd.distance_transform_edt(owner==0,return_distances=False,return_indices=True); owner = owner[y,x]*solid
     # Something else can run between two pieces of one answer. Each piece gets its own number, so that each can be named.
     for i in range(len(out)):
         lab,n = nd.label(owner==i+1,np.ones((3,3))); wide = [j+1 for j in range(n) if nd.distance_transform_edt(np.pad(lab==j+1,1)).max()>=cell]

@@ -24,20 +24,12 @@
  "solid.py": {
   "1e-12": "keeps a division from running into zero",
   "1e-06": "keeps a division from running into zero",
-  "0.001": "keeps a division from running into zero",
-  "0.05": "weight of a color where the part itself is not seen, so that some color is always found",
-  "0.8": "quantile: the fifth of a part that lies clearest of the lines gives its color where hardly anything lies clear",
   "0.5": "middle of a pixel, half of a cell, or the border between full and empty",
-  "0.7": "weight of the side view on the far half of the body",
   "1.5": "filter width in pixels",
   "3": "axes, colors, neighbours, or width of a fade in pixels",
   "4.0": "first guess of a radius for the solver",
   "4": "margin of a box, or length of a median filter",
-  "6": "how fast a view stops counting as the surface turns away, and width of the filter for shaded color",
-  "12": "width of the fade to the typical color",
-  "1e-09": "keeps a division by nothing from failing",
-  "5": "how many times the reach of a color is doubled, until it goes across a part",
-  "255.0": "white, the brightest color of an image"
+  "5": "how many times the reach of a color is doubled, until it goes across a part"
  },
  "place.py": {
   "1e-09": "keeps a division from running into zero",
@@ -70,7 +62,9 @@
   "721": "directions around a crown, fine",
   "6000000.0": "largest number of cells of a grid, for memory",
   "0.01": "share of the points of a part from which crossing() reports it; it shapes nothing",
-  "0.001": "keeps a division from running into zero"
+  "0.001": "keeps a division from running into zero",
+  "400": "how finely the flatness of the face is searched: steps between an oval and the squarest section, joined by straight lines",
+  "1000000.0": "stands for no limit of the thickness; an endless one cannot be calculated with, since endless times nothing is no number"
  },
  "build.py": {
   "0.28209479": "format of the PLY file: scale, column, opacity and color constant",
@@ -94,24 +88,6 @@
   "10000.0": "rounds a place to a ten thousandth of a pixel, to find equal corners",
   "0.05": "share of a splat below which nothing is left to push"
  },
- "make.py": {
-  "288": "SAM 3 answers with 288 cells along a picture",
-  "4.0": "zoom of the picture of the head",
-  "3": "neighbours, or the usual width of a line where none can be read",
-  "8": "how many pixels from the border inward the line is looked for",
-  "100": "100 pixels are 1 unit in the files",
-  "45": "angle of a preview picture",
-  "90": "angle of a preview picture",
-  "180": "angle of a preview picture",
-  "255": "range of a color",
-  "5": "margin of the picture of the head",
-  "0.35": "margin of the picture of the head",
-  "0.1": "margin around a region that is searched again",
-  "0.8": "size of a splat against its spacing, as build.py writes it",
-  "0.5": "middle of a pixel, or of the range of a color",
-  "0.25": "share of the contrast at which a dark line ends",
-  "0.28209479": "constant term of the spherical harmonics, by which the PLY format scales colors"
- },
  "form.py": {
   "1e-06": "keeps a division by nothing from failing",
   "3": "a step without a corner at its ends, 3t^2-2t^3, or the three directions",
@@ -119,7 +95,10 @@
   "0.5": "middle of a pixel, half of a cell, or the border between full and empty",
   "6000000.0": "largest number of cells of a grid, for memory",
   "6": "margin of a grid",
-  "1.5": "spacing of the surface around the face, end of a cut and fade of the line around the face, in pixels"
+  "1.5": "spacing of the surface around the face, end of a cut and fade of the line around the face, in pixels",
+  "8": "rounds of the calculation that takes the skin back",
+  "0.9": "quantile that leaves out single pixels",
+  "721": "places around a closed shape, two to a degree"
  },
  "joints.py": {
   "0.5": "half a pixel, or halfway between two values",
@@ -147,10 +126,7 @@
  },
  "assign.py": {
   "32": "bins of a color histogram",
-  "1.5": "assumption: by how many bins one color varies",
-  "0.05": "assumption: how often SAM 3 misses a place, not measured; squared where the part does not go on there either",
   "0.2": "step of a calculation, stable below 1/4",
-  "0.98": "assumption: a drawn line stops nearly all, never all",
   "1e-06": "keeps a division by nothing from failing",
   "1e-09": "keeps a division by nothing from failing",
   "3": "the 3 x 3 pixels around one, or the three colors or directions",
@@ -161,7 +137,8 @@
   "255.0": "white",
   "256": "the number of steps of a color",
   "4": "the four directions",
-  "1000000.0": "stands for a part that shows nowhere, so that sums stay finite"
+  "1000000.0": "stands for a part that shows nowhere, so that sums stay finite",
+  "12": "a value that was rounded to a bin is off by one bin divided by the root of 12, by calculation"
  },
  "rim.py": {
   "0.1": "the front counts ten times as much as the other views, since the finished figure is compared with it",
@@ -210,11 +187,33 @@
   "0.6": "only how a picture for people looks",
   "0.75": "only how a picture for people looks",
   "0.98": "only how a picture for people looks",
-  "1.25": "only how a picture for people looks"
+  "1.25": "only how a picture for people looks",
+  "45": "angle of a preview picture",
+  "180": "angle of a preview picture",
+  "100": "100 pixels are 1 unit in the files",
+  "0.28209479": "constant term of the spherical harmonics, by which the PLY format scales colors"
  },
  "relate.py": {
   "0.5": "middle of a pixel, half of a cell, or the border between full and empty",
   "3": "axes, colors, neighbours, the fewest rows from which a line is read, or width of the stretch in which the waist is looked for",
   "288": "cells along a picture in which SAM 3 answers"
+ },
+ "measure.py": {
+  "0.1": "margin around a region that is searched again",
+  "288": "SAM 3 answers with 288 cells along a picture",
+  "255": "range of a color",
+  "8": "how many pixels from the border inward the line is looked for",
+  "3": "neighbours, or the usual width of a line where none can be read",
+  "0.5": "middle of a pixel, or of the range of a color"
+ },
+ "refit.py": {
+  "100": "100 pixels are 1 unit in the files"
+ },
+ "sheet.py": {
+  "0.001": "keeps a division from running into zero",
+  "1e-09": "keeps a division by nothing from failing",
+  "5": "how many times the reach of a color is doubled, until it goes across a part",
+  "4": "margin of a box, or length of a median filter",
+  "3": "axes, colors, neighbours, or width of a fade in pixels"
  }
 }

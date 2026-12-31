@@ -9,13 +9,11 @@ import re
 import numpy as np
 from PIL import Image,ImageDraw
 from scipy import ndimage as nd
-import figures
+import solid
+from schema import read
 
 # SAM 3 was trained to answer yes at one half.
 SURE = .5
-
-
-def read(p): return json.loads(Path(p).read_text(encoding="utf8"))
 
 
 def name_views(tags):
@@ -34,31 +32,31 @@ def name_views(tags):
 
 def masks_of(folder, view):
     """All candidates of a figure: rows with word, score and scope, and their masks."""
-    rows = read(Path(folder)/"found.json")["found"][view] if (Path(folder)/"found.json").exists() else None
-    with np.load(Path(folder)/f"{view}.npz") as z: bits = z["bits"]
-    return rows,bits
+    with np.load(Path(folder)/f"{view}.npz") as z: return read(Path(folder)/"found.json")["found"][view],z["bits"]
 
 
 def named(rows, masks, words, around):
-    """Which answers name the part that was asked for inside of a larger thing. Asked for a brim, the model may answer with the whole hat.
-    So an answer counts if the model is surer of it than it is alike to the thing around. Of answers for one place the one that wins by most counts."""
-    win = [q["score"]-(m&around).sum()/max((m|around).sum(),1) for q,m in zip(rows,masks)]; out = []
-    for i in sorted((i for i,q in enumerate(rows) if q["word"] in words and q["score"]>=SURE and win[i]>0 and masks[i].any()),key=lambda i:-win[i]):
-        if not any((masks[i]&masks[j]).any() for j in out): out.append(i)
+    """Which answers name the part that was asked for inside of a larger thing. Asked for a brim, the model may answer with the whole hat, and asked for a cloth, with one beside it.
+    So an answer counts by how sure the model is, how firm its border is and how much of it lies in that thing, times how unlike it is to all of it.
+    Whoever asked has seen the part in the drawing, so the best answer is taken. It may reach below what lies over it. Further ones for other places have to be sure by themselves, and lie in that thing for the most part."""
+    win = [q["score"]*q.get("stable",1.)*(m&around).sum()/max(m.sum(),1)*(1-(m&around).sum()/max((m|around).sum(),1)) for q,m in zip(rows,masks)]; out = []
+    for i in sorted((i for i,q in enumerate(rows) if q["word"] in words and win[i]>0),key=lambda i:-win[i]):
+        if not out or rows[i]["score"]>=SURE and 2*(masks[i]&around).sum()>masks[i].sum() and not any((masks[i]&masks[j]).any() for j in out): out.append(i)
     return out
 
 
-def far_limbs(found, table, owner, names):
-    """Pixels of the far arm or leg in a side view: the smaller of two separate answers for one kind of limb."""
-    out = np.zeros(owner.shape,bool)
-    for n in names:
-        q = sorted([m for k,m,_ in found if k==n],key=lambda m:-m.sum()) if table[n].get("limb") else []
-        for m in q[1:]:
-            if (m&~q[0]).any():
-                # Every pixel of the part goes to the nearer of the two.
-                d = lambda a: nd.distance_transform_edt(~a)
-                out |= (owner==names.index(n)+1)&(d(m&~q[0])<d(q[0]))
+def far_limbs(limbs, owner, dark):
+    """Pixels of the far arm or leg in a side view. limbs: {number of a part: the pixels of its regions that the agent called far, and those of all others}. dark: the drawn lines.
+    Every area between drawn lines belongs to one limb as a whole: to the far one if most of its pixels lie nearest to a far region. A line belongs to the area nearest to it."""
+    out = np.zeros(owner.shape,bool); nearest = lambda a: tuple(nd.distance_transform_edt(~a,return_indices=True)[1])
+    for n,(far,rest) in limbs.items():
+        own = owner==n; lab,c = nd.label(own&~dark); most = nd.mean(far[nearest(far|rest)],lab,np.arange(c+1))>.5; most[0] = False; out |= own&most[lab[nearest(lab>0)]]
     return out
+
+
+def remainder(mask, cell):
+    """The largest connected piece of a mask after what is thinner than a cell is left out. Nothing if nothing is that wide."""
+    lab,_ = nd.label(solid.opened(mask,cell),np.ones((3,3))); size = np.bincount(lab.ravel()); size[0] = 0; return (lab>0)&(lab==size.argmax())
 
 
 COLORS = [tuple(int(255*q) for q in __import__("colorsys").hsv_to_rgb((i*.381966)%1,.55+.4*(i%2),1-.35*((i//2)%2))) for i in range(64)]

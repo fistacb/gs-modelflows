@@ -1,36 +1,69 @@
 """Compare what was built with what was drawn, part by part and pixel by pixel."""
+import re
+from types import SimpleNamespace
 import numpy as np
 from PIL import Image
 from scipy import ndimage as nd
-from relate import base
+import sheet as drawn_sheet
+from names import base,twin
+from schema import read,save,stored,surfaces
+from solid import INTO,away,depth_map
 
-
+TOWARD = dict(front=1,back=-1)
 PLAIN = 30 # From this distance on two colors are seen as different at a glance.
 SHARE = .02 # Up to this share of a part single pixels may differ, such as a shine.
 
 
+TOWARDS = dict(front=[(0,0,1)],back=[(0,0,-1)],side=[(1,0,0),(-1,0,0)]) # Where the viewer stands. The side view stands for both sides of the body.
+
+
 def colors(sheet, parts, builder, out):
     """How far the color of the model is from the drawn one: {view: {part: (pixels, how far off on average, share of them that is plainly another color)}}.
-    Only pixels count that show the same part in both, away from the drawn line around it. A place may be off by the width of that line."""
-    found = {}; tiles = []; reach = 2*int(np.ceil(builder.line))+1
+    Only pixels count that show the same part in both, away from the drawn line around it. The near arm at the side is compared where the front view has it, as it was placed. A place may be off by the width of that line."""
+    found = {}; tiles = []; half = int(np.ceil(builder.line))
     for v in sheet.views():
-        _,who,names = builder.outermost(v); pic = sheet.drawn[v].astype(float); h,w = who.shape; tot = np.zeros((h,w,3)); n_ = np.zeros((h,w)); k = 0 if v=="side" else 2; sign = dict(front=1,back=-1,side=-sheet.facing)[v]
-        deep = np.full((h,w),-np.inf); at = []
-        for n in names:
-            q = parts[n]; x,y = sheet.place(v,q["p"]); c,r = np.floor(x).astype(int),np.floor(y).astype(int); ok = (c>=0)&(r>=0)&(c<w)&(r<h); at.append((r[ok],c[ok],sign*q["p"][ok,k],q["rgb"][ok])); np.maximum.at(deep,at[-1][:2],at[-1][2])
-        for r,c,d,rgb in at: top = d>=deep[r,c]-1.; np.add.at(tot,(r[top],c[top]),rgb[top]); np.add.at(n_,(r[top],c[top]),1)
-        model = tot/np.maximum(n_,1)[...,None]; own = lambda n: "neck" if n.startswith("body_") else n.split(".")[0]; ids = np.array([0]+[sheet.id.get(own(n),0) for n in names])[who]
-        off = np.full((h,w),np.inf); half = reach//2
-        for dy in range(-half,half+1):
-            for dx in range(-half,half+1): off = np.minimum(off,np.linalg.norm(np.roll(pic,(dy,dx),(0,1))-model,axis=-1))
-        mark = pic*.35+160; found[v] = {}
-        for i,n in enumerate(sheet.names):
-            m = sheet.owner[v]==i+1; inner = nd.distance_transform_edt(np.pad(m,1))[1:-1,1:-1]>builder.line+1; m = inner&(ids==i+1)&(n_>0)
-            if m.sum()<reach**2: continue
-            bad = m&(off>PLAIN); found[v][n] = int(m.sum()),round(float(off[m].mean()),1),round(float(bad.sum()/m.sum()),3); mark[m] = model[m]; mark[bad] = (220,30,30)
+        _,ids,_,_ = shown(sheet,builder,v); own = sheet.owner[v]; pic = sheet.image[v].astype(float); h,w = ids.shape; tot = np.zeros((h,w,3)); n_ = np.zeros((h,w))
+        # The depth at a pixel comes from its own splats alone. With that of the pixels around it, a slanting surface would lose half of its pixels here.
+        near = TOWARD.get(v,-sheet.facing); deep = np.full(ids.shape,-np.inf); lie = [(q,*at(sheet,v,q["p"],ids.shape),near*q["p"][:,INTO[v]]) for q in parts.values()]
+        for _,r,c,ok,d in lie: np.maximum.at(deep,(r[ok],c[ok]),d[ok])
+        for q,r,c,ok,d in lie: ok = ok&(d>=deep[r,c]-1); np.add.at(tot,(r[ok],c[ok]),q["rgb"][ok]); np.add.at(n_,(r[ok],c[ok]),1)
+        model = tot/np.maximum(n_,1)[...,None]; off = np.min([np.linalg.norm(np.roll(pic,(dy,dx),(0,1))-model,axis=-1) for dy in range(-half,half+1) for dx in range(-half,half+1)],0); mark = pic*.35+160; found[v] = {}
+        inner = sum(nd.distance_transform_edt(np.pad(own==i,1))[1:-1,1:-1] for i in np.unique(own)); same = (inner>builder.line+1)&(own==ids)&(n_>0)
+        for i in np.unique(own[same&(own>0)]): m = same&(own==i); bad = m&(off>PLAIN); found[v][sheet.names[i-1]] = int(m.sum()),round(float(off[m].mean()),1),round(float(bad.sum()/m.sum()),3); mark[m] = model[m]; mark[bad] = (220,30,30)
         tiles.append(np.concatenate([pic,mark],1).clip(0,255).astype(np.uint8))
-    if out: Image.fromarray(np.concatenate(tiles,1)).save(out/"colors.png")
+    Image.fromarray(np.concatenate(tiles,1)).save(out/"colors.png")
     return found
+
+
+def at(sheet, view, p, shape):
+    """Row and column of points in a view, and which of them lie in the picture."""
+    x,y = sheet.place(view,p); r,c = np.floor(y).astype(int),np.floor(x).astype(int); i,j = np.clip(r,0,shape[0]-1),np.clip(c,0,shape[1]-1); return i,j,(i==r)&(j==c)
+
+
+def drawn_part(n):
+    """The part of the drawing that a built part belongs to. Of the body itself the neck stands for the bare skin."""
+    return re.sub("^body_.*","neck",n)
+
+
+def outermost(sheet, builder, view):
+    """The nearest point of all built parts at every pixel of a view, and which part it belongs to."""
+    o = sheet.owner[view]; sign = TOWARD.get(view,-sheet.facing); names = list(builder.parts); deep = np.stack([np.full(o.shape,-np.inf),*(depth_map(builder.parts[n]["p"],o.shape,sheet,view,sign) for n in names)])
+    return deep.max(0)*sign,deep.argmax(0),names
+
+
+def sideways(sheet, n):
+    """Whose picture in the side view stands for this part. The near arm or leg stands for both."""
+    near = {-1:"_L",1:"_R"}[sheet.facing]; return next((k for k in sorted([n,twin(n)],key=lambda k:k[-2:]!=near) if sheet.seen("side",k)),None)
+
+
+def views_of(sheet, name):
+    """The views that show a part, with the name it has there."""
+    return [(v,k) for v in sheet.views() for k in [sideways(sheet,name) if v=="side" else name if sheet.seen(v,name) else None] if k]
+
+
+def shown(sheet, builder, view):
+    """What the model shows at every pixel of a view: the built part, the part of the drawing it belongs to, the names of the built parts, and the depth."""
+    of = dict(neck=0)|sheet.id; deep,who,names = outermost(sheet,builder,view); return who,np.array([0]+[of[drawn_part(n)] for n in names])[who],names,deep # A neck that is not drawn is skin that should not show.
 
 
 def open_rows(owner, me, hides):
@@ -39,58 +72,32 @@ def open_rows(owner, me, hides):
     beyond = lambda x: np.where((x>=0)&(x<wide),owner[rows,np.clip(x,0,wide-1)],0); return rows[~over[beyond(l-1)]&~over[beyond(r+1)]]
 
 
+def seen_better(sheet, builder, view, deep, who, got, names):
+    """Pixels where another view tells more about the surface that shows here, and has the part at that place. Two views can disagree, as about the corners of a hem.
+    The view that a surface faces more directly tells more about it."""
+    out = np.zeros(who.shape,bool); faces = lambda q,v: (q["n"]@np.array(TOWARDS[v]).T).max(1)
+    for i in np.unique(who[got>0]):
+        n = names[i-1]; q = builder.parts[n]; r,c,on = at(sheet,view,q["p"],who.shape); on &= (who[r,c]==i)&(abs(q["p"][:,INTO[view]]-deep[r,c])<=1)
+        for o,name in views_of(sheet,drawn_part(n)): m = on&(faces(q,o)>faces(q,view))&(sheet.look(sheet.field(o,name),o,q["p"])>-1); out[r[m],c[m]] = True
+    return out
+
+
 def compare(sheet, parts, builder, out, step):
-    """What the model shows otherwise than the drawing. The front view must agree in shape. The side view must agree in
-    how thick each part is. The back view must show the same parts. Everything that differs is marked in the picture."""
-    wrong = []; tiles = []
+    """What the model shows otherwise than the drawing: in every view the same three questions. Is another part seen at a place than the drawn one, does a drawn part fail to show near its place,
+    and is it as wide as drawn where nothing covers its ends. Everything that differs is marked in the picture."""
+    rows = []; tiles = []; slack = max(2,round(builder.line)) # Narrower than this a difference is the width of a drawn line and of a splat.
+    kinds = ["nothing",*sorted({base(n) for n in sheet.names})]; kind = np.array([0]+[kinds.index(base(n)) for n in sheet.names])
     for v in sheet.views():
-        deep,who,names = builder.outermost(v,lambda n: builder.sheet.id.get(n.split(".")[0]) is not None or n.startswith("body_"))
-        own = lambda n: "neck" if n.startswith("body_") else n.split(".")[0]
-        ids = np.array([0]+[sheet.id.get(own(n),0) for n in names]); got = ids[who]; want = sheet.owner[v]
-        same = {i+1:base(n) for i,n in enumerate(sheet.names)}; kind = lambda q: np.array([-1]+[sorted(set(same.values())).index(same[i+1]) for i in range(len(same))])[q]
-        g,w = kind(got),kind(want)
-        off = (g!=w)
-        # Narrower than this a difference is the width of a drawn line and of a splat.
-        near = nd.binary_opening(off,np.ones((3,3)),iterations=max(2,round(builder.line)))
-        lab,k = nd.label(near); pic = sheet.image[v].copy()*.35+160
-        for j in range(1,k+1):
-            m = lab==j; y,x = np.nonzero(m); s = int(m.sum())
-            a = np.bincount(want[m]).argmax(); b = np.bincount(got[m]).argmax(); name = lambda i: sheet.names[i-1] if i else "nothing"
-            pic[m] = (220,30,30)
-            if a==0 and b:
-                # Two views can disagree, as about the corners of a hem. What another view does show there is no mistake.
-                n = names[np.bincount(who[m]).argmax()-1]; q = builder.parts[n]; x_,y_ = sheet.place(v,q["p"])
-                c,r = np.clip(x_.astype(int),0,want.shape[1]-1),np.clip(y_.astype(int),0,want.shape[0]-1); on = m[r,c]
-                if on.any() and own(n) in sheet.id:
-                    face = q["n"][on]; votes = []
-                    for o in sheet.views():
-                        if o==v: continue
-                        k_ = builder.sideways(own(n)) if o=="side" else own(n)
-                        if k_ is None or not sheet.seen(o,k_): continue
-                        look = abs(face[:,0]) if o=="side" else face[:,2]*(1 if o=="front" else -1); seen = look>.7
-                        if seen.any(): votes.append((int(seen.sum()),float((sheet.look(sheet.field(o,k_),o,q["p"][on][seen])>-1).mean())))
-                    if votes and sum(w for w,_ in votes)>.5*on.sum() and np.average([z for _,z in votes],weights=[w for w,_ in votes])>.9: continue
-            if v=="front" and s>=.0005*(want>0).sum(): wrong.append(f"{v}: {name(b)} where {name(a)} is drawn, {s} px around {int(x.mean())},{int(y.mean())}")
-        tiles.append(np.clip(pic,0,255).astype(np.uint8))
-        if v=="front": continue
-        for i,n in enumerate(sheet.names):
-            m,h = want==i+1,g==kind(np.array([i+1]))[0]
-            if m.sum()<.005*(want>0).sum(): continue
-            if v=="back":
-                if (h&m).sum()<.5*m.sum(): wrong.append(f"back: {n} is mostly missing, {(h&m).sum()/m.sum():.0%} of it shows")
-                continue
-            rows_ = np.flatnonzero(m.any(1)&h.any(1)); wide = lambda q: np.array([np.ptp(np.flatnonzero(q[y]))+1 for y in rows_])
-            if len(rows_)<.5*m.any(1).sum(): wrong.append(f"side: {n} is mostly missing"); continue
-            rows_ = np.intersect1d(np.intersect1d(rows_,open_rows(want,i+1,sheet.hides[v])),open_rows(np.where(h,i+1,got),i+1,sheet.hides[v])) # How thick it is shows only where nothing covers one of its ends.
-            if not len(rows_): continue
-            a,b = wide(m),wide(h); d = float(np.median(b-a)); span = lambda q,k: int(np.ptp(np.flatnonzero(q.any(k))))+1
-            if builder.role(n)["shape"]=="flare" and span(m,0)>span(m,1):
-                # A leaning plate is wider than high: one row up or down changes the width of a row much, although nothing is thicker. Its whole depth and height are compared.
-                lab,_ = nd.label(h,np.ones((3,3))); h = np.isin(lab,np.setdiff1d(lab[m],[0])) # Only what is joined to the drawn place. The same skin shows elsewhere too.
-                a = np.array([span(m,0)]); d = max((float(span(h,k)-span(m,k)) for k in (0,1)),key=abs)
-            if abs(d)>max(2*builder.line+2,.1*np.median(a)): wrong.append(f"side: {n} is {abs(d):.0f} px too {'thick' if d>0 else 'thin'}, {np.median(a):.0f} px are drawn")
-    Image.fromarray(np.concatenate(tiles,1)).save(out/"differences.png")
-    return wrong
+        who,got,names,deep = shown(sheet,builder,v); want = sheet.owner[v]; g,w = kind[got],kind[want]; pic = sheet.image[v]*.35+160
+        lab,k = nd.label(nd.binary_opening((g!=w)&~((want==0)&seen_better(sheet,builder,v,deep,who,got,names)),np.ones((3,3)),iterations=slack)); pic[lab>0] = (220,30,30); tiles.append(np.clip(pic,0,255).astype(np.uint8))
+        for j in range(1,k+1): m = lab==j; y,x = np.nonzero(m); a,b = (kinds[np.bincount(q[m]).argmax()] for q in (w,g)); rows.append((m.sum(),0,f"{v}: {b} where {a} is drawn, {int(m.sum())} px around {int(x.mean())},{int(y.mean())}"))
+        for i in np.unique(want[want>0]):
+            n = sheet.names[i-1]; m,h = want==i,got==i; lost = nd.binary_opening(m&(away(g==kind[i])>2*slack),np.ones((3,3)),iterations=slack); rows.append((lost.sum(),0,f"{v}: {n} does not show at {int(lost.sum())} of the {int(m.sum())} px where it is drawn")) # Further off than two such widths, one for either edge.
+            y = np.flatnonzero(m.any(1)&h.any(1)); y = np.intersect1d(np.intersect1d(y,open_rows(want,i,sheet.hides[v])),open_rows(got,i,sheet.hides[v])) # How thick it is shows only where nothing covers one of its ends.
+            a,b = (np.array([np.ptp(np.flatnonzero(q[r]))+1 for r in y]) for q in (m,h))
+            if builder.roles[base(n)]["shape"]=="flare": a,b = (np.array([np.ptp(np.flatnonzero(q.any(0)))+1]) for q in (m,h)) # Of a leaning plate one row up or down changes the width of a row much, although nothing is wider. All of it is compared.
+            d,wide = np.median(b-a),np.median(a); rows.append((abs(d),max(2*builder.line+2,.1*wide),f"{v}: the width of {n} differs by {d:+.0f} px from the {wide:.0f} px that are drawn"))
+    Image.fromarray(np.concatenate(tiles,1)).save(out/"differences.png"); return [text for size,limit,text in rows if size>limit]
 
 
 def bare_head(parts, rows, file, zoom=4.):
@@ -108,15 +115,13 @@ def bare_head(parts, rows, file, zoom=4.):
 def beside(sheet, parts, file, rows=None, zoom=1., step=1.25, skip=()):
     """The drawing over the model, view by view, at the same scale. rows limits both to a part of the height."""
     from shared.gaussian_preview import _tile
-    p,n,rgb = (np.vstack([q[k] for m,q in parts.items() if m not in skip]) for k in ("p","n","rgb"))
+    parts = [parts[m] for m in sorted(parts.keys()-set(skip))]; p,rgb = (np.vstack([q[k] for q in parts]) for k in ("p","rgb"))
     y0,y1 = rows or (0,next(iter(sheet.owner.values())).shape[0]); top,low = [],[]
     keep = (p[:,1]>y0-5)&(p[:,1]<y1+5); p,rgb = p[keep].astype(float),rgb[keep].astype(float)
-    sigma = np.concatenate([np.full(len(q["p"]),q.get("step",step)*.8*zoom) for m,q in parts.items() if m not in skip])[keep]; solid = np.full(len(p),.98)
+    sigma = np.concatenate([np.full(len(q["p"]),q.get("step",step)*.8*zoom) for q in parts])[keep]; solid = np.full(len(p),.98)
     for v in sheet.views():
-        o = sheet.owner[v]; x,y = sheet.place(v,p); l,r = 0,o.shape[1]
-        if rows:
-            c = np.flatnonzero((o[int(y0):int(y1)]>0).any(0)); l,r = max(0,c[0]-5),min(o.shape[1],c[-1]+6)
-        near = p[:,2] if v=="front" else -p[:,2] if v=="back" else -sheet.facing*p[:,0]
+        o = sheet.owner[v]; x,y = sheet.place(v,p); c = np.flatnonzero((o[int(y0):int(y1)]>0).any(0)); l,r = max(0,c[0]-5),min(o.shape[1],c[-1]+6)
+        near = TOWARD.get(v,-sheet.facing)*p[:,INTO[v]]
         w,h = int((r-l)*zoom)//2*2,int((y1-y0)*zoom)//2*2
         got = np.asarray(_tile((w,h,np.argsort(-near,kind="stable"),(x-l)*zoom,(y-y0)*zoom,sigma,rgb,solid)))
         size = got.shape[1],got.shape[0]
@@ -128,3 +133,29 @@ def on_surface(made, surfaces):
     """How far the splats of every part lie from the surface that was settled for it, at most, in pixels."""
     from scipy.spatial import cKDTree
     return {n:float(cKDTree(surfaces[n]).query(q["p"])[0].max()) for n,q in made.items()}
+
+
+def from_above(ply, picture):
+    from shared.gaussian_preview import preview
+    from shared.ply_io import read_ply
+    q = read_ply(ply)[0]; preview(np.stack([q[k] for k in q.dtype.names],1).astype(np.float32),picture,angles=(0,45,90,180))
+
+
+def check(work, out):
+    """The finished figure beside the drawing. It is read back from the files that were written."""
+    cfg = read(work/"placed/placement.json"); floor,rows,table = cfg["floor"],cfg["parts"],cfg["table"]; got = stored(work/"placed/views.npz"); get = lambda k: {v:q for (v,_),q in got[k].items()}; made = {}
+    sheet = drawn_sheet.Sheet(get("image"),get("owner"),got[""]["names",""].tolist(),cfg["axes"],get("hides"),get("alien")); sheet.drawn = get("drawn")
+    for u in sorted({q["unit"] for q in rows.values()}):
+        for n,f in read(out/"units"/u/"unit.json")["files"].items():
+            with np.load(out/"units"/u/f) as z: d = z["data"]
+            made[n] = dict(p=np.c_[d[:,0]*100,floor-d[:,2]*100,-d[:,1]*100],n=np.c_[d[:,3],-d[:,5],-d[:,4]],rgb=np.clip((d[:,6:9]*.28209479+.5)*255,0,255),step=float(np.exp(d[0,10])*100/.8),host=rows[n]["host"])
+    alone = [n for n in made if drawn_part(n) not in {"neck",*sheet.id}]; figure = {n:q for n,q in made.items() if n not in alone}; b = SimpleNamespace(roles=table,parts=figure,line=cfg["line"]) # What is drawn on its own has no place in the views of the figure.
+    crown = min(q["p"][:,1].min() for q in figure.values()); chin = cfg["joints"]["chin"][1]; skull = made["face"]["p"][:,1]
+    beside(sheet,made,out/"compare.png",None,2.,1.,alone); beside(sheet,made,out/"compare_head.png",(max(0,crown-5),chin+.35*(chin-crown)),4.,1.,alone)
+    bare_head([q for n,q in made.items() if rows[n]["unit"]=="body"],(skull.min()-5,skull.max()+.35*np.ptp(skull)),out/"bare_head.png")
+    from_above(out/"full/static.ply",out/"preview.png"); from_above(out/"units/body/static.ply",out/"body.png")
+    (out/"parts.png").write_bytes((work/"placed/owners.png").read_bytes()) # Which part every pixel was given to, those without a name as well.
+    tone = colors(sheet,figure,b,out); save(out/"colors.json",tone); away = on_surface(made,{n:q["p"] for n,q in surfaces(work,made).items()})
+    bad = [*cfg["problems"],*sum(read(work/"placed/open.json").values(),[]),*compare(sheet,figure,b,out,1.),*(f"{v}: the color of {n} is off, {s:.0%} of it is plainly another color" for v,e in tone.items() for n,(_,_,s) in e.items() if s>SHARE),
+           *(f"the splats of {n} lie up to {d:.1f} px off its surface" for n,d in away.items() if d>rows[n]["spacing"])]
+    save(out/"check.json",bad); print(f"DIFFERENCES: {len(bad)}",*bad,sep="\n")

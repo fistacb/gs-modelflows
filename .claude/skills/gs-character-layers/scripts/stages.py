@@ -6,8 +6,8 @@ from pathlib import Path
 
 PIXELS = {"owner","image","alien","drawn"}  # The regions and pictures of a drawing.
 READS = {"field","allowed","pixels","behind","stray","solid"}  # What reads them for its caller.
-SURFACE = {"put","stack","limb","grid","oval","wrap","refine","ends","fill"}  # What fills a solid or reads a surface off it.
-MAKES = {"put":"the one place where the values of a part become its surface","narrowed":"the clothes go around the solid of the body, and what stands out of them is seen on that solid","closed":"its foot is the plane along the lower edge of the solid it is stacked from"}  # Functions of the placement that may touch a solid, and why.
+SURFACE = {"put","stack","limb","skins","grid","oval","wrap","refine","ends","fill"}  # What fills a solid or reads a surface off it.
+MAKES = {"put":"the one place where the values of a part become its surface","body":"the solids of the limbs, from their sections and the room that the clothes leave them"}  # Functions of the placement that call what fills a solid, and why.
 
 
 def left(path):
@@ -17,7 +17,7 @@ def left(path):
         if not isinstance(f,ast.FunctionDef): continue
         sheet = lambda q: ast.unparse(q).split(".")[-1]=="sheet"
         got = {q.attr for q in ast.walk(f) if isinstance(q,ast.Attribute) and sheet(q.value) and q.attr in PIXELS|READS}
-        got |= {ast.unparse(q.func) for q in ast.walk(f) if isinstance(q,ast.Call) and ast.unparse(q.func) in ("solid.swell","solid.tint","solid.borders","solid.Sheet")} # These work on the pixels themselves.
+        got |= {ast.unparse(q.func) for q in ast.walk(f) if isinstance(q,ast.Call) and ast.unparse(q.func) in ("solid.swell",*(f"{m}.{k}" for m in ("sheet","drawn_sheet") for k in ("tint","borders","Sheet")))} # These work on the pixels themselves.
         made = any(isinstance(q,ast.Call) and ast.unparse(q.func).split(".")[-1] in SURFACE for q in ast.walk(f))
         size = sum(isinstance(q,ast.Compare) and any(isinstance(o,(ast.Lt,ast.LtE,ast.Gt,ast.GtE)) for o in q.ops) for q in ast.walk(f))
         if got: out[f.name] = sorted(got),made,size

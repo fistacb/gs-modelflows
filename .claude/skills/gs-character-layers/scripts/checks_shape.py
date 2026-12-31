@@ -1,0 +1,151 @@
+"""Checks of shape.py. All figures here are made up from numbers. No drawing is needed."""
+import time
+import unittest
+import numpy as np
+
+import mesh
+import shape
+import solid
+
+ROWS = np.arange(0.,101.)
+
+
+def ball(mid, r): return dict(kind="ball",mid=np.array(mid,float),size=np.broadcast_to(np.asarray(r,float),3).copy())
+
+
+def rod(a, b, r, near=(), rooms=(), floor=np.inf):
+    one = bone(a,b,r); return dict(kind="limb",own=[one],near=list(near),blend=2.,rooms=list(rooms),floor=floor)
+
+
+def bone(a, b, r): return dict(a=a,b=b,t=[0,1],w=[r,r],d=[r,r],cu=[0,0],cv=[0,0],cap=[r,r])
+
+
+def leaning(r, lean, inner=0., count=720):
+    """A round cylinder that leans to the side, as a sheet, and the exact distance to it."""
+    cx = np.tan(lean)*(ROWS-50); wide = lambda k: shape.oval_radius(ROWS,cx-k/np.cos(lean),cx+k/np.cos(lean),0*ROWS-k,0*ROWS+k,count); e = np.array([np.sin(lean),np.cos(lean),0]); mid = np.array([0,50.,0])
+    q = shape.sheet(ROWS,cx,0*ROWS,wide(r),wide(inner) if inner else 0.); return q,lambda p: np.linalg.norm(p-mid-((p-mid)@e)[:,None]*e,axis=1)
+
+
+def skull(r, rows=161):
+    """A ball in the values of a head."""
+    ys = np.linspace(-r,r,rows)+50; h = np.sqrt(np.maximum(r*r-(ys-50)**2,0)); o = 0*ys; same = np.linspace(0,1,5)
+    return dict(kind="head",ys=ys,X=o,half=h,front=h,back=-h,turn=o,power=o+2,bump=o,wide=o+4,C=o,hollow=(same,same,(0,1)),deep=o,tipped=.01)
+
+
+def ring(x, z, y=0., count=720): h = np.linspace(-np.pi,np.pi,count+1)[:-1]; return np.stack([x*np.cos(h),0*h+y,z*np.sin(h)],-1)
+
+
+def brim(top=0., hold=(), cloth=2., pad=1., root=40., wide=90.):
+    z = np.array([-200.,200.]); return shape.plate(ring(root,root),np.zeros(3),ring(wide,wide*.9),(z,0*z+top),(z,0*z+top),cloth,4.,2.,[shape.known(k,2.) for k in hold],pad)
+
+
+def normal(q, p):
+    h = 1e-2; return mesh.unit(np.stack([shape.out(q,p+h*k)-shape.out(q,p-h*k) for k in np.eye(3)],-1))
+
+
+def bends(g, across):
+    """The largest turn of a surface, in degrees per pixel, between places that are next to each other in a net. across: every how many places, in rows and in directions, about one pixel lies between."""
+    g = g[::across[0],::across[1]]; n = mesh.net(g)["n"].reshape(g.shape)[1:-1]; g = g[1:-1]; got = []
+    for axis in (0,1):
+        a,b = ((k[:-1],k[1:]) if axis==0 else (k,np.roll(k,-1,1)) for k in (n,g)); far = np.linalg.norm(b[1]-b[0],axis=-1); got.append((np.degrees(np.arccos(np.clip((a[0]*a[1]).sum(-1),-1,1)))/np.maximum(far,.5)).max())
+    return max(got)
+
+
+def net(q): ys = q["ys"]; s,c = shape.directions(q["radius"].shape[1]); r = q["radius"]; return np.stack([q["cx"][:,None]+r*s,np.broadcast_to(ys[:,None],r.shape),q["cz"][:,None]+r*c],-1)
+
+
+class Views(solid.Views):
+    def __init__(self, middle): self.axes = {v:dict(origin=float(middle),facing=-1) for v in solid.VIEWS}; self.facing = -1
+
+
+def wig(held=(), pad=1., wide=40., bare=False, rows=np.arange(0.,81.)):
+    """Hair as a long oval around the height, on a ball for a head."""
+    at = Views(100); x = np.arange(200)+.5-100; y = np.arange(120)+.5; edge = np.broadcast_to(wide+40-abs(x),(120,200))
+    free = {v:np.full((120,200),60.) for v in solid.VIEWS}
+    if bare: free["front"] = np.maximum(abs(x)-15,(30-y)[:,None])
+    return shape.hair([0*rows-wide,0*rows+wide,0*rows-wide*1.1,0*rows+wide*1.1],rows,[shape.known(k,1.) for k in held],shape.known(ball((0,40,0),30),1.),pad,4.,1.,360,at,{v:edge for v in solid.VIEWS},[(v,k,0.) for v,k in free.items()])
+
+
+class Checks(unittest.TestCase):
+    def setUp(self): self.r = np.random.default_rng(3)
+
+    def said(self, what, value): print(f"  {what}: {value}")
+
+    def near(self, q, p, exact, name, most=.1, deep=2., far=2.):
+        """deep, far: how many pixels inside and outside of the surface still count as near it."""
+        m = (exact>-deep)&(exact<far); self.assertGreater(m.sum(),200,name); off = float(abs(shape.out(q,p)-exact)[m].max()); self.said(f"distance, {name}",round(off,4)); self.assertLess(off,most,name)
+        self.assertTrue((shape.out(q,p[exact>.1])>0).all(),name); self.assertTrue((shape.out(q,p[exact<-.1])<0).all(),name)
+
+    def test_distance(self):
+        box = lambda half,mid=(0,50,0): np.array(mid)+self.r.uniform(-1,1,(60000,3))*half
+        for lean in (0,.5): q,far = leaning(20,lean,14); p = box((50,30,30)); d = far(p); self.near(q,p,np.maximum(d-20,14-d),f"round sheet leaning by {lean}")
+        q = brim(); p = box((100,4,100),(0,0,0)); r = np.hypot(p[:,0],p[:,2]); m = (r>45)&(r<78); self.near(q,p[m],abs(p[m,1])-1,"flat plate",deep=.5) # Its middle is one pixel below its surface.
+        i,j = np.indices((80,90)); x,y = j+.5-45,i+.5-40; turn = np.array([[np.cos(.7),0,np.sin(.7)],[0,1,0],[-np.sin(.7),0,np.cos(.7)]]); move = np.array([7.,50.,-3.])
+        for view,facing in (("front",-1),("back",-1),("side",-1),("side",1)):
+            q = dict(kind="field",view=view,edge=30.-abs(y),mid=0.*x+2,half=0.*x+3,origin=45.,facing=facing,turn=turn,move=move-turn@[0,40.,0]); w = self.r.uniform(-1,1,(60000,3))*[10,34,10]; o = solid.INTO[view]; self.near(q,w@turn.T+move,np.maximum(abs(w[:,o]-2)-3,abs(w[:,1])-30),f"flat field {view} {facing}")
+        d = np.hypot(x,y); q = dict(kind="field",view="front",edge=30-d,mid=0*x,half=np.sqrt(np.clip(900-d*d,0,None)),origin=45.,facing=-1,turn=np.eye(3),move=np.array([0.,-40,0])); p = self.r.uniform(-1,1,(60000,3))*[33,33,33]; p = p[np.hypot(p[:,0],p[:,1])<22]; self.near(q,p,np.linalg.norm(p,axis=1)-30,"round field",deep=1.,far=1.) # The distance is taken from the slope of the surface, so it is off by the square of the distance where that is round.
+        a,b = np.array([-20,40,3.]),np.array([25,70,-5.]); p = box((45,45,20)); t = np.clip((p-a)@(b-a)/((b-a)@(b-a)),0,1); d = np.linalg.norm(p-a-t[:,None]*(b-a),axis=1)-9; self.near(rod(a,b,9.),p,d,"limb"); self.near(rod(a,b,9.,floor=60.),p,np.maximum(d,p[:,1]-60),"limb on the floor")
+        table = np.broadcast_to(1000.-np.abs(np.arange(200)+.5-100),(120,200)); self.near(rod(a,b,9.,rooms=[("front",table,100.,-1)]),p,d,"limb in a wide room")
+        p = box((36,36,36)); d = np.linalg.norm(p-[0,50,0],axis=1)-30; self.near(ball((0,50,0),30),p,d,"ball"); m = abs(p[:,1]-50)<24; self.near(skull(30.),p[m],d[m],"head",deep=1.,far=1.)
+        e = np.linalg.norm(p-[20,50,0],axis=1)-30; self.near(dict(kind="several",parts=[ball((0,50,0),30),ball((20,50,0),30)],within=[ball((10,50,0),28)]),p,np.maximum(np.minimum(d,e),np.linalg.norm(p-[10,50,0],axis=1)-28),"several")
+
+    def test_never_less(self):
+        less = 0.
+        for k in range(100): a = self.r.random((30,50))**6*40; b = self.r.random((30,50))*40; w = self.r.uniform(.3,9); less = max(less,(a-shape.covering(a,w,bool(k%2))).max(),(np.maximum(a,b)-shape.larger(a,b,w)).max())
+        self.said("covering and larger, most below",less); self.assertLess(less,1e-9)
+
+    def test_covering_adds_nothing_to_a_slope(self):
+        i,j = np.indices((80,90)); off = 0.
+        for down,along in ((1.,0.),(0.,-2.),(.7,1.3)):
+            for wide in (1.,4.,7.5): k = 3*int(np.ceil(wide)); need = 20+down*i+along*j; off = max(off,abs(shape.covering(need,wide,False)-need)[k:-k,k:-k].max())
+        self.said("covering, most above an even slope",round(float(off),9)); self.assertLess(off,.05)
+
+    def held(self, q, outer, pad, low, high):
+        """How far places that lie pad outside of the inner part stick out of the outer one."""
+        p = shape.sample(q,.5); p = p+self.r.uniform(-.2,.2,p.shape); n = normal(q,p); p = p-n*shape.out(q,p)[:,None]; p = p+n*pad; p = p[(p[:,1]>low)&(p[:,1]<high)&(abs(shape.out(q,p)-pad)<.02)]; self.assertGreater(len(p),10000); return float(shape.out(outer,p).max())
+
+    def test_over(self):
+        trunk = shape.sheet(ROWS,.1*(ROWS-50),0*ROWS,shape.oval_radius(ROWS,0*ROWS-30,0*ROWS+30,0*ROWS-18,0*ROWS+18,400)); arm = rod(np.array([22.,-10,4]),np.array([40.,110,-6]),9.); pad = 1.5
+        need = shape.needed([shape.known(k,1.) for k in (trunk,arm)],pad,ROWS,0*ROWS+4,0*ROWS,500,1.); coat = shape.sheet(ROWS,0*ROWS+4,0*ROWS,shape.around(shape.oval_radius(ROWS,0*ROWS-28,0*ROWS+28,0*ROWS-20,0*ROWS+20,500),need,4.,pad))
+        for name,q in (("trunk in a coat",trunk),("arm in a coat",arm)): d = self.held(q,coat,pad,1,99); self.said(name,round(d,4)); self.assertLess(d,.05)
+        bump = ball((26,40,16),12); w = wig([bump]); full = dict(w,inner=0*w["inner"],keep=0*w["keep"]+shape.FAR)
+        for name,q in (("head in hair",ball((0,40,0),30)),("ball in hair",bump)): d = self.held(q,full,1.,1,79); self.said(name,round(d,4)); self.assertLess(d,.05)
+        low = ball((60,10,0),14); plate = brim(hold=[low]); p = shape.sample(low,.5); self.assertGreater(len(p),10000); d = float((1-shape.out(plate,p)).max()); self.said("ball under a brim",round(d,4)); self.assertLess(d,.05)
+
+    def test_smooth(self):
+        bump = ball((12,40,10),28); got = {"hair, oval alone":bends(net(wig(pad=3.)),(1,1)),"hair, pushed by a ball":bends(net(wig([bump],3.)),(1,1))}; self.assertGreater((wig([bump],3.)["radius"]-wig(pad=3.)["radius"]).max(),1)
+        for name,hold in (("brim, level",()),("brim, pushed up",(ball((66,30,0),32),))): q = brim(-6.,hold); g = shape.cloth(q,1.); got[name] = bends(g[2:-2],(1,1)); self.assertEqual(q["lift"].max()>1,bool(hold))
+        for name,k in got.items(): self.said(name+", degrees per pixel",round(float(k),2))
+        self.assertLess(max(got.values()),5)
+
+    def test_plate_ends(self):
+        for top in (0.,-8.,8.):
+            q = brim(top); self.assertAlmostEqual(q["bulge"].max()>1,top<0); off = [float(abs(shape.out(q,ring(*k))).max()) for k in ((40,40),(90,81))]; self.said(f"root and rim, outline at {top}",np.round(off,4)); self.assertLess(max(off),.1)
+        q = brim(-8.); p = shape.sample(q,1.); r = p[(abs(p[:,0])<5)&(abs(np.hypot(p[:,0],p[:,2])-60.5)<2),1].mean(); self.assertLess(r,-3); self.assertLess(abs(q["bulge"][abs(np.sin(np.linspace(-np.pi,np.pi,len(q["bulge"])+1)[:-1]))<.02]).max(),.1)
+
+    def test_foot(self):
+        q,far = leaning(20,.2); foot = np.array([.1,-.2,.002,60.]); g = net(q); q["keep"] = foot[0]*g[...,0]+foot[1]*g[...,2]+foot[2]*g[...,2]**2+foot[3]-g[...,1]; p,mid = shape.foot_ring(q); self.assertLess(abs(far(p)-20).max(),.01); turn = np.arctan2(p[:,0]-np.interp(p[:,1],ROWS,q["cx"]),p[:,2]); self.assertLess(abs(shape.read(q["keep"],shape.corners(q["keep"].shape,p[:,1],turn/(2*np.pi)%1*720,True))[0]).max(),1e-6)
+        h = np.arctan2((p[:,2]-mid[2])/np.ptp(p[:,2]),(p[:,0]-mid[0])/np.ptp(p[:,0])); self.assertLess(abs(np.angle(np.exp(1j*(h-np.linspace(-np.pi,np.pi,len(p)+1)[:-1])))).max(),.05)
+
+    def test_hair(self):
+        w = wig(); r = w["radius"]; thick = r-w["inner"]; self.assertTrue((thick>=0).all()); self.assertLess(thick[w["keep"]<=0].max(initial=0),1e-9); self.assertGreater(thick[40].max(),9)
+        bump = ball((26,40,16),12); w = wig([bump]); rows = w["ys"]; need = shape.needed([shape.known(k,1.) for k in (bump,ball((0,40,0),30))],1.,rows,0*rows,0*rows,360,1.); m = w["keep"]>=w["radius"]-need+1; self.assertGreater(m.sum(),50); self.assertLess(abs(w["inner"]-np.maximum(need-1,0))[m].max(),1e-9) # Away from its border it is full down to what it holds.
+        w = wig(bare=True); keep = w["keep"]; self.assertLess(keep[60,0],0); self.assertGreater(keep[60,180],3); self.assertGreater(keep[15,0],3)
+
+    def test_hidden_hair(self):
+        """No view draws the hair: it lies on the head with the air between."""
+        rows = np.arange(0.,81.); at = Views(100); none = {v:np.full((120,200),-50.) for v in solid.VIEWS}; free = [(v,np.full((120,200),60.),0.) for v in solid.VIEWS]; head = shape.known(ball((0,40,0),30),1.)
+        w = shape.hair([0*rows-45,0*rows+45,0*rows-45,0*rows+45],rows,[],head,1.,4.,1.,360,at,none,free); self.assertLess(abs(w["radius"]-shape.needed([head],1.,rows,0*rows,0*rows,360,1.)).max(),1e-9); self.assertGreater(w["keep"][20:60].min(),0); self.assertLessEqual(w["keep"][:5].max(),0)
+
+    def test_sample(self):
+        near = rod(np.array([0,90.,0]),np.array([0,150.,0]),9.)["own"]; at = brim(-6.)
+        for name,q in dict(sheet=leaning(20,.3,14)[0],plate=at,limb=rod(np.array([0,30.,0]),np.array([0,90.,0]),9.,near),head=skull(30.),ball=ball((0,5,9),(20,9,4)),several=dict(kind="several",parts=[ball((0,0,0),20),ball((15,0,0),20)],within=[ball((5,0,0),24)])).items():
+            p = shape.sample(q,1.); off = float(abs(shape.out(q,p)).max()); self.said(f"sample, {name}: {len(p)} places, off by",round(off,3)); self.assertGreater(len(p),1000); self.assertLess(off,.12,name)
+        i,j = np.indices((80,90)); d = np.hypot(j+.5-45,i+.5-40); q = dict(kind="field",view="side",edge=30-d,mid=0*d,half=np.sqrt(np.clip(900-d*d,0,None)),origin=45.,facing=1,turn=np.eye(3),move=np.zeros(3)); p = shape.sample(q,.5); self.assertLess(abs(np.linalg.norm(p-[0,40,0],axis=1)-30).max(),.6)
+
+    def test_time(self):
+        rows = np.arange(0.,200.); o = 0*rows; z = np.array([-200.,200.]); held = [shape.sheet(rows,o,o,shape.oval_radius(rows,o-50,o+50,o-35,o+35,700)),skull(40.),ball((20,120,20),25),rod(np.array([30.,0,0]),np.array([60.,200,0]),12.,[bone([0,0,0.],[0,200,0.],30.),bone([-30.,0,0],[-60,200,0.],12.)]),shape.plate(ring(40,40,100.),np.array([0,100.,0]),ring(70,63,100.),(z,0*z+100),(z,0*z+100),2.,4.,2.,[],1.)]
+        held = [shape.known(k,1.) for k in held]; t = time.time(); need = shape.needed(held,2.,rows,o,o,700,1.); t = time.time()-t; self.said("needed, 200 x 700, 5 parts, seconds",round(t,2)); self.assertGreater(need.min(),35); self.assertLess(t,10)
+
+
+if __name__=="__main__": unittest.main()

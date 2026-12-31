@@ -1,6 +1,6 @@
-"""Lay splats on the settled surfaces and write them in the form wardrobe.py assembles. Reads placed/ and nothing else.
+"""Lay splats on the settled surfaces and write them in the form wardrobe.py assembles. Reads placed/placement.json and surface/, and nothing else.
 
-The placement gives surfaces. Here splats are laid on them, one to every square of step by step. No place, size or order is
+The surfaces are made before, see surface.py. Here splats are laid on them, one to every square of step by step. No place, size or order is
 decided here, and no splat is moved or left out afterwards. A changed shape is a changed placement, laid anew.
 """
 import hashlib
@@ -26,26 +26,26 @@ def spans(p):
     return [[float(q[:,1].mean()),float(q[:,0].min()),float(q[:,0].max()),float(q[:,2].min()),float(q[:,2].max())] for q in (p[at==i] for i in np.unique(at))]
 
 
-def build(placed, out, step):
+def build(work, out, step):
     import wardrobe
     import measured_design as md
     from shared.ply_io import splat_ply_bytes
-    placed,out = Path(placed),Path(out); cfg = json.loads((placed/"placement.json").read_text(encoding="utf8")); floor = cfg["floor"]; frame = [0,floor,100]
+    work,out = Path(work),Path(out); cfg = json.loads((work/"placed/placement.json").read_text(encoding="utf8")); floor = cfg["floor"]; frame = [0,floor,100]
     write = lambda p,v: p.write_text(json.dumps(v),encoding="utf8")
-    with np.load(placed/"surfaces.npz") as z: face = {n:dict(zip(("p","n","f","rgb"),[z[f"{n}/{k}"].astype(float if k!="f" else int) for k in ("p","n","f","rgb")])) for n in cfg["parts"]}
+    with np.load(work/"surface/surfaces.npz") as z: face = {n:dict({k:z[f"{n}/{k}"].astype(float) for k in ("p","n","rgb")},f=z[f"{n}/f"].astype(int)) for n in cfg["parts"]}
     out.mkdir(parents=True); units = {}
     for n,q in cfg["parts"].items(): units.setdefault(q["unit"],[]).append(n)
-    units = {"body":units.pop("body"),**dict(sorted(units.items(),key=lambda u:min(cfg["parts"][n]["layer"] for n in u[1])))}
+    body = units.pop("body"); worn = dict(sorted(units.items(),key=lambda u:min(cfg["parts"][n]["layer"] for n in u[1]))); units = dict(body=body,**worn); step = step or 0.
     hexed = lambda c: "#"+"".join(f"{int(v):02x}" for v in np.clip(np.median(c,axis=0),0,255)); rows = {n:spans(q["p"]) for n,q in face.items()}
-    write(out/"design.json",dict(frame=frame,step=step or 1,parts=[dict(id=n,bone=cfg["parts"][n]["bone"],layer="base" if u=="body" else u,color=hexed(face[n]["rgb"]),rows=rows[n]) for u,ns in units.items() for n in ns]))
-    plan = {u:dict(slots=[u],order=i+1,parts=ns,covers={n:cfg["parts"][n]["covers"] for n in ns if cfg["parts"][n]["covers"]}) for i,(u,ns) in enumerate(units.items()) if u!="body"}
+    write(out/"design.json",dict(frame=frame,step=max(step,min(q["spacing"] for q in cfg["parts"].values())),parts=[dict(id=n,bone=cfg["parts"][n]["bone"],layer=dict(body="base").get(u,u),color=hexed(face[n]["rgb"]),rows=rows[n]) for u,ns in units.items() for n in ns]))
+    plan = {u:dict(slots=[u],order=i+1,parts=ns,covers={n:cfg["parts"][n]["around"] for n in ns}) for i,(u,ns) in enumerate(worn.items(),1)}
     write(out/"plan.json",plan); sha = md.digest(out/"design.json")
     write(out/"measurement.json",dict(design_sha256=sha,wardrobe=plan,sources={},units=units,parts={n:dict(origin=cfg["parts"][n].get("origin","measured")) for n in face},version=1))
     count = {}
     for u,ns in units.items():
         d = out/"units"/u; d.mkdir(parents=True); at = 0; info,blocks,files = {},[],{}
         for i,n in enumerate(ns):
-            s = max(step or 0.,cfg["parts"][n]["spacing"]); data = rows_of(*mesh.lay(face[n],s),floor,s)
+            s = max(step,cfg["parts"][n]["spacing"]); data = rows_of(*mesh.lay(face[n],s),floor,s)
             info[n] = dict(index=i,start=at,stop=at+len(data),bone=cfg["parts"][n]["bone"],hash=hashlib.sha256(data.tobytes()).hexdigest(),rows=rows[n]); at += len(data); blocks.append(data); files[n] = f"{i}.npz"
             np.savez(d/files[n],data=data,mask=np.zeros(len(data),bool),meta=json.dumps(dict(id=n,part=info[n],frame=frame,host=None,textures={},deviations=[])))
         (d/"static.ply").write_bytes(splat_ply_bytes(np.vstack(blocks))); write(d/"parts.json",dict(frame=frame,parts=info,layers={})); count[u] = at

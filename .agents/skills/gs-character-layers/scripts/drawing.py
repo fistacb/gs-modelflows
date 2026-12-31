@@ -12,7 +12,14 @@ from shared.bones import rings
 PAPER,INK = 255,(40,30,40)
 TRIM,GEM = (225,180,80),(250,190,60) # The hem of the coat has a trim, and the right half of the plate another color. Both belong to their part.
 COLORS = dict(head=(240,205,180),neck=(236,200,176),hand=(238,202,178),hair=(150,90,60),coat=(60,90,160),sleeve=(90,120,190),stocking=(190,190,210),shoe=(90,60,50),belt=(200,170,60),plate=(210,70,70),cord=(70,170,110),hat=(110,60,140),plume=(150,90,180),staff=(160,130,90))
-SHAPES = dict(head="head",neck="neck",hand="hand",hair="strand",coat="wrap",sleeve="tube",stocking="tube",shoe="tube",belt="band",plate="attached",cord="strand",hat="closed",plume="flare",staff="separate")
+SHAPES = dict(head="head",neck="neck",hand="hand",hair="strand",coat="wrap",sleeve="tube",stocking="tube",shoe="tube",belt="band",plate="attached",cord="cord",hat="closed",plume="flare",staff="separate")
+
+# How the figure was put together, for the comparison with what the skill finds: what each part lies on or goes around, from the inside out.
+TRUTH = dict(over=[("coat","stocking"),("belt","coat"),("plate","coat"),("cord","belt"),("cord","coat"),("shoe","stocking"),("hat","hair"),("plume","hair"),("hair","face"),("hair","neck"),("sleeve","hand"),("sleeve","neck"),("sleeve","belt"),("hand","coat"),("hand","cord"),("staff","hand")],
+             beside=[("coat","sleeve"),("cord","staff")],
+             host=dict(belt="coat",plate="coat",cord="belt",plume="hat"),pairs=["hand","sleeve","stocking","shoe"],limbs=dict(coat=["leg","torso"],sleeve=["arm"],stocking=["leg"],shoe=["leg"],belt=["torso"],hat=["head"],hair=["head"]))
+
+HELD = dict(staff="hand_R") # What is held in which hand.
 
 
 def solids(scale, wide, legs):
@@ -75,5 +82,8 @@ def draw(folder, scale=380., wide=1., legs=1.):
     save("draft/figures.json",cfg); save("draft/regions.json",dict(views=views,items=[],regions=regions)); save("draft/tags.json",{k:{"1girl":.9} for k in cfg["figures"]}); save("draft/points/landmarks.json",dict(points=points))
     where = lambda n: {v:[q["id"] for q in regions[k] if n in q["words"]] for v,k in views.items() if any(n in q["words"] for q in regions[k])}
     save("parts.json",dict(parts=[dict(id=n,name=n,word=n,shape=SHAPES[n],regions=where(n),reason="drawn so") for n in names if where(n)]))
+    # What an agent would answer who looks at the drawing.
+    save("relations.json",{n:dict(in_front_of=[b.replace("head","face") for a,b in TRUTH["over"] if a==n],next_to=[b for a,b in TRUTH["beside"] if a==n],reason="drawn so",**{"attached_to":q[n] for q in (TRUTH["host"],HELD) if n in q}) for n in names if where(n)})
+    (folder/"truth").mkdir(exist_ok=True); save("truth/truth.json",TRUTH); np.savez_compressed(folder/"truth/points.npz",**parts) # For the comparison only. No stage reads it.
     Image.fromarray(sheet).save(folder/"sheet.png"); Image.fromarray(sheet).save(folder/"draft/sheet.png")
     return dict(known,points=parts,joints=j,y0=y0,height=h)

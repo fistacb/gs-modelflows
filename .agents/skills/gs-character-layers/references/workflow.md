@@ -15,8 +15,9 @@ PYTHON は numpy、scipy、Pillow の入った Python のパスに置き換え�
     & $py -B $make find WORK      # parts.json に inside があるときだけ
     # 原画を見て WORK/relations.json を書く
     & $py -B $make measure WORK
+    # 名前のない領域や、付く相手か持つ手の答えがない部品が示されて止まったら、書き足して measure をもう一度実行する
+    # 前後の答えが抜けている組が出たら WORK/relations.json に書き足し、measure をもう一度実行する
     & $py -B $make place WORK
-    # undecided（まだ決まっていない関係）の行が出たら WORK/relations.json に書き足し、measure と place をもう一度実行する
     & $py -B $make build WORK OUT
     # 別のキャラクターの服を着せるときだけ。どちらの WORK も place まで済ませておく
     & $py -B $make fit 服の持ち主のWORK 着る側のWORK 新しいWORK
@@ -38,23 +39,26 @@ draft と find には、モデルの場所が要る。引数か環境変数で�
 | WORK/draft | figures.json（図の範囲）、tags.json（タグ）、words.json（探した言葉）、found（SAM 3 の答え）、points（関節と顔の点）、regions.json と figure番号.png（番号付きの領域） |
 | WORK/parts.json | エージェントが書く部品の一覧 |
 | WORK/relations.json | エージェントが書く、部品どうしの関係 |
-| WORK/measured | measurements.json（画素から測った値）、inferred.json（モデルの答え）、overlaps.json（接し方と前後）、regions.npz（画素ごとの部品と色）、tables.npz（配置が使う範囲・輪郭・厚み）、figure.npz（部品ごとの色と輪郭線）、described.json（部品どうしの関係と、行ごとの幅）、views.npz（最後の比較だけに使う図）、open.json（見つからない部品と名前のない領域）、owners.png |
-| WORK/placed | placement.json（関係、骨、推定の根拠）、surfaces.npz（部品ごとの面と色）、outlines.json（輪郭のずれ）、views.npz と open.json（計測の結果の写し） |
+| WORK/measured | measurements.json（画素から測った値）、inferred.json（モデルの答え）、joints.json（関節の位置。手首は描かれた手に合わせて測った値、ほかはモデルの答えによる推定）、overlaps.json（どの部品とどの部品が、どのくらいの長さで接しているか、どれに囲まれているか。前後は入らない）、regions.npz（画素ごとの部品と色）、tables.npz（配置が使う範囲・輪郭・厚み）、figure.npz（部品ごとの色と輪郭線）、described.json（部品どうしの関係と、行ごとの幅。関係の表の limbs は、その部品が通す体の部位、paired は、左右に分ける部品かどうか）、views.npz（最後の比較だけに使う図）、open.json（見つからない部品）、owners.png |
+| WORK/placed | placement.json（関係、骨、推定の根拠。部品ごとの around は、その部品が包む物のうち、別々に外れる物の一覧）、values.npz（部品ごとの形の値、色の値、面の細かさ、置く位置への移動）、ink.npz（色を取るための、図の位置と、部品ごとの色の表）、outlines.json（輪郭のずれ）、views.npz、open.json、owners.png（計測の結果の写し） |
+| WORK/surface | surfaces.npz（部品ごとの面と色）。build の最初に、placed だけから作る。fit では、着せ替えた後の面を書く |
 | OUT | units（部品ごとの点）、full（全部着せた姿）、set（着せ替え用）、compare.png、compare_head.png、bare_head.png、preview.png、body.png、differences.png、colors.png、parts.png、check.json、colors.json |
 
 ## parts.json
 
     {"parts": [
       {"id": "sleeve", "name": "ふくらんだ袖", "word": "puffy sleeve", "shape": "tube",
-       "regions": {"front": ["r3", "r7"], "side": ["r2"], "back": ["r4", "r6"]}, "reason": "両腕を包み、手首で終わる"},
+       "regions": {"front": ["r3", "r7"], "side": ["r2", "r5"], "back": ["r4", "r6"]}, "far": {"side": ["r5"]}, "reason": "両腕を包み、手首で終わる"},
       {"id": "buckle", "name": "ベルトの金具", "word": "buckle", "shape": "attached",
        "regions": {}, "inside": {"front": ["r9"]}, "reason": "ベルトの領域の中に描かれている"}
     ]}
 
-- regions は下書きの領域の名前。図は front、side、back、item（人物と別に描かれた小物）。
-- inside は、その部品が含まれている領域の名前。find が word で探し直す。
-- 腕と脚に付く部品は、左右を1つの id で書く。スクリプトが右と左に分け、_R と _L を付ける。id の終わりに _R と _L は使えない。
-- 頭、耳、首、手、目は、左右を合わせて1つずつ。shape は head、ear、neck、hand、eye。
+- 1行は1つの物。1つの図に離れて描かれていても、同じ行に書いた領域は全部で1つの物になる。別々の物は、左右の腕や脚に1つずつ付く物を除いて、別の行に書く。
+- regions は下書きの領域の名前。全部の領域を、どれかの行に書く。名前のない領域があれば、計測は止まり、その領域を全部示す。図は front、side、back、item（人物と別に描かれた小物）。
+- far は、側面に見えている、反対側の腕や脚の領域の名前。その部品の regions の side にある名前だけを書く。図は side だけで、shape が tube、ear、hand の部品だけに書ける。書かれていない領域は、手前の腕や脚として扱う。
+- inside は、その部品が含まれている領域の名前。find が word で探し直す。1つの領域にいくつもの部品が写っているときは、その領域を regions に書いた部品のほかの、写っている全部の部品に、その領域を inside で書く。一部だけが regions で見つかっている部品も、残りがその領域の中にあれば書く。
+- 左右の腕や脚に1つずつ付く部品は、左右を1つの id で書く。スクリプトが右と左に分け、_R と _L を付ける。id の終わりに _R と _L は使えない。
+- 頭、耳、首、手、目は、左右を合わせて1つずつ。shape は head、ear、neck、hand、eye。腕、脚、胴などに見えている肌は skin。
 - 柄は pattern_of に、柄が付いている部品の id を書く。
 - shape の選び方と、relations.json の項目は procedure.md にある。
 
@@ -69,11 +73,11 @@ draft と find には、モデルの場所が要る。引数か環境変数で�
 
 ## 隠れた素体
 
-素体は、関節をつなぐ骨のまわりに楕円の断面を並べ、その面を決めて作る。点は、すべての部品の面が決まった後に、生成の工程で1回だけ置く。出来合いの人体メッシュは使わない。隠れて測れない太さと骨の長さの比率は、assets/body.json の表（MakeHuman の CC0 データから scripts/body_ratios.py で読み取った、身長に対する比率）を出発点にし、原画の測定値に合わせる。隣り合う骨は、関節で同じ断面を共有する。骨の長さは左右で共有し、向きは左右別に求める。
+素体は、関節をつなぐ骨のまわりに楕円の断面を並べ、その面を決めて作る。点は、すべての部品の面が決まった後に、生成の工程で1回だけ置く。出来合いの人体メッシュは使わない。隠れて測れない太さと骨の長さは、体の表 assets/body.json（MakeHuman の CC0 データから scripts/body_ratios.py で読み取った、身長に対する比率）の値を、測った関節に合わせる。手首は描かれた手に合わせて測る。ほかの関節はモデルの答えを使い、「推定」と記録する。隣り合う骨は、関節で同じ断面を共有する。骨の長さは左右で共有し、向きは左右別に求める。
 
 - 見えている肌があれば、その値を使う。
 - 服の輪郭は、はみ出さないための上限としてだけ使う。素体の形を服の形に合わせない。
-- 手と耳がどの図にも見えないときも、手は比率表の形、耳は目と顎の位置から推定して作る。
+- 手と耳がどの図にも見えないときも、必ず作り、「推定」と記録する。手は体の表の形にする。耳は、片方が見えていればその左右反転、両方見えなければ、測った目の高さから鼻の下までの高さで、頭の側面に置く。
 - 関節が1つの骨格として成り立たないときは、NOTE に名前とずれを出して先へ進む。原画と比べるときに、その関節を確かめる。
 
-scripts/checks.py は合成データの試験。scripts/drawing.py が、寸法のわかっている人物の図を描く。通っても、モデルの合格を意味しない。
+scripts/checks.py は合成データの試験。scripts/drawing.py が、寸法のわかっている人物の図を描く。通っても、モデルの合格を意味しない。scripts/layers.py に WORK を渡すと、できた面を調べ、内側の部品が外側の部品より外に出ている所を一覧にする。
