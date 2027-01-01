@@ -122,7 +122,7 @@ def support(sheet, view, name):
 def opening(sheet, view, name, inner, small, line, closed):
     """Where a part that may be open shows what lies inside it: signed distance in pixels, positive in the opening. None if it shows nothing. inner: what
     lies inside it. small: what may sit on that, such as a buckle on a belt, and shows in the opening as it does. closed: its foot goes on behind the head, below its last drawn row."""
-    o = sheet.owner[view]; own,within,_ = lying(sheet,view,name); seen = np.isin(o,[sheet.id[n] for n in inner])|np.isin(o,[sheet.id[n] for n in small])&within; r = np.flatnonzero(own.any(1)); seen[:r[0]] = False
+    o = sheet.owner[view]; own,within,_ = lying(sheet,view,name); between = np.maximum.accumulate(own,1)&np.maximum.accumulate(own[:,::-1],1)[:,::-1]; seen = (np.isin(o,[sheet.id[n] for n in inner])|np.isin(o,[sheet.id[n] for n in small])&within)&between; r = np.flatnonzero(own.any(1)); seen[:r[0]] = False
     if not closed: seen[r[-1]+1:] = False
     seen = nd.binary_opening(seen,iterations=max(1,round(line/2))) # A drawn line lies between two parts. What is thinner than that is no opening.
     return known(nd.gaussian_filter(nd.distance_transform_edt(seen)-nd.distance_transform_edt(~seen),1.),seen.any())

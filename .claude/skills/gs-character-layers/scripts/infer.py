@@ -139,7 +139,7 @@ def divide(work, asked):
     for (v,k),q in data["left"].items(): left.setdefault(v,{})[k] = q
     seen = {v:dict(owner=pixels[v],contacts={(a,b):q for a,b,*q in e["contacts"]},around=[tuple(q) for q in e["around"]]) for v,e in read(src/"overlaps.json").items()}; said = {}
     if (work/"relations.json").exists(): said = agent.read_relations(work/"relations.json",names,read(src/"called.json"))
-    table,note = relate.describe(parts,seen,{k:[p[0]+axes["front"]["origin"],*p[1:]] for k,p in found["points"].items()},said,report=asked.append); note.update(joints.told(found)); row = lambda n: table[base(n)]; hides = lambda names: {v:relate.hiding(names,table,v,axes[v].get("facing",1)) for v in views}
+    table,note = relate.describe(parts,seen,{k:[p[0]+axes["front"]["origin"],*p[1:]] for k,p in found["points"].items()},said,report=asked.append,axes=axes); note.update(joints.told(found)); row = lambda n: table[base(n)]; hides = lambda names: {v:relate.hiding(names,table,v,axes[v].get("facing",1)) for v in views}
     # What the figure holds needs a hand: every separate thing, and what is drawn only beside the figure and nothing is said of.
     drawn_in = lambda pictures: {names[i-1] for o in pictures for i in np.unique(o) if i}; alone = drawn_in(data["owner"][v,""] for v in items)-drawn_in(pixels.values()); loose = [n for n in names if table[n]["shape"]=="separate" and not table[n]["hand"] or n in alone and n not in note["unfixed"] and not said.get(n,{}).get("attached_to")]
     check_answers(asked,note,loose)

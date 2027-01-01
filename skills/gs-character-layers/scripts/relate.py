@@ -44,7 +44,7 @@ def answers(relations, names, touching, report=reject):
     return [q for q in said if frozenset(q) in touching],level&touching,[q for q in [*said,*(tuple(sorted(p)) for p in level)] if frozenset(q) not in touching]
 
 
-def describe(parts, seen, points, relations=None, report=reject):
+def describe(parts, seen, points, relations=None, report=reject, axes=None):
     """What the placing has to know about every part, from the shapes the agent chose, the measured borders and the joints.
 
     seen: {view: dict(owner, contacts, around)}, the last two as gauge.py measures them, by number of the part.
@@ -56,13 +56,22 @@ def describe(parts, seen, points, relations=None, report=reject):
     name = lambda i: names[i-1]; touch = {(name(i),name(j)) for q in seen.values() for a,b in q["contacts"] for i,j in ((a,b),(b,a))}
     # A part belongs to the limb whose bones run nearest to it. The rows between its first and its last pixel are its own, whatever lies on it there.
     on = {n:{**HOME,"separate":"prop"}.get(kind[n]) or nearest(front[n],chains) for n in names}; rows = {n:np.maximum.accumulate(f,1)&np.maximum.accumulate(f[:,::-1],1)[:,::-1] for n,f in front.items()}; limbs = {i+1:on[n] for i,n in enumerate(names) if kind[n] in LIMB}; runs = {}
+    origin_f = axes["front"]["origin"] if axes and "front" in axes else middle
+    views_xy = [("front",shown,origin_f,1)]+([("back",seen["back"]["owner"],axes["back"]["origin"] if axes and "back" in axes else origin_f,-1)] if "back" in seen else [])
+    rows_by_view = {v:{n:np.maximum.accumulate(o==i+1,1)&np.maximum.accumulate((o==i+1)[:,::-1],1)[:,::-1] for i,n in enumerate(names)} for v,o,_,_ in views_xy}
     for n in names:
         runs[n] = {}
         for c,segs in chains.items():
             # Where the sleeve or the hand shows on the bone of an arm, the arm hangs in front of this part and not inside of it.
-            free = rows[n]&~np.isin(shown,[i for i,q in limbs.items() if q==c and name(i)!=n])
+            others = [i for i,q in limbs.items() if q==c and name(i)!=n]
             for k,s in enumerate(segs):
-                x,y = np.linspace(s[2],s[3],int(np.linalg.norm(s[3]-s[2]))+2).astype(int).T; runs[n][c,k] = free[np.clip(y,0,len(free)-1),np.clip(x,0,free.shape[1]-1)].any()
+                x,y = np.linspace(s[2],s[3],int(np.linalg.norm(s[3]-s[2]))+2).T
+                hit = False
+                for v,o,orig,way in views_xy:
+                    free = rows_by_view[v][n]&~np.isin(o,others)
+                    xv = np.rint(orig+way*(x-origin_f)).astype(int); yv = y.astype(int)
+                    hit |= bool(free[np.clip(yv,0,len(free)-1),np.clip(xv,0,free.shape[1]-1)].any())
+                runs[n][c,k] = hit
         runs[n] = {q:chains[q[0]][q[1]] for q,inside in runs[n].items() if inside}
     through = {n:{c for c,_ in runs[n]} for n in names}
     bone = {(c,k):b+s for c,segs in chains.items() for k,(s,b) in zip(range(len(segs)),((s,b) for s in (("",),SUFFIX)[c in paired] for b in (BONES[c] or (c,))[:len(segs)//(1+(c in paired))]))} # The name of every line between two joints. The head has only one.

@@ -105,7 +105,7 @@ class Placer(Parts):
         none = np.full((4,len(ys)),np.nan); need = filled(ys,sign*np.fmax.reduce([none,*(sign*np.array(self.lying_on(v["places"],ys)) for v in hold.values())])+sign*pad,none)
         # Estimated: around what it holds, with the air between. What holds nothing has no more than that air around the axis of the figure.
         around = known_or(need,np.array([0.,0.,self.middle,self.middle])[:,None]+sign*pad); out = sign*filled(ys,e,around); out = np.where(np.isfinite(e),out,np.fmax(out,sign*least))
-        out = sign*np.where(np.isfinite(e),out,np.fmax(out,sign*need)) # Where something hides its outline, it goes at least around what it holds.
+        out = sign*np.fmax(out,sign*need) # A garment always wraps outside what it holds.
         m,h = (out[::2]+out[1::2])/2,np.maximum((out[1::2]-out[::2])/2,self.step); return [q for a,b in zip(m-h,m+h) for q in (a,b)]
 
     def foot_at(self, x, z, crown):
@@ -171,19 +171,38 @@ class Placer(Parts):
         if host in hold and "trunk" in hats.get(host,{}): hold[host] = dict(places=base_p,room=np.broadcast_to(shape.FAR,len(base_p)))
         self.wound(name,ys,sides,(cx,cz),base_r+shape.quarters(*out[:,None],count),hold)
 
-    def open_arc(self, name, ys, cx, r, always=False):
-        """Convert inferred 1D front opening bounds (xl, xr) into angular intervals on the actual front section."""
+    def open_angles(self, name, ys, cx, r):
+        """Map inferred 1D front opening spans (y, xl, xr) into per-row angular intervals (idx, t0, t1)."""
         op = self.plans.get("openings",{}).get(name) if getattr(self,"plans",None) else None
-        if op is None: return None
-        oys,oxl,oxr = op["ys"],op["xl"],op["xr"]
-        xl = np.interp(ys,oys,oxl,left=np.nan,right=np.nan); xr = np.interp(ys,oys,oxr,left=np.nan,right=np.nan)
-        a0 = np.zeros(len(ys)); a1 = np.full(len(ys),2*np.pi); count = r.shape[1]
-        for idx in np.flatnonzero(np.isfinite(xl)&np.isfinite(xr)):
-            bounds = (xl[idx]-cx[idx],xr[idx]-cx[idx])
-            for sign,target,col in ((-1,a1,0),(1,a0,1)):
-                j = np.arange(count//4+1); angle = j*2*np.pi/count; span = np.sin(angle)*r[idx,(sign*j)%count]
-                reach = np.argmax(span); turn = np.interp(sign*bounds[col],np.maximum.accumulate(span[:reach+1]),angle[:reach+1])
-                target[idx] += sign*turn
+        if op is None: return []
+        row_map = {int(round(y)):i for i,y in enumerate(ys)}; count = r.shape[1]
+        j = np.arange(count//4+1); ang = j*2*np.pi/count; a_grid = np.r_[-ang[:0:-1],ang]
+        out = []
+        for y,xl,xr in op["spans"]:
+            idx = row_map.get(int(round(y)))
+            if idx is None: continue
+            sr = np.maximum.accumulate(np.sin(ang)*r[idx,j]); sl = np.maximum.accumulate(np.sin(ang)*r[idx,(-j)%count])
+            t0,t1 = np.interp([xl-cx[idx],xr-cx[idx]],np.r_[-sl[:0:-1],sr],a_grid)
+            out.append((idx,float(t0),float(t1)))
+        return out
+
+    def open_keep(self, name, ys, cx, r):
+        """Signed distance to front openings on a sheet: negative inside any opening span, positive outside."""
+        spans = self.open_angles(name,ys,cx,r)
+        if not spans: return None
+        t = np.arange(r.shape[1])*2*np.pi/r.shape[1]; keep = np.full(r.shape,shape.FAR)
+        for idx,t0,t1 in spans:
+            mid,half = (t0+t1)/2,(t1-t0)/2
+            keep[idx] = np.minimum(keep[idx],(np.abs(np.angle(np.exp(1j*(t-mid))))-half)*r[idx])
+        return keep
+
+    def open_arc(self, name, ys, cx, r, always=False):
+        """Return (a0, a1) angular bounds around the front opening for single-gap callers and tests."""
+        spans = self.open_angles(name,ys,cx,r)
+        if not spans: return None
+        a0 = np.zeros(len(ys)); a1 = np.full(len(ys),2*np.pi)
+        for idx,t0,t1 in spans:
+            a0[idx] = max(a0[idx],t1); a1[idx] = min(a1[idx],2*np.pi+t0)
         return (a0,a1) if a0.any() or (a1!=2*np.pi).any() else None
 
     def wound(self, name, ys, sides, centre, own, hold):
@@ -196,7 +215,9 @@ class Placer(Parts):
         f = self.forms[name] = dict(ys=ys,cx=cx,cz=cz,radius=r,half=hx,blur=2*self.line+1,**both)
         look = dict(by="hem",form={k:q for k,q in f.items() if k not in ("radius","begin")},ends={v:q["end"] for v,q in line.items()},deep=hz)
         start,way = shape.rays(ys,cx,cz,count); p = (start+way*r[...,None]).reshape(-1,3); keep = np.minimum(p[:,1]-form.line_at(f,"begin",p),form.line_at(f,"end",p)-p[:,1]).reshape(r.shape)
-        self.put(name,shape.sheet(ys,cx,cz,r,0.,keep,arc=self.open_arc(name,ys,cx,r)),self.paint(name,row=look))
+        ok = self.open_keep(name,ys,cx,r)
+        if ok is not None: keep = np.minimum(keep,ok)
+        self.put(name,shape.sheet(ys,cx,cz,r,0.,keep),self.paint(name,row=look))
 
     def sweep(self, name):
         """Build one or more 3D swept tubes from inferred 1D strand curves (branch.strips), anchored to the host surface."""
@@ -286,8 +307,9 @@ class Placer(Parts):
             shown = next(drawn[v] for v in ("front","back","side") if v in drawn); line = {v:drawn.get(v,shown) for v in ALONG}; both = {k:{v:line[v][k] for v in ("front","back")} for k in ("begin","end")}
             f = dict(ys=ys,cx=cx,cz=cz,half=(x1-x0)/2,blur=2*self.line+1,**both)
             keep = np.minimum(p[:,1]-form.line_at(f,"begin",p),form.line_at(f,"end",p)-p[:,1]).reshape(R.shape)
-        arc = self.open_arc(name,ys,cx,R,always=True)
-        self.put(name,shape.hair_shell(ys,cx,cz,R,need,self.gap_of(name),arc,keep),self.paint(name))
+        ok = self.open_keep(name,ys,cx,R)
+        if ok is not None: keep = ok if keep is None else np.minimum(keep,ok)
+        self.put(name,shape.hair_shell(ys,cx,cz,R,need,self.gap_of(name),None,keep),self.paint(name))
 
     # ---- what lies on others
 

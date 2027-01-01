@@ -304,23 +304,17 @@ class Plans(Parts):
         return dict(profile=z,half=half,edge=solid.evened(m,self.line))
 
     def opening_plan(self, name):
-        """Extract 1D per-row front opening bounds (ys, xl, xr) in world X coordinates during inference."""
-        kind = self.role(name)["shape"]
-        if (kind!="strand" and not self.role(name).get("open")) or not self.sheet.seen("front",name): return None
-        top,low,_ = self.rows(name); ys = np.arange(top,low+1,dtype=int)
-        if kind=="strand":
-            if not self.sheet.seen("front","face"): return None
-            xl,xr = (reaches(self.sheet,("front",),"face",ys,k)[1] for k in (0,1))
-            return dict(ys=ys.astype(float),xl=xl,xr=xr) if np.isfinite(xl).any() else None
+        """Extract 1D per-row front opening spans (y, xl, xr) in world X coordinates during inference."""
+        if not self.role(name).get("open") or not self.sheet.seen("front",name): return None
         opening = self.told("opening","front",name)
-        ys = np.arange(max(top,0),min(low+1,len(opening)),dtype=int)
-        xl = np.full(len(ys),np.nan); xr = np.full(len(ys),np.nan)
-        for idx,y in enumerate(ys):
-            cols = np.flatnonzero(opening[y]>0)
-            if len(cols):
-                bounds = self.sheet.across("front",np.array([cols[0],cols[-1]+1],float))
-                xl[idx],xr[idx] = float(bounds[0]),float(bounds[1])
-        return dict(ys=ys.astype(float),xl=xl,xr=xr) if np.isfinite(xl).any() else None
+        top,low,_ = self.rows(name); ys = np.arange(max(top,0),min(low+1,len(opening)),dtype=int)
+        spans = []
+        for y in ys:
+            edges = np.flatnonzero(np.diff(np.pad((opening[y]>0).astype(np.int8),1)))
+            for a,b in edges.reshape(-1,2):
+                bounds = self.sheet.across("front",np.array([a,b],float))
+                spans.append((float(y),float(bounds[0]),float(bounds[1])))
+        return dict(spans=np.array(spans,float)) if spans else None
 
     def sweep_plan(self, name):
         """Extract non-branching 1D strand curves (ys, c_along, r_along) for cord/sweep parts via branch.strips."""
