@@ -17,16 +17,10 @@
     "bounds": {
       "body.py": {
         "body_config": [
-          "g['y'][0] <= y <= g['y'][1]",
-          "y0 <= y <= y1"
+          "g['y'][0] <= y <= g['y'][1]"
         ],
         "drawn_neck": [
           "k <= last"
-        ],
-        "opening_plan": [
-          "0 <= x0 < len(row)",
-          "y < 0",
-          "y >= len(opening)"
         ],
         "far_limbs": [
           "{n + near, n + far} <= {*shapes}"
@@ -126,17 +120,12 @@
         "sections": [
           "ys < start",
           "ys >= start"
-        ],
-        "band": [
-          "ys <= f_ys[-1]",
-          "ys >= f_ys[0]"
         ]
       }
     },
     "enough": {
       "body.py": {
         "body_config": [
-          "len(free_ys) >= 3",
           "whole(g) >= 3"
         ],
         "fit_body": [
@@ -204,13 +193,6 @@
       "rim.py": {
         "heights": [
           "tips[0] < tips[1]"
-        ]
-      },
-      "place.py": {
-        "sweep": [
-          "len(parts_) > 1",
-          "s_sign > 0",
-          "sign > 0"
         ]
       }
     },
@@ -446,9 +428,6 @@
         "flare_plan": [
           "high < low",
           "abs(bottom - near) < abs(bottom - far)"
-        ],
-        "sweep_plan": [
-          "last - first < self.step"
         ]
       },
       "place.py": {

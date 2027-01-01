@@ -68,14 +68,6 @@ def body_config(names, roles, table, points, frame, step, build):
             at = points[joint+word][1]; near = {n:(max(ys.min()-at,at-ys.max(),0),np.ptp(ys)) for n in side if of(n)["on"]==chain for ys in [rows_(n,"side")]}
             cfg["depth"].update({joint+word:n for n in sorted(near,key=near.get)[:1]})
     cfg["girth"].update({n:dict(id=n,y=neck_rows(table,"front")) for n in {"neck"}&{*front}})
-    # Measure limb girth from visible bare skin only where BOTH edges are unhidden (never occluded slivers).
-    for limb,chain,a,b in (("forearm","arm","elbow","wrist"),("shin","leg","knee","ankle")):
-        for s,word in WORD.items():
-            y0,y1 = sorted((float(points[a+word][1]),float(points[b+word][1])))
-            cands = [n for n in front if of(n)["shape"]=="skin" and of(n)["on"]==chain and together(n,s)]
-            for n in cands[:1]:
-                free_ys = [y for y,e in outline(table,[n],"front").items() if np.isfinite(e).all() and y0<=y<=y1]
-                if len(free_ys)>=3: cfg["girth"][limb+s] = dict(id=n,y=[min(free_ys),max(free_ys)],layers=[])
     # A width counts only where both of its edges are seen. skeleton.py needs three of them.
     whole = lambda g: sum(np.isfinite(e).all() and g["y"][0]<=y<=g["y"][1] for y,e in outline(table,[g["id"]],"front",g["y"]).items())
     cfg["girth"] = {k:g for k,g in cfg["girth"].items() if whole(g)>=3}
@@ -315,21 +307,18 @@ class Plans(Parts):
         """Extract 1D per-row front opening bounds (ys, xl, xr) in world X coordinates during inference."""
         kind = self.role(name)["shape"]
         if (kind!="strand" and not self.role(name).get("open")) or not self.sheet.seen("front",name): return None
+        top,low,_ = self.rows(name); ys = np.arange(top,low+1,dtype=int)
         if kind=="strand":
             if not self.sheet.seen("front","face"): return None
-            opening = self.own("front","face")
-        else:
-            opening = self.told("opening","front",name)
-        top,low,_ = self.rows(name); ys = np.arange(top,low+1,dtype=int)
+            xl,xr = (reaches(self.sheet,("front",),"face",ys,k)[1] for k in (0,1))
+            return dict(ys=ys.astype(float),xl=xl,xr=xr) if np.isfinite(xl).any() else None
+        opening = self.told("opening","front",name)
+        ys = np.arange(max(top,0),min(low+1,len(opening)),dtype=int)
         xl = np.full(len(ys),np.nan); xr = np.full(len(ys),np.nan)
-        x0 = int(np.floor(self.sheet.axes["front"]["origin"]))
         for idx,y in enumerate(ys):
-            if y<0 or y>=len(opening): continue
-            row = opening[y]>0
-            if not 0<=x0<len(row) or not row[x0]: continue
-            left = np.flatnonzero(~row[:x0]); right = np.flatnonzero(~row[x0:])
-            if len(left) and len(right):
-                bounds = self.sheet.across("front",np.array([left[-1]+1,x0+right[0]],float))
+            cols = np.flatnonzero(opening[y]>0)
+            if len(cols):
+                bounds = self.sheet.across("front",np.array([cols[0],cols[-1]+1],float))
                 xl[idx],xr[idx] = float(bounds[0]),float(bounds[1])
         return dict(ys=ys.astype(float),xl=xl,xr=xr) if np.isfinite(xl).any() else None
 
@@ -341,10 +330,10 @@ class Plans(Parts):
         along = solid.ALONG[view]; depth = solid.INTO[view]; sign = self.toward(view)
         strands = []
         for first,last,l,r in self.strips(view,name,ys):
-            if last-first<self.step: continue
+            if last==first: continue
             yk = ys[first:last+1].astype(float)
-            c_al = smooth((l[first:last+1]+r[first:last+1])/2,self.line)
-            r_al = np.maximum(smooth((r[first:last+1]-l[first:last+1])/2,self.line),self.step/2)
+            c_al = (l[first:last+1]+r[first:last+1])/2
+            r_al = np.maximum((r[first:last+1]-l[first:last+1])/2,self.step/2)
             strands.append(dict(ys=yk,c_along=c_al,r_along=r_al,view=view,along=along,depth=depth,sign=sign))
         return strands
 

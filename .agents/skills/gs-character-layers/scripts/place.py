@@ -10,7 +10,7 @@ import solid
 from names import base,together
 from parts import ACROSS,ALONG,Parts,WORD,plane_at,known_or,paint
 from shapes import CHAIN
-from solid import fill_gaps,reaches,smooth
+from solid import fill_gaps,reaches
 
 
 def filled(ys, rows, estimated):
@@ -106,7 +106,7 @@ class Placer(Parts):
         # Estimated: around what it holds, with the air between. What holds nothing has no more than that air around the axis of the figure.
         around = known_or(need,np.array([0.,0.,self.middle,self.middle])[:,None]+sign*pad); out = sign*filled(ys,e,around); out = np.where(np.isfinite(e),out,np.fmax(out,sign*least))
         out = sign*np.where(np.isfinite(e),out,np.fmax(out,sign*need)) # Where something hides its outline, it goes at least around what it holds.
-        out = np.array([smooth(q,np.clip(len(ys)/40,1,4)) for q in out]); m,h = (out[::2]+out[1::2])/2,np.maximum((out[1::2]-out[::2])/2,self.step); return [q for a,b in zip(m-h,m+h) for q in (a,b)]
+        m,h = (out[::2]+out[1::2])/2,np.maximum((out[1::2]-out[::2])/2,self.step); return [q for a,b in zip(m-h,m+h) for q in (a,b)]
 
     def foot_at(self, x, z, crown):
         """The height at which this crown ends."""
@@ -155,8 +155,9 @@ class Placer(Parts):
                 if ax is not None and ax_f is not None: cx,cz = cx+(ax[0]-ax_f[0]),cz+(ax[1]-ax_f[1])
             count_f = f_r.shape[1]; ry = np.stack([np.interp(ys,f_ys,f_r[:,j]) for j in range(count_f)],1); s0,c0 = shape.directions(count_f)
             at = np.array([cx+(ry*s0).min(1),cx+(ry*s0).max(1),cz+(ry*c0).min(1),cz+(ry*c0).max(1)])
-            on_host = (ys>=f_ys[0])&(ys<=f_ys[-1]); off = np.array([-1,1,-1,1])[:,None]*(self.edges(name,ys.astype(int))[0]-at)
-            off_use = off[:,on_host] if on_host.any() else off
+            lo_i,hi_i = int(np.searchsorted(ys,f_ys[0],"left")),int(np.searchsorted(ys,f_ys[-1],"right"))
+            off = np.array([-1,1,-1,1])[:,None]*(self.edges(name,ys.astype(int))[0]-at)
+            off_use = off[:,lo_i:hi_i] if hi_i!=lo_i else off
             out = np.array([max([self.gap_of(name),*(float(np.quantile(k,.75)) for k in [q[np.isfinite(q)]] if len(k))]) for q in off_use])
             sides = at+np.array([-1,1,-1,1])[:,None]*out[:,None]; count = self.turns(sides)
             ang = np.arange(count)*count_f/count; base_r = np.stack([np.interp(ang,np.arange(count_f),row,period=count_f) for row in ry])
@@ -188,7 +189,7 @@ class Placer(Parts):
     def wound(self, name, ys, sides, centre, own, hold):
         """The values of cloth around an axis: around what it holds by the one rule for all layers, and between the measured lines it begins and ends at.
         own: its own radius for every height and direction, hold: {name: what is held of it}."""
-        (cx,cz),(x0,x1,z0,z1) = centre,sides; hx,hz = (x1-x0)/2,(z1-z0)/2; pad = self.gap_of(name); count = own.shape[1]; own = nd.gaussian_filter(own,(self.line,self.line/(own.mean()*2*np.pi/count)),mode=("nearest","wrap"))
+        (cx,cz),(x0,x1,z0,z1) = centre,sides; hx,hz = (x1-x0)/2,(z1-z0)/2; pad = self.gap_of(name); count = own.shape[1]
         r = shape.around(own,shape.needed([*hold.values()],pad,ys,cx,cz,count,self.step),self.line,pad)
         drawn = {v:{k:(np.array(q["x"]),form.settled(*q[k],self.line,j)) for j,k in enumerate(("begin","end"))} for v,q in self.lines[name].items()}
         shown = next(drawn[v] for v in ("front","back","side") if v in drawn); line = {v:drawn.get(v,shown) for v in ALONG}; both = {k:{v:line[v][k] for v in ("front","back")} for k in ("begin","end")}
@@ -219,18 +220,18 @@ class Placer(Parts):
                 yk,c_al,r_al = st["ys"],st["c_along"],st["r_along"]; along,depth,s_sign = int(st["along"]),int(st["depth"]),int(st["sign"])
                 h_depth = (hz0,hz1) if depth==2 else (hx0,hx1)
                 d_lo = np.interp(yk,ys,h_depth[0]); d_hi = np.interp(yk,ys,h_depth[1])
-                c_dp = d_hi+r_al+self.gap_of(name) if s_sign>0 else d_lo-r_al-self.gap_of(name)
+                c_dp = (d_hi+d_lo)/2+s_sign*((d_hi-d_lo)/2+r_al+self.gap_of(name))
                 centers = np.zeros((len(yk),3)); centers[:,1] = yk; centers[:,along] = c_al; centers[:,depth] = c_dp
                 centers,rx_k,rz_k = attach(centers,r_al,r_al,st["view"],s_sign)
                 parts_.append(shape.sweep(centers,rx_k,rz_k))
-            val = dict(kind="several",parts=parts_,within=[]) if len(parts_)>1 else parts_[0]
+            val = parts_[0] if len(parts_)==1 else dict(kind="several",parts=parts_,within=[])
             self.put(name,val,self.paint(name),host=host); return
         has_x,has_z = np.isfinite(e[:2]).any(),np.isfinite(e[2:]).any()
         rx = np.maximum(filled(ys,(e[1]-e[0])[None]/2,np.full((1,len(ys)),self.step/2))[0],self.step/2) if has_x else None
         rz = np.maximum(filled(ys,(e[3]-e[2])[None]/2,np.full((1,len(ys)),self.step/2))[0],self.step/2) if has_z else None
         rx = rz if rx is None else rx; rz = rx if rz is None else rz
-        est_x = (hx0+hx1)/2 if has_x else (hx1+rx+self.gap_of(name) if sign>0 else hx0-rx-self.gap_of(name))
-        est_z = (hz0+hz1)/2 if has_z else (hz1+rz+self.gap_of(name) if sign>0 else hz0-rz-self.gap_of(name))
+        est_x = (hx0+hx1)/2 if has_x else (hx0+hx1)/2+sign*((hx1-hx0)/2+rx+self.gap_of(name))
+        est_z = (hz0+hz1)/2 if has_z else (hz0+hz1)/2+sign*((hz1-hz0)/2+rz+self.gap_of(name))
         cx = filled(ys,((e[0]+e[1])/2)[None],est_x[None])[0]; cz = filled(ys,((e[2]+e[3])/2)[None],est_z[None])[0]
         centers,rx,rz = attach(np.c_[cx,ys,cz],rx,rz,view,sign)
         self.put(name,shape.sweep(centers,rx,rz),self.paint(name),host=host)
