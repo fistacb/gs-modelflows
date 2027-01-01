@@ -26,7 +26,7 @@ measure には、モデルの場所が要る。引数か環境変数で渡し、
 | --comfy-python | GS_COMFYUI_PYTHON | ComfyUI を動かす Python |
 | --pose | GS_POSE_DIR | vision_runtime、pose_lib、face_lib を置いたフォルダー |
 
-既定では CPU で動く。measure の --device cuda は SAM 3 と姿勢・顔の検出にだけ適用する。WD14 は常に CPU で動く。3つの図と小物1つの原画では、モデルの計算に、GPU（メモリー 8GB）で約2分、CPU で約20分かかった。どちらも同じ精度（32ビット）で計算する。測定の中断時は同じ原画で measure を再実行する。build の --step は、点を減らすときだけ指定する間隔（画素）。指定しなければ、面に決めた間隔で全部置く。
+既定では CPU で動く。measure の --device cuda は SAM 3 と姿勢・顔の検出にだけ適用する。WD14 は常に CPU で動く。3つの図と小物1つの原画では、モデルの計算に、GPU（メモリー 8GB）で約2分、CPU で約20分かかった。どちらも同じ精度（32ビット）で計算する。測定の中断時は同じ原画で measure を再実行する。build の --step は、点を減らすときだけ指定する間隔（画素）。指定しなければ、面に決めた間隔で全部置く。間隔は面から点を取る前に決め、取得後の間引きは行わない。
 
 ## ファイル
 
@@ -36,7 +36,7 @@ measure には、モデルの場所が要る。引数か環境変数で渡し、
 | WORK/parts.json | エージェントが書く部品の一覧 |
 | WORK/relations.json | エージェントが書く、部品どうしの関係 |
 | WORK/inferred、WORK/placed に共通 | inputs.json（measured/sheet.png の SHA-256 と、その工程の出力ファイルごとの SHA-256。記録自身と .png は出力の照合対象外） |
-| WORK/inferred | measurements.json（画素から測った値）、eyes.json（答えに書かれた目の中心）、joints.json（関節の位置。手首は描かれた手に合わせて測った値、ほかはモデルの答えによる推定）、overlaps.json（どの部品とどの部品が、どのくらいの長さで接しているか、どれに囲まれているか。前後は入らない）、regions.npz（画素ごとの部品と色）、body.npz（顔・耳・手を含む素体の形と色の値）、body.json（骨、関節、推定の記録）、plans.npz（行範囲、確定した取付先、closed の形の値、flare の縁を求める式、飾りの厚み）、tables.npz（部品ごとに各図で使える範囲・輪郭・厚み）、figure.npz（部品ごとの色と輪郭線）、described.json（部品どうしの関係と、行ごとの幅。関係の表の limbs は、その部品が通す体の部位、paired は、左右に分ける部品かどうか、covers_bones は、その部品が覆う骨。holds は包む相手、hosts は付く相手、most は付く相手との前後を考慮して選んだ図、gap はすき間）、views.npz（最後の比較だけに使う図）、owners.png（画素ごとの部品を色で示した画像） |
+| WORK/inferred | measurements.json（画素から測った値）、eyes.json（答えに書かれた目の中心）、joints.json（関節の位置。手首は描かれた手に合わせて測った値、ほかはモデルの答えによる推定）、overlaps.json（どの部品とどの部品が、どのくらいの長さで接しているか、どれに囲まれているか。前後は入らない）、regions.npz（画素ごとの部品と色）、body.npz（顔・耳・手を含む素体の形と色の値）、body.json（骨、関節、推定の記録）、plans.npz（行範囲、確定した取付先、closed の形の値、flare の縁を求める式、飾りの厚み）、tables.npz（服の開口 opening、手前の部品の下に続く範囲 support、各図の実測輪郭・厚み・頭部の投影。衣服や髪の配置を制限する room と reach は作らない）、figure.npz（部品ごとの色と輪郭線）、described.json（部品どうしの関係と、行ごとの幅。関係の表の limbs は、その部品が通す体の部位、paired は、左右に分ける部品かどうか、covers_bones は、その部品が覆う骨。holds は包む相手、hosts は付く相手、most は付く相手との前後を考慮して選んだ図、gap はすき間）、views.npz（最後の比較だけに使う図）、owners.png（画素ごとの部品を色で示した画像） |
 | WORK/placed | placement.json（関係、骨、推定の根拠。部品ごとの around は、その部品が包む物のうち、別々に外れる物の一覧）、values.npz（部品ごとの形の値、色の値、面の細かさ、置く位置への移動）、ink.npz（色を取るための、図の位置と、部品ごとの色の表）、views.npz、owners.png（推論の結果の写し） |
 | OUT | units（部品ごとの点）、full（全部着せた姿）、set（着せ替え用）、compare.png、compare_head.png、bare_head.png、preview.png、body.png、differences.png、colors.png、parts.png、check.json、colors.json、outlines.json（部品ごとの、原画の輪郭とできた面のずれ） |
 
@@ -72,7 +72,7 @@ measure には、モデルの場所が要る。引数か環境変数で渡し、
 推論で素体の値を決め、配置ではその値を変えずに使う。素体は、関節をつなぐ骨のまわりに楕円の断面を並べ、その面を決めて作る。点は、すべての部品の面が決まった後に、生成の工程で1回だけ置く。出来合いの人体メッシュは使わない。隠れて測れない太さと骨の長さは、体の表 assets/body.json（MakeHuman の CC0 データから scripts/body_ratios.py で読み取った、身長に対する比率）の値を、測った関節に合わせる。手首は描かれた手に合わせて測る。ほかの関節はモデルの答えを使い、「推定」と記録する。隣り合う骨は、関節で同じ断面を共有する。骨の長さは左右で共有し、向きは左右別に求める。
 
 - 見えている肌があれば、その値を使う。
-- 服の輪郭は、はみ出さないための上限としてだけ使う。素体の形を服の形に合わせない。
+- 服からのはみ出しは inferred/body.json の report.unresolved と problems で確認する。投影された服の輪郭で素体を削らない。靴の最下行は接地位置として使う。
 - 手と耳がどの図にも見えないときも、必ず作り、「推定」と記録する。手は体の表の形にする。耳は、片方が見えていればその左右反転、両方見えなければ、測った目の高さから鼻の下までの高さで、頭の側面に置く。
 - 関節が1つの骨格として成り立たないときは、NOTE に名前とずれを出して先へ進む。原画と比べるときに、その関節を確かめる。
 

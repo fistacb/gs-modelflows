@@ -99,19 +99,17 @@ class Skeleton(unittest.TestCase):
         self.assertLess(cKDTree(q).query(q,k=4)[0][:,3].max(),3*step)
         for n in ("thigh_R","shin_L","forearm_R"):
             self.assertGreater(field(shapes[n]["own"][0],q).min(),-6*step,n)
-    def test_feet_match(self):
-        """Short boots shorten both feet, also the one the side view does not show."""
+    def test_short_boot_does_not_shorten_feet(self):
         import skeleton as k
         cfg,table,points,_=figure()
+        before=k.fit(cfg,table,points,k.grid(points))[-2]
         side=table["shoe_L"]["visible"]["side"]
-        toe=max(b for _,_,b in side); heel=min(a for _,a,_ in side); end=heel+.75*(toe-heel)
-        table["shoe_L"]["visible"]["side"]=[[y,a,min(b,end)] for y,a,b in side]
+        toe=max(b for _,_,b in side); heel=min(a for _,a,_ in side)
+        table["shoe_L"]["visible"]["side"]=[[y,a,min(b,heel+.75*(toe-heel))] for y,a,b in side]
         del table["shoe_R"]["visible"]["side"]
         *_,report,problems=k.fit(cfg,table,points,k.grid(points))
-        self.assertEqual(problems,[])
-        long={n:q["length"] for n,q in report["feet"].items()}
-        self.assertLess(long["foot_L"],.9)
-        self.assertLess(abs(long["foot_R"]-long["foot_L"]),.1)
+        self.assertEqual(before["feet"],report["feet"])
+        self.assertIn("foot_L",report["unresolved"])
     def test_silhouette(self):
         """An arm the side view does not show still stays inside the figure."""
         import skeleton as k
@@ -133,10 +131,13 @@ class Skeleton(unittest.TestCase):
     def test_tight_clothes(self):
         import skeleton as k
         cfg,table,points,_=figure()
+        original=k.fit(cfg,table,points,k.grid(points))[-2]
         for v in table["dress"]["visible"].values():
             for q in v:
                 c=(q[1]+q[2])/2; q[1:]=[c-20,c+20]
-        *_,problems=k.fit(cfg,table,points,k.grid(points))
+        *_,report,problems=k.fit(cfg,table,points,k.grid(points))
+        self.assertEqual(original["joints"],report["joints"])
+        self.assertEqual(original["girth"],report["girth"])
         self.assertRegex(" ".join(problems),"leaves the clothes")
     def test_missing_joint(self):
         import skeleton as k
@@ -311,11 +312,13 @@ class Ends(unittest.TestCase):
         f = self.pipe(); m = self.cut(f); away = m["p"]*[1,0,1]-np.stack([np.interp(m["p"][:,1],f["ys"],f["cx"]),0*m["p"][:,0],np.interp(m["p"][:,1],f["ys"],f["cz"])],1)
         self.assertGreater((m["n"]*solid.unit(away)).sum(1).min(),.9)
 
-    def test_what_is_held_between_two_parts_ends_with_the_one_it_is_wound_around(self):
+    def test_a_band_keeps_its_own_end_across_a_slanted_join(self):
         import form
         t = np.linspace(0,2*np.pi,2000,endpoint=False); host = np.concatenate([np.c_[30*np.sin(t),h*(60-20*np.cos(t)),30*np.cos(t)] for h in np.linspace(0,1,60)]) # Its lower edge is slanted.
         f = self.pipe(); f["within"] = form.extent(host,f["ys"],f["cx"],f["cz"],360); p = self.cut(f)["p"]
-        for z,low in ((30,40),(-30,80)): self.assertAlmostEqual(p[abs(p[:,2]-z)<.3][:,1].max(),low,delta=1.5)
+        # A slanted host ending at 40 in front does not cut the measured band at 80.
+        for z in (30,-30): self.assertAlmostEqual(p[abs(p[:,2]-z)<.3][:,1].max(),80,delta=1.5)
+        np.testing.assert_array_equal(p,self.cut(self.pipe())["p"])
 
 
 class Around(unittest.TestCase):
@@ -396,7 +399,7 @@ class Around(unittest.TestCase):
         for v in hold.values(): p = v["places"]; self.assertLess(shape.out(made,p).max(),0); self.assertGreater(near.query(p)[0].min(),2.-.1)
 
     def test_a_band_does_not_go_around_the_plate_that_grows_from_it(self):
-        """A ribbon around a hat ends before the brim. The hat, the hair and the head in it stay inside of the ribbon."""
+        """A ribbon around a hat need not enclose the brim. The hat, the hair and the head in it stay inside of the ribbon."""
         b = self.placer(dict(face=(-12,12,15,70,-12,12)),"ribbon",dict(shape="band",layer=4,limbs=["head"],on="head",covers_bones=["head"],host="hat"),(20,30),{("front","ribbon"):(20,30,-20.,20.)})
         for n,shape,layer,sides in (("hair","strand",1,(-14,14,13,60,-14,14)),("hat","closed",3,(-18,18,10,32,-18,18)),("brim","flare",3,(-35,35,29,32,-35,35))): b.roles[n] = dict(shape=shape,layer=layer,limbs=["head"],on="head",covers_bones=["head"]); v = {**b.values,n:self.solid(*sides)}; self.built(b,v)
         b.sheet.id["brim"] = 2; b.sheet.hides = {v:np.zeros((2,2),bool) for v in b.sheet.hides}; b.roles["face"]["covers_bones"] = ["head"]; b.sheet.grown = dict(hat=["brim"],ribbon=["brim"]); b.holds = relate.holds(["ribbon","face","hair","hat","brim"],b.roles,b.sheet.grown); self.assertEqual([*b.within("ribbon")],["face","hair","hat"])
@@ -415,7 +418,7 @@ class Around(unittest.TestCase):
 
     def test_what_holds_nothing_is_as_deep_as_the_gap(self):
         """Only the front shows it, and it goes around nothing. So it reaches to both sides of the axis of the figure as far as cloth keeps from what it covers."""
-        b = self.placer({},"bag",dict(shape="wrap",layer=2,limbs=["torso"],on="torso"),(20,60),{("front","bag"):(20,60,-14.,10.)}); q = np.array(b.sections("bag",np.arange(20,61),{},False))
+        b = self.placer({},"bag",dict(shape="wrap",layer=2,limbs=["torso"],on="torso"),(20,60),{("front","bag"):(20,60,-14.,10.)}); q = np.array(b.sections("bag",np.arange(20,61),{}))
         self.assertTrue(np.isfinite(q).all()); np.testing.assert_allclose(q[1]-q[0],24.); np.testing.assert_allclose(q[3]-q[2],2*b.gap); np.testing.assert_allclose((q[2]+q[3])/2,5.)
 
     def drawn(self, names, roles, front, side, back, solids):
@@ -427,11 +430,11 @@ class Around(unittest.TestCase):
         o = dict(front=front,side=side,back=back); shape = front.shape; n = len(names); s = Sheet({v:np.zeros((*shape,3)) for v in o},o,names,dict(front=dict(origin=60.),side=dict(origin=60.,facing=1),back=dict(origin=60.)),np.triu(np.ones((n,n),bool),1))
         b = place.Placer.__new__(place.Placer); b.sheet = s; b.gap,b.step,b.line,b.middle = 2.,1.,1.,0.; b.clear,b.notes,b.forms,b.joints = {},{},{},{}; b.roles = {n:dict(dict(covers_bones=["torso"]),**q) for n,q in roles.items()}; self.built(b,solids); b.shapes = self.lines(dict(torso=(0,0,15,95,0,0)))
         b.hosts,b.holds = relate.hosts(s,b.roles),relate.holds(names,b.roles,{})
-        b.ends = gauge.beyond(s,b.line); b.lines = {k:{v:gauge.lines(s,v,k) for v in o if s.seen(v,k)} for k in names}; b.tables = {"all/stray/all":np.array(0.)}
+        b.ends = gauge.beyond(s,b.line); b.lines = {k:{v:gauge.lines(s,v,k) for v in o if s.seen(v,k)} for k in names}; b.tables = {}
         for v,q in o.items():
             b.tables[f"{v}/figure/all"] = q>0
             for k in [k for k in names if s.seen(v,k)]:
-                own,within,over = gauge.lying(s,v,k); r = np.flatnonzero(own.any(1)); b.tables.update({f"{v}/{i}/{k}":t for i,t in dict(room=solid.evened((q>0)&~within,b.line),rows=r[[0,-1]],shape=own,strips=gauge.strips(s,v,[k],0),round=2.*own).items()})
+                own,within,over = gauge.lying(s,v,k); r = np.flatnonzero(own.any(1)); b.tables.update({f"{v}/{i}/{k}":t for i,t in dict(rows=r[[0,-1]],shape=own,strips=gauge.strips(s,v,[k],0),round=2.*own).items()})
         b.most = {k:max(b.views_of(k),key=lambda q:b.tables[f"{q[0]}/shape/{q[1]}"].sum()) for k in names}; self.inferred(b); return b
 
     def coat(self, **more):
@@ -440,6 +443,42 @@ class Around(unittest.TestCase):
         for i,(_,q) in enumerate(more.values()): front[~own&(u>q[0])&(u<q[1])&(y>q[2])&(y<q[3])] = i+2
         roles = {"coat":dict(shape="wrap",layer=3,limbs=["torso"],on="torso",covers_bones=["torso","hips","upper_arm_R","upper_arm_L"]),"body_torso":dict(shape="skin",layer=0,limbs=[],on="torso"),**{n.removesuffix("_R"):r for n,(r,_) in more.items()}}
         b = self.drawn(["coat",*more],roles,front,own*1,own*1,dict(body_torso=self.solid(-8,8,15,95,-6,6),**{n:self.solid(*q) for n,(_,q) in more.items()})); b.shapes.update(self.lines({"upper_arm"+n[-2:]:q for n,(_,q) in more.items()})); return b
+
+    def test_foreground_bridge_stops_at_background_and_inner_cloth(self):
+        import gauge
+        own = np.array([[1,2,2,1],[1,0,2,1],[1,3,2,1],[2,2,1,1]])
+        sheet = SimpleNamespace(owner={"front":own},id={"outer":1},
+            hides={"front":np.array([[0,0,1],[1,0,1],[0,0,0]],bool)})
+        expected = own==1
+        expected[0] = True
+        np.testing.assert_array_equal(gauge.support(sheet,"front","outer"),expected)
+
+    def test_foreground_is_not_an_opening(self):
+        import place
+        b = self.coat()
+        b.roles["coat"]["open"] = True
+        gap = np.full((120,120),-1.)
+        b.tables["front/opening/coat"] = gap
+        rows = np.arange(20,80)
+        radius = np.full((len(rows),128),20.)
+        axis = np.zeros(len(rows))
+        self.inferred(b)
+        self.assertIsNone(b.open_arc("coat",rows,axis,radius))
+        gap[40:50,55:65] = 1.
+        self.inferred(b)
+        left,right = b.open_arc("coat",rows,axis,radius)
+        self.assertTrue(np.array_equal(left>0,(rows>=40)&(rows<50)))
+        self.assertTrue(np.array_equal(right<2*np.pi,left>0))
+
+    def test_sampling_preserves_close_points(self):
+        import build
+        from unittest.mock import patch
+        p = np.array([[0.,0.,0.],[.1,0.,0.],[.2,0.,0.]])
+        n = np.tile([0.,0.,1.],(3,1))
+        with patch.object(build.shape,"sample",return_value=p),patch.object(build.shape,"normal",return_value=n),patch.object(build.color,"color",return_value=n):
+            got,normal,rgb = build.splats_of({}, {}, None, 1., 1.)
+        np.testing.assert_array_equal(got,p)
+        np.testing.assert_array_equal(normal,n)
 
     def test_a_round_hem_does_not_close_the_cloth(self):
         """The line of the hem is drawn round. The cloth goes down to it as wide as it is above, and nothing closes it below."""
@@ -542,8 +581,8 @@ class Around(unittest.TestCase):
         b = place.Placer.__new__(place.Placer); b.sheet = s; b.gap,b.step,b.line = 2.,1.,1.; b.clear,b.notes,b.forms,b.hats,b.grows = {},{},{},{},{}; self.built(b,dict(face=self.solid(-8,8,24,70,-8,8)))
         b.roles = dict(face=dict(shape="head",layer=0,limbs=[],on="head"),**{n:dict(shape=k,layer=i,limbs=["head"],on="head",host=h) for n,k,i,h in (("hair","strand",1,None),("hat","closed",2,None),("brim","flare",3,"hat"))}); names_.brims(s,b.roles)
         b.tables = {f"{v}/shape/hair":m==3 for v,m in s.owner.items()}; b.tables.update({f"{v}/seen/{n}":m==s.id[n] for v,m in s.owner.items() for n in s.names}); b.tables.update({f"{v}/bare/all":np.zeros((100,100),bool) for v in s.owner}); b.tables.update({f"{v}/strips/hat":gauge.strips(s,v,["hat"],39) for v in s.owner}); b.columns = {(v,n):gauge.columns(s,v,[n]) for v in s.owner for n in ("hat","brim")}
-        b.rows = lambda n: (*rows[n],rows[n][0]); b.hosts = dict(brim="hat"); b.within = lambda n: {k:b.whole(k) for k in b.values if k!="face" or n=="hat"}; b.under_of = lambda n: "face"; b.ends_of = lambda n: []
-        def sections(name, ys, hold, flare): half = np.where(ys<52,46.,20.); return [-half,half,-half,half]
+        b.rows = lambda n: (*rows[n],rows[n][0]); b.hosts = dict(brim="hat"); b.within = lambda n: {k:b.whole(k) for k in b.values if k!="face" or n=="hat"}; b.under_of = lambda n: "face"
+        def sections(name, ys, hold): half = np.where(ys<52,46.,20.); return [-half,half,-half,half]
         b.sections = sections; self.inferred(b)
         for n in built: dict(hair=b.strand,hat=b.closed,brim=b.flare)[n](n)
         return b

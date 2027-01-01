@@ -1,7 +1,7 @@
 """Lay splats directly from the placed shapes and write them in the form wardrobe.py assembles. Reads placed/ only.
 
 No mesh is built: each part is sampled directly from its placed parametric shape, given its outward normal and color,
-and thinned to at most one splat per cell of step on each side of the surface.
+with the spacing set before sampling. Every sample is written.
 """
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -24,16 +24,9 @@ def rows_of(p, n, rgb, floor, spacing):
     return out
 
 
-def thin(p, n, step):
-    """Keep at most one splat per cell of step on each side of a surface."""
-    cell = np.floor(p/step).astype(np.int64); off = np.linalg.norm(p/step-cell-.5,axis=1); cell -= cell.min(0); size = cell.max(0)+1
-    side = n[np.arange(len(n)),np.abs(n).argmax(1)]>0
-    key = ((cell[:,0]*size[1]+cell[:,1])*size[2]+cell[:,2])*2+side; o = np.lexsort((off,key)); return o[np.r_[True,np.diff(key[o])>0]]
-
-
 def splats_of(val, col, views, line, step):
     """Sample places, outward normals and colors directly from one placed part."""
-    p = shape.sample(val,step); n = shape.normal(val,p); keep = thin(p,n,step); p,n = p[keep],n[keep]
+    p = shape.sample(val,step); n = shape.normal(val,p)
     return p,n,color.color(col,views,line,p,n)
 
 

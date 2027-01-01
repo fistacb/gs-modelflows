@@ -9,15 +9,21 @@ import form
 from solid import fill_gaps
 
 
+def baseline(at, sides, tip, middle, width):
+    """Tilted ellipse through both lateral ends and one depth tip."""
+    u = np.clip((at-middle)/(width/2),-1.,1.)
+    base = sides[0]+(sides[1]-sides[0])*(u+1)/2
+    if np.isfinite(tip): base = base+(tip-(sides[0]+sides[1])/2)*np.sqrt(np.maximum(1.-u*u,0.))
+    return base
+
+
 def half(at, seen, sides, tip, middle):
     """The height of one half of the rim at the places at, which are its left end, then the middle of every column, then its right end. seen: per view, the first one first, the places of its columns and the height of the line there, nothing (nan) where that is no edge of the plate.
     A column that the first view does not tell is that of the next. What none of them tells is joined smoothly as a residual from the tilted 3D ellipse through the left end, right end, and side-view tip."""
     y = np.full(len(at),np.nan)
     for x,line in seen: own = np.full(len(at),np.nan); own[np.clip(np.rint(x-at[1]).astype(int)+1,0,len(at)-1)] = line; y = np.where(np.isnan(y),own,y)
     y[[0,-1]] = sides
-    span = max(float(at[-1]-at[0]),np.finfo(float).tiny); u = np.clip((at-middle)/(span/2),-1.,1.)
-    base = sides[0]+(sides[1]-sides[0])*(at-at[0])/span
-    if np.isfinite(tip): base = base+(tip-(sides[0]+sides[1])/2)*np.sqrt(np.maximum(1.-u*u,0.))
+    base = baseline(at,sides,tip,middle,max(float(at[-1]-at[0]),np.finfo(float).tiny))
     r = y-base; return base+fill_gaps(at,r,np.isfinite(r),[(middle,0.) for q in [tip] if np.isfinite(q) and np.isnan(np.interp(middle,at,y))])
 
 

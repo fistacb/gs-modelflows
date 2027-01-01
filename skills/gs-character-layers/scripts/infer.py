@@ -15,7 +15,7 @@ import relate
 import shapes
 import sheet as drawn_sheet
 import solid
-from names import bands_of,base,brims,further_in,gaps,inside
+from names import bands_of,base,brims,further_in,inside
 import schema
 from schema import read,save,stop,stored
 from solid import VIEWS
@@ -172,8 +172,8 @@ def divide(work, asked):
     for n,whole in groups.items():
         rows = {v:np.flatnonzero(np.isin(o,[sheet.id[k] for k in whole]).any(1)) for v,o in owner.items()}; low = max(int(y) for q in rows.values() for y in q[-1:]); tables.update({f"{v}/strips/{n}":tool.strips(sheet,v,whole,low) for v,q in rows.items() if len(q)})
     # Every step in an outline is the cloth and the air under it. The least of them comes closest to the cloth alone. Where the drawing shows no cloth edge over what it covers: the thinnest thing it shows, its line. It is no less than a pixel.
-    gap = max(min((num["clearance"][base(n)] for n in new if base(n) in num["clearance"]),default=line),1.); around = np.array([np.isin(new,inside(n,new,table)) for n in new]); most = {n:q for n in new for q in [tool.faces(sheet,n,hosts.get(n))] if q}
-    tables.update({f"{v}/over/{n}":tool.layers_over(sheet,v,n,around,gaps(new,table,gap),{k:row(k)["layer"] for k in new}) for v,n in shown})
+    gap = max(min((num["clearance"][base(n)] for n in new if base(n) in num["clearance"]),default=line),1.); most = {n:q for n in new for q in [tool.faces(sheet,n,hosts.get(n))] if q}
+
     told = {v:[n for n in new if sheet.seen(v,n)] for v in views} # Which parts every view shows.
     for v in items:
         # Something drawn once, on its own.
@@ -186,5 +186,5 @@ def divide(work, asked):
     np.savez_compressed(src/"views.npz",names=np.array(new),**{f"{v}/{k}":q[v] for k,q in dict(owner=owner,image=image,drawn=drawn,alien=alien,hides=behind).items() for v in views})
     np.savez_compressed(src/"figure.npz",**{f"{v}/{k}/{n}":a for (v,n),(box,full,sure) in tints.items() for k,a in dict(tint=full.astype(np.float32),sure=sure.astype(np.float32),corner=np.array([q.start for q in box])).items()},
                         **{f"{v}/border/{n}":drawn_sheet.borders(sheet,v,n) for v,n in shown},**{f"{v}/columns/{'+'.join(g)}":tool.columns(sheet,v,g) for g in [*([n] for n in new),*groups.values()] for v in views if any(sheet.seen(v,n) for n in g)})
-    np.savez_compressed(src/"tables.npz",**body_.estimate(src,tables)) # The body comes last: it needs all of the above, and the room for what lies over it needs the head.
+    np.savez_compressed(src/"tables.npz",**body_.estimate(src,tables))
     schema.inferred(src)

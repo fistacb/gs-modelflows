@@ -29,10 +29,10 @@ def settled(first, last, line, far):
 def line_at(form, key, p):
     """The height of a line where these points are. From in front one sees where the front half ends, from behind where the back half does. At the sides the one goes over into the other.
     half, blur: how far the section goes to the sides at every height, and how far a line is smoothed. Where the outline turns away, a column ends at the outline and not at the end of the part. There the columns further in tell it.
-    within: the first and last height in every direction. What is wound around another part, and held between it and what grows from it, ends where that part ends."""
+    """
     ys = form["ys"]; c,z = np.interp(p[:,1],ys,form["cx"]),p[:,2]-np.interp(p[:,1],ys,form["cz"]); x = p[:,0]-c; t = (1+z/np.maximum(np.hypot(x,z),1e-6))/2; t = t*t*(3-2*t)
     most = np.maximum(np.interp(p[:,1],ys,form["half"])-form["blur"],0); u = c+np.clip(x,-most,most); out = t*np.interp(u,*form[key]["front"])+(1-t)*np.interp(u,*form[key]["back"])
-    lo,hi = form.get("within",(ys[:1]-1,ys[-1:]+1)); i = np.arctan2(x,z)/(2*np.pi)%1*len(lo); turn = np.arange(len(lo)+1); return np.clip(out,np.interp(i,turn,np.r_[lo,lo[0]]),np.interp(i,turn,np.r_[hi,hi[0]]))
+    return out
 
 
 def toward(points, ys, cx, cz, count):

@@ -81,11 +81,11 @@ def out_field(q, p):
 
 
 def out_limb(q, p):
-    """The skin around bones, inside of the room that every view leaves it, and above the floor."""
+    """The continuous skin around bones above the floor."""
     from shared.bones import field,melt
     limbs,blend = [*q["own"],*q["near"]],q["blend"]; f = np.min([field(l,p) for l in limbs],0); close = abs(f)<4*blend # Further away nothing flows from one limb into the next.
     if close.any(): f[close] = melt(limbs,p[close],blend)
-    for view,table,origin,facing in q["rooms"]: i,j = place(view,origin,facing,p); f = larger(f,-read(table,corners(np.shape(table),i,j,False))[0],blend)
+
     return np.maximum(f,p[:,1]-q["floor"])
 
 
@@ -390,7 +390,26 @@ def hair(sides, ys, held, head, pad, line, step, count, centre=None, arc=None, k
     """Smooth 3D hair shell around a head using quadrant radii, inner core clearance, 1D row visibility, and optional 3D open-front angular interval (arc), with zero 2D mask carving."""
     ys = np.asarray(ys,float); x0,x1,z0,z1 = (np.asarray(k,float) for k in sides); cx,cz = ((x0+x1)/2,(z0+z1)/2) if centre is None else (np.asarray(centre[0],float),np.asarray(centre[1],float))
     own = quarters(np.maximum(cx-x0,0.),np.maximum(x1-cx,0.),np.maximum(cz-z0,0.),np.maximum(z1-cz,0.),count); need = needed([*held,head],pad,ys,cx,cz,count,step); R = around(own,need,line,pad)
-    if seen is not None: w = np.asarray(seen,float)[:,None]; R = np.maximum(R*w+need*(1-w),need)
+    R = hair_radius(ys,R,need,seen)
+    return hair_shell(ys,cx,cz,R,need,pad,arc,keep)
+
+
+def hair_radius(ys,R,need,seen):
+    """Bridge occlusions between observed sections. Outside them follow the skull."""
+    if seen is None or np.all(seen): return R
+    out = need.copy()
+    rows = np.flatnonzero(seen)
+    out[rows] = R[rows]
+    for a,b in zip(rows[:-1],rows[1:]):
+        if b == a+1: continue
+        gap = slice(a+1,b)
+        t = (ys[gap,None]-ys[a])/(ys[b]-ys[a])
+        out[gap] = np.maximum(need[gap],R[a]+t*(R[b]-R[a]))
+    return out
+
+
+def hair_shell(ys,cx,cz,R,need,pad,arc,keep):
+    """Use the same radii as the face opening and the strand ends."""
     span = np.broadcast_to(np.minimum(ys-ys[0],ys[-1]-ys)[:,None],R.shape); keep = span if keep is None else np.minimum(span,keep)
     keep = np.minimum(R,keep)
     full = R-np.maximum(need-pad,0); thick = full*np.sqrt(1-(1-np.clip(np.divide(keep,full,out=np.zeros(R.shape),where=full>0),0,1))**2); return sheet(ys,cx,cz,R,R-thick,keep,arc=arc)

@@ -117,7 +117,7 @@ def pose(t,j,scale,girth,head,feet):
         a,b = bone(j,"forearm_"+s)
         size = np.linalg.norm(tj["tip_"+side]-tj["wrist_"+side])*scale
         out[n] = resize(L[n],b,b+(b-a)/np.linalg.norm(b-a)*size,*[scale*girth["forearm_"+s]]*2)
-        # Heading, length, width and floor of a foot are fitted to its footwear, apart from the joints.
+        # The ankle and the measured ground locate a foot of anatomical length and width.
         n = "foot_"+s; f = L[n]
         yaw,long,wide,floor = feet[n]
         a = j["ankle_"+side]
@@ -262,11 +262,6 @@ def overflow(p,limits,pad):
         out[n] = over,y
     return out
 
-def pressure(over,pad):
-    """Clothes are read to the pixel, so a breach counts against the gap on the skin, not against the detector grid.
-    Both the amount and the worst place count, so a short breach is not averaged away."""
-    return np.r_[(over/np.sqrt(len(over))).ravel(),over.max(0)]/pad
-
 def fit(cfg,table,points,unit):
     """unit: the raster of the detector, as grid gives it for the points it found."""
     t = template(cfg["build"])
@@ -297,15 +292,14 @@ def fit(cfg,table,points,unit):
     feet = {}
     for n in ("foot_R","foot_L"):
         ids = cfg.get("feet",{}).get(n)
-        feet[n] = np.array([0.,1.,1.,max(max(runs_of(table[k],"front")) for k in ids)-pad if ids else cfg["frame"][1]])
+        feet[n] = np.array([0.,1.,1.,max(max(runs_of(table[k],"front")) for k in ids) if ids else cfg["frame"][1]])
     floor = {side:feet["foot_"+s][3] for s,side in SIDES.items()}
     v,error,unpack,seen,spread,unit,stray = joint_model(points,t,depth,trunk,floor,unit)
     def read(v):
         q,s,d = unpack(v)
         return dict(zip(MAIN,q)),float(np.exp(s)),dict(zip(LIMBS,np.exp(d)))
-    # Finer than half the detector grid nothing is known about a joint. The plan trims such a rest to the clothes.
+    # Finer than half the detector grid nothing is known about a joint.
     slack = max(pad,unit/2)
-    # Bone lengths may change with the clothes. The measure for girth must not, or both would trade against each other.
     j,scale,ratios = read(v)
     girth = {n:1. for n in parts}
     make = lambda:pose(t,j,scale,girth,head,feet)
@@ -334,47 +328,9 @@ def fit(cfg,table,points,unit):
     for n,ids in cfg.get("inside",{}).items():
         require(n in parts and all(k in table for k in ids),n+": unknown part or clothes")
         limits[n] = tuple(bounds(table,ids))
-    # One solution for joints, bone lengths, girth and clothes, instead of repairing one after the other.
-    free = [n for n in limits if n not in evidence]
-    low = np.log([first[n]*slim[n] for n in free])
-    def place(q):
-        j,_,ratios = read(q[:len(v)])
-        girth.update({n:float(np.exp(g)) for n,g in zip(free,q[len(v):])})
-        limbs = pose(t,j,scale,girth,head,feet)
-        return j,ratios,limbs
-    def total(q):
-        limbs = place(q)[2]
-        p = {n:probe(limbs[n]) for n in limits}
-        g = (q[len(v):]-np.log([first[n] for n in free]))/np.maximum(-np.log([slim[n] for n in free]),stray)
-        return np.concatenate([error(q[:len(v)]),g,*[pressure(o,pad) for o,_ in overflow(p,limits,pad).values()]])
-    for _ in range(2):
-        q0 = np.r_[v,np.maximum(np.log([girth[n] for n in free]),low+1e-6)]
-        q = least_squares(total,q0,bounds=(np.r_[np.full(len(v),-np.inf),low],np.full(len(q0),np.inf)),
-                          x_scale=np.r_[np.full(3*len(MAIN),unit),np.full(1+len(LIMBS)+len(free),.1)],max_nfev=25).x
-        v = q[:len(v)]
-        j,ratios,_ = place(q)
-        read_girth()
-    def fit_foot(n):
-        """Turn and size one foot inside its footwear. Its ankle stays where the leg ends."""
-        lim = {n:limits[n]}
-        # Turned further than this, a foot shows its side instead of its width.
-        other = done.get(twin(n))
-        like = np.log(feet[twin(n)][1:3]) if other else np.zeros(2)
-        swing = float(np.arctan2(2*L[n]["w"].max(),np.linalg.norm(L[n]["b"]-L[n]["a"])))
-        def miss(q):
-            feet[n][:3] = q[0],np.exp(q[1]),np.exp(q[2])
-            o = overflow({n:probe(make()[n])},lim,pad)[n][0]
-            # Bones say nothing about the size of a foot, only its footwear and the other foot do.
-            return np.r_[pressure(o,pad),q[0]/swing,(q[1:]-like)/(stray if other else 1.)]
-        miss(least_squares(miss,np.r_[0.,like],x_scale=[.2,.1,.1],max_nfev=30).x)
+    # Garment boundaries diagnose exposure. They cannot move joints or resize the body.
     for n,ids in cfg.get("feet",{}).items():
         limits[n] = tuple(bounds(table,ids))
-    done = {}
-    shown = lambda n:all("side" in table[k].get("visible",{}) for k in cfg["feet"][n])
-    # The foot whose length the side view shows comes first. The other one follows it.
-    for n in sorted(cfg.get("feet",{}),key=lambda n:not shown(n)):
-        fit_foot(n)
-        done[n] = shown(n)
     limbs = make()
     limbs["cranium"] = cranium(limbs["head"],t,hs)
     extra = collars(limbs)
@@ -392,7 +348,7 @@ def fit(cfg,table,points,unit):
     moved = np.maximum(moved-[min(thick[k]) for k in MAIN],0)/spread
     bad = [f"{k} ({m:.1f})" for k,m in zip(MAIN,moved) if m>REACH]
     problems = []
-    if bad: problems.append("joints disagree with one skeleton inside the clothes: "+", ".join(bad)+". Check the detected points")
+    if bad: problems.append("joints disagree with one skeleton: "+", ".join(bad)+". Check the detected points")
     if left: problems.append("body leaves the clothes: "+"; ".join(
         f"{n} "+", ".join(f"{e} {o:.0f}px at y={y}" for e,o,y in zip(("left","right","back","front"),*w) if o>pad+slack)
         for n,w in left.items())+". Check joints, side alignment or clothing regions")
@@ -414,15 +370,6 @@ def fit(cfg,table,points,unit):
         shapes[n] = dict(own=whole(n),near=[l for k in near for l in whole(k)],blend=MELT*radius)
         if n in feet: shapes[n]["floor"] = float(feet[n][3])
     return rows,shapes,report,problems
-
-def probe(limb):
-    """A light, fixed set of surface points for the solver."""
-    a,size,e,u,v = axes(limb)
-    s = np.linspace(limb["t"][0],limb["t"][-1],9)
-    h = np.arange(12)*np.pi/6
-    w,d,cu,cv = (np.interp(s,limb["t"],limb[k])[:,None] for k in ("w","d","cu","cv"))
-    x,y = cu+w*np.cos(h),cv+d*np.sin(h)
-    return (a+(s*size)[:,None,None]*e+x[...,None]*u+y[...,None]*v).reshape(-1,3)
 
 def check(rows,j,limbs,unit,extra=[]):
     """Reject a body that is not one connected human before anything is generated."""

@@ -65,10 +65,6 @@ class Sheet(Views):
             under = np.r_[False,np.asarray(self.hides[view],bool)[self.id[n]-1]]; under[self.id[name]] = True; out |= (o==self.id[n])&(~below|np.logical_or.accumulate(under[o],0))&own.any(1)[:,None]
         return out
 
-    def stray(self):
-        """How far front and back usually disagree about the same edge, in pixels, over all parts that both show."""
-        ys = range(len(self.owner["front"])); d = [np.nanmedian(np.concatenate([abs(edge(self,("front",),n,ys,k)-edge(self,("back",),n,ys,k)) for k in (0,1)])) for n in self.names]; return float(np.nan_to_num(np.nanmedian(d)))
-
     @functools.lru_cache(None)
     def field(self, view, name):
         """Signed distance in pixels to where the part may lie, positive inside."""

@@ -11,10 +11,10 @@ import rim
 import shape
 import skeleton
 import solid
-from names import bands_of,base,inside,side_of,together,twin
+from names import bands_of,base,side_of,together,twin
 from parts import ACROSS,ALONG,Parts,SECTION,WORD,at_view,figure,plane_at,joined,known_or,paint,sampled
 from schema import keep,read,save,stop,stored
-from shapes import BODY,BONES,CHAIN,CLOTH,FIXED,PIECES
+from shapes import BODY,BONES,CHAIN,FIXED,PIECES
 from shared.bones import axes as bone_axes,ends as bone_ends
 from skeleton import outline
 from solid import reaches,smooth
@@ -22,10 +22,6 @@ from solid import reaches,smooth
 DEEP = dict(front="d",back="d",side="w") # Which half width of a limb runs into the view.
 # Where the clothes of a part of the body come from: the chain it belongs to and those that go on over it, the bare part it runs into, and its sides.
 UNDER = dict(torso=(("torso",),"neck",("",)),hips=(("torso",),None,("",)),upper_arm=(("arm","torso"),None,("_R","_L")),forearm=(("arm",),"hand",("_R","_L")),thigh=(("leg",),None,("_R","_L")),shin=(("leg",),None,("_R","_L")))
-# The joints a limb runs between, and whether it ends there: no other limb goes on from the toes, and the foot points another way than the shin.
-JOINTS = dict(torso=("neck","waist",False),hips=("waist","seat",False),upper_arm=("shoulder","elbow",False),forearm=("elbow","wrist",False),thigh=("hip","knee",False),shin=("knee","ankle",False),foot=("ankle","toe",True))
-NEXT = dict(torso="hips",upper_arm="forearm",thigh="shin") # The limb that goes on from the lower joint of another one.
-RAW = ("may","brim","over") # The tables that Body.room makes its own of. Nothing after it reads them.
 
 
 def same(l, k):
@@ -156,15 +152,13 @@ def root_of_neck(shapes):
     replaced(shapes,[(limb,limb),(trunk,trunk)])
 
 
-def slope_of_shoulders(shapes, room):
-    """The trapezius runs from the side of the neck down to the tip of the shoulder. Without it the trunk goes straight up beside the neck and
-    stands on the shoulders like a step. Between these two places the outline is the straight line, or where the clothes leave less room than that,
-    the widest line inside of them that only bends outward. room: half the width the clothes leave, for every pixel row."""
+def slope_of_shoulders(shapes):
+    """Connect the neck to the shoulder tips using the skeleton."""
     limb,trunk,*arms = (shapes[n]["own"][0] for n in ("neck","torso","upper_arm_R","upper_arm_L")); start = float(shapes["neck"]["shows"])
     old = np.asarray(trunk["t"],float); a,b = np.asarray(trunk["a"],float),np.asarray(trunk["b"],float); t = np.linspace(old[0],old[-1],max(len(old),int(abs((old[-1]-old[0])*(b[1]-a[1])))+1)); y = a[1]+t*(b[1]-a[1]); row = {k:np.interp(t,old,trunk[k]) for k in ("w","d","cu","cv")}
     out = float(np.mean([abs(l["a"][0]) for l in arms])); top = float(np.mean([l["a"][1]-bone_ends(l)[0] for l in arms])); tip = max(top,start+1)
     q = np.arange(start,tip+.5); line = np.interp(q,[start,tip],[float(np.interp(start,y,row["w"])),out])
-    line[1:-1] = np.minimum(line,np.interp(q,np.arange(len(room))+.5,room)-shapes["torso"]["blend"]*np.log(2))[1:-1] # Where the neck and the trunk lie in one another, the skin that flows over both stands out by that much more.
+
     # Down to the tip of the shoulder that line is the outline, for the trunk and for the root of the neck inside of it. From there to the armpit
     # the arm goes on, and the trunk comes back to its own width evenly. All at once it would leave a ledge across the chest.
     edge_ = outward(q,line,-1); pit = max(l["a"][1]+bone_ends(l)[0] for l in arms); k = np.clip((y-top)/max(pit-top,1.),0,1); k = k*k*(3-2*k)
@@ -261,8 +255,10 @@ class Plans(Parts):
     def flare_plan(self, name):
         """Fix the ends, the two halves of the rim and the side limit. Missing coordinates follow the root centre."""
         sheet = self.sheet; seen,ends,tips = {},{},{}
+        below = {}
         for v in [v for v in sheet.views() if sheet.seen(v,name)]:
             q = self.columns[v,name]; u = sheet.across(v,q[:,0]+.5); q = q[np.argsort(u)]; u = np.sort(u); ends[v] = (float(u[0])-.5,float(u[-1])+.5); tips[v] = tuple((q[[0,-1],1]+q[[0,-1],4])/2)
+            below[v] = q[:,5]
             # A line is the edge of the plate where the paper lies beyond it, or a part that the plate hides. Everywhere else something lies over the edge, or the plate grows out of it there.
             free = np.r_[True,np.asarray(sheet.hides[v],bool)[sheet.id[name]-1],False]; seen[v] = u,*(np.where(free[q[:,beyond].astype(int)],q[:,at],np.nan) for at,beyond in ((1,2),(4,5)))
         # Its width and its depth. What no view shows is as wide as the other way, around the middle of what it grows from.
@@ -279,6 +275,13 @@ class Plans(Parts):
             domed = bool(np.isfinite(high) and np.isfinite(low) and float(np.nanmin(top_y))<min(high,low)-self.line) # A downward-curving dome arches above its own rim tips, so front/back upper silhouettes show the dome crest rather than the rim edge.
         for v in front[:1]:
             rim_seen = [(u,np.full_like(u,np.nan),lo) if domed else (u,hi,lo) for u,hi,lo in (seen[k] for k in front)]
+            if domed and v=="front" and high<low:
+                # The upper silhouette of a dome is its crest. Where it covers
+                # another part, the lower boundary can be the near lip itself.
+                u,_,bottom = seen[v]
+                near,far = (rim.baseline(u,tips[v],tip,plan[0],2*plan[1]) for tip in (high,low))
+                lip = (below[v]!=0)&(abs(bottom-near)<abs(bottom-far))
+                rim_seen[0] = u,np.where(lip,bottom,np.nan),np.where(lip,np.nan,bottom)
             rule.update(curve="profile",heights=rim.heights(plan,rim_seen,tips[v],(high,low),self.line,count))
         return rule
 
@@ -293,16 +296,53 @@ class Plans(Parts):
         return out
 
     def thickness(self, name, v):
-        """The profile and half thickness, independent of the surface the piece sits on."""
+        """The profile, half thickness, and contour signed distance, independent of the surface the piece sits on."""
         round_ = self.role(name)["shape"]=="cord"; m = self.own(v,name)
         # The other view shows how it leans, height by height, and how thick it is: the lower quartile of its widths there, since it is wider where it is turned or bent.
         z = self.profile(name,v,m.shape); half = self.told("locks" if round_ else "round",v,name)*m
         deep_ = max((max([self.gap_of(name),*(float(np.quantile(q,.25)) for _,q in z)]),2*float(half.max()))[round_],self.step); half = np.maximum(half*(deep_/max(2*float(half.max()),self.step)),self.step/2)*m # A cord is as thick as it is wide here, and a flat thing as the other view shows it, and no less than the gap. Toward its edge it gets thinner.
-        return dict(profile=z,half=half)
+        return dict(profile=z,half=half,edge=solid.evened(m,self.line))
+
+    def opening_plan(self, name):
+        """Extract 1D per-row front opening bounds (ys, xl, xr) in world X coordinates during inference."""
+        kind = self.role(name)["shape"]
+        if (kind!="strand" and not self.role(name).get("open")) or not self.sheet.seen("front",name): return None
+        if kind=="strand":
+            if not self.sheet.seen("front","face"): return None
+            opening = self.own("front","face")
+        else:
+            opening = self.told("opening","front",name)
+        top,low,_ = self.rows(name); ys = np.arange(top,low+1,dtype=int)
+        xl = np.full(len(ys),np.nan); xr = np.full(len(ys),np.nan)
+        x0 = int(np.floor(self.sheet.axes["front"]["origin"]))
+        for idx,y in enumerate(ys):
+            if y<0 or y>=len(opening): continue
+            row = opening[y]>0
+            if not 0<=x0<len(row) or not row[x0]: continue
+            left = np.flatnonzero(~row[:x0]); right = np.flatnonzero(~row[x0:])
+            if len(left) and len(right):
+                bounds = self.sheet.across("front",np.array([left[-1]+1,x0+right[0]],float))
+                xl[idx],xr[idx] = float(bounds[0]),float(bounds[1])
+        return dict(ys=ys.astype(float),xl=xl,xr=xr) if np.isfinite(xl).any() else None
+
+    def sweep_plan(self, name):
+        """Extract non-branching 1D strand curves (ys, c_along, r_along) for cord/sweep parts via branch.strips."""
+        _,low,_ = self.rows(name); ys = np.arange(low+1)
+        view = self.most[name][0] if name in self.most else "front"
+        if not self.sheet.seen(view,name): return []
+        along = solid.ALONG[view]; depth = solid.INTO[view]; sign = self.toward(view)
+        strands = []
+        for first,last,l,r in self.strips(view,name,ys):
+            if last-first<self.step: continue
+            yk = ys[first:last+1].astype(float)
+            c_al = smooth((l[first:last+1]+r[first:last+1])/2,self.line)
+            r_al = np.maximum(smooth((r[first:last+1]-l[first:last+1])/2,self.line),self.step/2)
+            strands.append(dict(ys=yk,c_along=c_al,r_along=r_al,view=view,along=along,depth=depth,sign=sign))
+        return strands
 
     def plans(self, hosts):
-        """Resolve each attachment before placement. A named skin region belongs to the underlying body."""
-        self.given = {}; ready = set(self.values); order = self.order(); pieces,targets,closed,plates,rows = {},{},{},{},{}
+        """Resolve each attachment and extract pure geometric curves before placement. A named skin region belongs to the underlying body."""
+        self.given = {}; ready = set(self.values); order = self.order(); pieces,targets,closed,plates,rows,openings,sweeps = {},{},{},{},{},{},{}
         asked = []
         for n in order:
             kind = self.role(n)["shape"]
@@ -319,27 +359,25 @@ class Plans(Parts):
                 if own==n: pieces[n] = self.thickness(n,v)
             if kind=="closed": closed[n] = self.closed_plan(n)
             if kind=="flare": plates[n] = self.flare_plan(n)
+            if kind in ("wrap","strand"):
+                op = self.opening_plan(n)
+                if op is not None: openings[n] = op
+            if kind in ("cord","sweep"):
+                sw = self.sweep_plan(n)
+                if sw: sweeps[n] = sw
             ready.add(n)
         stop(asked)
         rows.update({n:self.rows(n) for n in self.sheet.names if n not in rows and self.shown(n)})
-        return dict(order=order,rows=rows,hosts=targets,pieces=pieces,closed=closed,plates=plates)
+        return dict(order=order,rows=rows,hosts=targets,pieces=pieces,closed=closed,plates=plates,openings=openings,sweeps=sweeps)
 
 
 class Body(Plans):
     """The values of the body: its limbs, the face, the ears and the hands."""
-    def __init__(self, sheet, roles, shapes, joints, step, line, gap, tables, most, marks, features, brows, chin_tip, slim):
-        """joints: where the bones meet. marks, features, brows, chin_tip: what was read of the face. slim: the least thickness of every limb against the estimated one."""
-        super().__init__(sheet,roles,shapes,step,line,gap,tables,most); self.joints,self.marks,self.features,self.brows,self.chin_tip,self.slim = joints,marks,features,brows,chin_tip,slim
+    def __init__(self, sheet, roles, shapes, joints, step, line, gap, tables, most, marks, features, brows, chin_tip):
+        """joints: where the bones meet. marks, features, brows, chin_tip: what was read of the face."""
+        super().__init__(sheet,roles,shapes,step,line,gap,tables,most); self.joints,self.marks,self.features,self.brows,self.chin_tip = joints,marks,features,brows,chin_tip
         self.skin = self.told("usual","front","face") # The face is lit from the front. Its most usual color is that of the skin.
         self.bare = [n for n in self.sheet.names if self.role(n)["shape"]=="skin" and self.shown(n)]
-
-    def allowed(self, view, name):
-        """Where a view lets a part lie. Over the head a brim is the near half: the hair goes on below it."""
-        return self.told("may",view,name)&~(self.told("brim",view,name)&np.logical_not(self.sheet.skull.get(view,False)))
-    @functools.lru_cache(None)
-    def may(self, view, name):
-        """Signed distance in pixels to that place, positive inside. It depends on where the skull is: see run."""
-        return solid.evened(self.allowed(view,name),self.line)
 
     # ---- the limbs
 
@@ -347,26 +385,17 @@ class Body(Plans):
         """The views that show how wide and how deep the body is, with what a section calls that there: (view, axis of the bone, half width, middle)."""
         return [(v,*q) for v,q in SECTION.items() if v in self.sheet.views()]
 
-    def room_in(self, view):
-        """Where a view leaves room for the body: inside of the clothes, and where skin is drawn."""
-        return np.any([self.body_room(k,view) for k in self.shapes if k not in ("cranium","head")],axis=0)|self.told("skin",view)
-
-    def half_room(self):
-        """Half the width of that room around the middle of the figure in front, for every pixel row. Rows without any clothes set no limit."""
-        room = self.room_in("front"); x = self.sheet.across("front",np.arange(room.shape[1])+.5); far = np.where(room|~room.any(1)[:,None],np.inf,abs(x)[None])
-        return np.minimum(*(far[:,k].min(1,initial=np.inf) for k in (x<0,x>=0)))
-
     def limbs(self):
-        self.drawn_limbs(); self.confine(); self.drawn_limbs(); root_of_neck(self.shapes); slope_of_shoulders(self.shapes,self.half_room()) # What makes the hidden part narrower does not change the part that shows.
-        rooms = []
-        for view,*_ in self.pairs(): room = self.room_in(view); rooms.append((view,solid.signed(room|(np.arange(len(room))[:,None]<self.joints["chin"][1]))+self.loose(view),self.sheet.axes[view]["origin"],self.sheet.facing))
+        self.drawn_limbs()
+        root_of_neck(self.shapes)
+        slope_of_shoulders(self.shapes)
         drawn = {dict(face="head").get(n,n) for n in [*self.names("head"),*self.names("hand")]}
-        for n in [n for n in self.shapes if n not in {"cranium",*drawn}]: self.put("body_"+n,self.limb(n,rooms),self.bare_color(n),shape="estimated from the joints and the table of the body") # A hand that shows in no view is still there, with the shape the body table gives it. Where a hand or the face is drawn, that is built, and no estimated one.
+        for n in [n for n in self.shapes if n not in {"cranium",*drawn}]: self.put("body_"+n,self.limb(n),self.bare_color(n),shape="estimated from the joints and the table of the body") # A hand that shows in no view is still there, with the shape the body table gives it. Where a hand or the face is drawn, that is built, and no estimated one.
 
-    def limb(self, n, rooms):
-        """What the skin of a limb is made of: its own sections, those of all other limbs, and how softly they flow into each other. The skin of the body is one, so every limb has the same sections and flows as softly as the others. rooms: per view where skin can be, see shape.out_limb."""
+    def limb(self, n):
+        """What the skin of a limb is made of: its own sections, those of all other limbs, and how softly they flow into each other. The skin of the body is one, so every limb has the same sections and flows as softly as the others."""
         shape_ = self.shapes[n]; limbs = {k:q for k,q in self.shapes.items() if k not in ("head","cranium")} # The neck goes on up into the head. The jaw of that is drawn, and not where the usual one is.
-        return dict(kind="limb",own=shape_["own"],near=[l for k,q in limbs.items() if k!=n for l in q["own"]],blend=min(float(q["blend"]) for q in limbs.values()),rooms=rooms,floor=shape_.get("floor",np.inf))
+        return dict(kind="limb",own=shape_["own"],near=[l for k,q in limbs.items() if k!=n for l in q["own"]],blend=min(float(q["blend"]) for q in limbs.values()),floor=shape_.get("floor",np.inf))
 
     def bare_color(self, name):
         """Skin has the color it is drawn with where it shows, and the most usual color of the face elsewhere. name: the part of the body. Only skin that is drawn on the same limb tells its color."""
@@ -399,69 +428,6 @@ class Body(Plans):
         chain = CHAIN.get(base(name),"torso"); skin = [*((self.own(view,n),self.told("clear",view,n)) for n in self.bare if self.sheet.seen(view,n) and self.role(n)["on"]==chain and together(n,name)),(none,none)]; on,real = (np.stack([sampled(np.asarray(q[k],bool),r,c) for q in skin]) for k in (0,1))
         which = on[:,row,at].argmax(0); on,real = on[which,row],real[which,row]; i,j = stretch(on,at); last = len(reach)-1; a,b = reach[np.clip(i,0,last)],reach[np.clip(j,0,last)]; got = (b-a+1)/2; far = np.ceil(2*half+abs(mid))+2
         ok = on[row,at]&(a>-far)&(b<far)&real[row,np.clip(i-1,0,last)]&real[row,np.clip(j+1,0,last)]&(got>self.step); return ok,np.where(ok,got/half,1),np.where(ok,(a+b)/2-mid,0)
-
-    def confine(self):
-        """Clothes tell where the body cannot be, never what shape it has. The sections keep the form that anatomy gives them.
-        Only one factor for the thickness and one shift per joint are free, and both change evenly from joint to joint. The body
-        gets as thick as the clothes leave room for, at most as thick as estimated and at least as the slimmest of the table."""
-        from scipy.optimize import linprog
-        new = {n:(q["own"][0],dict(q["own"][0])) for n,q in self.shapes.items() if base(n) in JOINTS}; arr = lambda q: np.asarray(q,float); note = lambda n: self.notes.setdefault("body_"+n,{})
-        for view,pick,wide,off in self.pairs():
-            rows,least,ids,ends_ = [],{},{},{}
-            for name,(l,_) in new.items():
-                *k,last = JOINTS[base(name)]; p,q = ends_[name] = [ids.setdefault(j+side_of(name),len(ids)) for j in k]; least.update({i:max(least.get(i,0.),self.slim.get(name,1.)) for i in (p,q)}); size = bone_axes(l)[1]
-                rows += [(p,q,t,half,mid,lo,hi,min(min(t,1-t+last)*size/half,1.)) for t,half,mid,lo,hi in self.sections_in(self.body_room(name,view),view,l,pick,wide,off,self.line)] # Near a joint two limbs share one outline, so a section counts the less the closer to it it lies, against its own width.
-            # Per joint a factor and a shift, per section how far it stands out on either side. What stands out counts on both sides,
-            # what the body loses once: a limb gets thinner where most of it has no room, not because of one dent in a hem.
-            n,m = len(ids),len(rows); weigh = np.array([q[-1] for q in rows]); A,B = np.zeros((2*m+2*n,3*n+m)),np.zeros(2*m+2*n); cost = np.r_[np.zeros(2*n),2*weigh,np.full(n,1/2)]
-            for i,(p,q,t,half,mid,lo,hi,much) in enumerate(rows):
-                cost[p] -= much*half*(1-t); cost[q] -= much*half*t
-                for j,sign,end in ((2*i,1,hi),(2*i+1,-1,-lo)): A[j,[p,q]] = half*(1-t),half*t; A[j,[n+p,n+q]] = sign*(1-t),sign*t; A[j,2*n+i] = -1; B[j] = end-sign*mid
-            # The last columns are the sizes of the shifts, so that the body stays where its joints are if it fits there.
-            for i in range(n): A[2*m+2*i,[n+i,2*n+m+i]] = 1,-1; A[2*m+2*i+1,[n+i,2*n+m+i]] = -1,-1
-            size = max(r[3] for r in rows); x = linprog(cost,A,B,bounds=[(min(least[i],1.),1.) for i in range(n)]+[(-size,size)]*n+[(0,None)]*(m+n)).x
-            for name,(l,now) in new.items():
-                p,q = ends_[name]; t = np.clip(arr(l["t"]),0,1); now[wide] = (arr(l[wide])*(x[p]*(1-t)+x[q]*t)).tolist(); now[off] = (arr(l[off])+x[n+p]*(1-t)+x[n+q]*t).tolist(); note(name)["room_"+view] = [round(float(x[p]),2),round(float(x[q]),2)]
-        for view,pick,wide,off in self.pairs():
-            # One factor for a joint leaves single places, such as the slope from the neck to the shoulder, outside of the clothes. There the
-            # section gives way on that side alone, all the way: what is hidden lies inside of what hides it. A limb changes its thickness over
-            # a length like its own thickness, so it gives way that evenly, and across a joint as one limb. A dent as short as a hem would be
-            # the print of the clothes. The clothes stay a limit: nothing gets thicker by this.
-            seen_ = {}
-            for name,(l,now) in new.items():
-                k,half,mid,lo,hi = self.sections_in(self.body_room(name,view),view,now,pick,wide,off,-.5).T; seen_[name] = k,half,np.clip([lo-(mid-half),mid+half-hi],0,half*3/4)
-            for name,(k,half,out_) in seen_.items():
-                now = new[name][1]; before,after = (seen_.get(f"{q.get(base(name))}{side_of(name)}",(0,0,out_[:,:0]))[2] for q in ({b:a for a,b in NEXT.items()},NEXT)); even = float(np.median(half))/self.step; whole = np.hstack([before,out_,after])
-                low_,high_ = (nd.gaussian_filter1d(nd.maximum_filter1d(q,4*int(np.ceil(even))+1,mode="nearest"),even,mode="nearest")[before.shape[1]:before.shape[1]+len(k)] for q in whole)
-                old = arr(now["t"]); t = np.unique(np.r_[old,k]); more = {q:np.interp(t,old,arr(now[q])) for q in ("w","d","cu","cv")}; a_,b_ = np.interp(t,k,low_),np.interp(t,k,high_)
-                more[wide] = more[wide]-(a_+b_)/2; more[off] = more[off]+(a_-b_)/2; now.update(t=t.tolist(),**{q:e.tolist() for q,e in more.items()}); note(name)["cut_"+view] = round(float(max(low_.max(),high_.max())),1)
-        for name,(l,now) in new.items():
-            now["cap"] = round_ends(now,l)
-        for name in [n for n in new if JOINTS[base(n)][2] and "side" in self.sheet.views()]:
-            # The whole foot gets as long as its footwear leaves room for.
-            now = new[name][1]; room = self.body_room(name,"side"); ax = bone_axes(now); far = np.arange(0,2*ax[1],self.step); u,v = (np.interp(far/ax[1],now["t"],now[k])[:,None] for k in ("cu","cv")); long_ = now["t"][-1]*ax[1]+bone_ends(now)[1]
-            x,y = self.sheet.place("side",ax[0]+far[:,None]*ax[2]+u*ax[3]+v*ax[4]); ok = sampled(room,np.floor(y).astype(int),np.floor(x).astype(int)); a = arr(now["a"]); now["b"] = (a+(arr(now["b"])-a)*min([long_,*far[ok]][-1]/long_,1.)).tolist()
-        replaced(self.shapes,list(new.values()))
-
-    def sections_in(self, room, view, l, pick, wide, off, slack):
-        """[(t, half, middle, from, to)]: every section of a limb that has room, and the stretch of the room it lies in. slack: how much further that stretch reaches."""
-        t = np.linspace(0,1,max(3,int(np.ceil(bone_axes(l)[1]/self.step))+1)); half,mid,reach,r,c = self.across_limb(view,l,t,pick,wide,off); away = abs(reach-mid[:,None]); lab = nd.label(sampled(room,r,c)&(away<=2*half[:,None]),[[0,0,0],[1,1,1],[0,0,0]])[0]
-        size = np.bincount(lab[away<=half[:,None]],minlength=lab.max()+1)[lab]*(lab>0); i,j = stretch(lab>0,size.argmax(1)); ok = size.max(1)>0
-        # An outline is as exact as its line is wide. A step in it that is shorter than that is none.
-        even = lambda q: nd.median_filter(q,2*int(np.ceil(self.line))+1,mode="nearest"); last = len(reach)-1; return np.stack([t[ok],half[ok],mid[ok],even(reach[np.clip(i,0,last)][ok])-.5-slack,even(reach[np.clip(j,0,last)][ok])+.5+slack],1)
-
-    def body_room(self, name, view):
-        """Where a limb of the body may lie in a view: inside of what goes around it, less the thickness of all that, or where its skin shows.
-        The far arm and leg have the picture of the near ones."""
-        chain = CHAIN.get(base(name),"torso"); key = (chain,side_of(name),view); cache = getattr(self,"_body_room",None)
-        if cache is None: cache = self._body_room = {}
-        if key in cache: return cache[key]
-        role = self.role; shown = {n:k for n in self.sheet.names for k in [self.drawn_as(view,n)] if k}; rooms = []
-        for n in [n for n in shown if together(n,name) and (chain in role(n)["limbs"] or role(n).get("skin") and role(n)["on"]==chain)]:
-            # Between this part and the skin lies everything that it goes around here, each with its own thickness.
-            under = [q for q in inside(n,self.sheet.names,self.roles) if chain in role(q)["limbs"] and q in shown]; k = shown[n]
-            rooms.append(self.may(view,k)-self.told("over",view,k)-self.gap_of(n)-sum(self.gap_of(q)*(self.may(view,shown[q])>0) for q in under))
-        out = np.max(rooms,0)>0 if rooms else solid.signed(self.told("figure",view))>self.gap; cache[key] = out; return out
 
     # ---- the head
 
@@ -594,31 +560,17 @@ class Body(Plans):
             l = self.shapes[name]["own"][0]; # The other direction comes from the hand of the body.
             return self.one_view(name,lambda v,m: float(l["a"][ACROSS[v]]+l["b"][ACROSS[v]])/2,lambda v: float(np.max(l[DEEP[v]])),thickness="estimated from the hand of the body")
         own,(mid,_),half = (self.told(k,"side",name) for k in ("hand_shape","hand_row","hand_half")); thumb = self.told("hand_thumb","front",name); z,_ = self.told("hand_at","all",name)
-        q = dict(kind="several",parts=[shape.outlined(v,m,at,k,sheet,self.line) for v,m,at,k in (("side",own,np.tile(mid[:,None],(1,own.shape[1])),half),("front",thumb>0,np.full(thumb.shape,z),thumb)) if m.any()],within=self.wrist(name))
+        q = dict(kind="several",parts=[shape.outlined(v,m,at,k,sheet,self.line) for v,m,at,k in (("side",own,np.tile(mid[:,None],(1,own.shape[1])),half),("front",thumb>0,np.full(thumb.shape,z),thumb)) if m.any()],within=[])
         self.put(name,q,paint(name,own=dict(side=s),row=dict(by="turned",at=self.told("hand_turn","all",name)))) # The rows of the side view at the heights of the front view.
-
-    def wrist(self, name):
-        """Under a cuff the hand is no thicker than the wrist it comes from. From the edge of the cuff on it grows to its own thickness. For every cuff the limit it sets, as seen from in front: as thick as the wrist, and as much thicker as a place lies outside of the outline of the cuff."""
-        p = self.places["body_forearm"+name[-2:]]; y,x = np.nonzero(self.own("front",name)); hand = np.array([self.sheet.across("front",x+.5).mean(),y.mean()]); end = p[np.argsort(np.linalg.norm(p[:,:2]-hand,axis=1))[:max(len(p)//8,16)],2]
-        a,b = float(end.min()),float(end.max())
-        return [shape.viewed("front",np.full(m.shape,shape.FAR),np.full(m.shape,(a+b)/2),(b-a)/2+np.maximum(-solid.signed(m),0),self.sheet) for m in [self.told("cuff","front",name)] if m.any()]
 
     # ---- all of it
 
     def run(self):
         """The limbs, the head, and then the ears and the hands, which lie on them. Where a part may lie over the head is settled as soon as that is there."""
-        self.limbs(); self.head(); self.sheet.skull.update({v:nd.binary_dilation(np.isfinite(self.depth("face",v,self.toward(v))),iterations=int(np.ceil(self.gap))) for v in {"front","back"}&{*self.sheet.views()}}); self.may.cache_clear()
+        self.limbs(); self.head(); self.sheet.skull.update({v:nd.binary_dilation(np.isfinite(self.depth("face",v,self.toward(v))),iterations=int(np.ceil(self.gap))) for v in {"front","back"}&{*self.sheet.views()}})
         ways = dict(ear=self.ear,hand=self.hand); shape = lambda n: self.role(n)["shape"]
         for n in sorted([n for n in self.sheet.names if (self.shown(n) or shape(n) in PIECES and self.views_of(n)) and shape(n) in ways],key=lambda n:(self.role(n)["layer"],shape(n) in FIXED,not self.sheet.seen("side",n))): ways[shape(n)](n)
         self.hidden_ears()
-
-    def room(self):
-        """The tables that the placement reads, now that the head is there. skull: where a view shows the head and the air around it. room: how far inside of the place where cloth can lie a pixel is, less what the parts over it need. reach: how far inside of the place where the view does not show that a strand is missing."""
-        out = {k:q for k,q in self.tables.items() if k.split("/")[1] not in RAW}; out.update({f"{v}/skull/all":q for v,q in self.sheet.skull.items()})
-        for v,n in ((v,n) for v in self.sheet.views() for n in self.sheet.names if self.sheet.seen(v,n)):
-            if self.role(n)["shape"] in CLOTH: out[f"{v}/room/{n}"] = self.may(v,n)-self.told("over",v,n)
-            if self.role(n)["shape"]=="strand": out[f"{v}/reach/{n}"] = solid.carried(self.allowed(v,n),self.told("figure",v),self.line)
-        return out
 
 
 def estimate(src, tables):
@@ -626,8 +578,9 @@ def estimate(src, tables):
     num,found,told = (read(src/f) for f in ("measurements.json","joints.json","described.json")); axes,floor,line = num["axes"],num["floor"],num["line"]; got = stored(src/"figure.npz"); ink = figure(num,told,got)
     cfg,limbs,report,problems = fit_body(told["runs"],told["names"],told["table"],found["points"],axes,[0,floor,floor],1.,found["build"],found["raster"])
     at = {k:np.asarray(q["final"]) for k,q in report["joints"].items()}; neck = limbs["neck"]["own"][0]; at.update(chin=[0.,num["face"]["chin"]],neck=neck["b"],skull=neck["a"],waist=limbs["torso"]["own"][0]["b"],hip=(at["hip_right"]+at["hip_left"])/2)
-    b = Body(solid.views_from(ink),told["table"],limbs,at,1.,line,told["gap"],{k:np.asarray(q) for k,q in tables.items()},told["most"],told["marks"],num["features"],num["brows"],told["chin_tip"],{n:min(1.,q["start"]*q["slimmest"]/q["final"]) for n,q in report["girth"].items()}); b.run()
+    b = Body(solid.views_from(ink),told["table"],limbs,at,1.,line,told["gap"],{k:np.asarray(q) for k,q in tables.items()},told["most"],told["marks"],num["features"],num["brows"],told["chin_tip"]); b.run()
     b.ends = {(v,n,key):(y,met) for v,n,key,y,met in told["ends"]}; b.columns = got["columns"]
-    out_tables = b.room(); b.tables = out_tables
+    out_tables = dict(tables)
+    out_tables.update({f"{v}/skull/all":q for v,q in b.sheet.skull.items()})
     keep(src/"plans.npz",b.plans(told["hosts"]))
     keep(src/"body.npz",b.kept("figure",[0.,0.,0.])); save(src/"body.json",dict(shapes=limbs,joints=at,body=cfg,report=report,problems=problems,notes=b.notes)); return out_tables

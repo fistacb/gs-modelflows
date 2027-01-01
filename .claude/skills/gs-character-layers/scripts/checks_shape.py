@@ -14,8 +14,8 @@ ROWS = np.arange(0.,101.)
 def ball(mid, r): return dict(kind="ball",mid=np.array(mid,float),size=np.broadcast_to(np.asarray(r,float),3).copy())
 
 
-def rod(a, b, r, near=(), rooms=(), floor=np.inf):
-    one = bone(a,b,r); return dict(kind="limb",own=[one],near=list(near),blend=2.,rooms=list(rooms),floor=floor)
+def rod(a, b, r, near=(), floor=np.inf):
+    one = bone(a,b,r); return dict(kind="limb",own=[one],near=list(near),blend=2.,floor=floor)
 
 
 def bone(a, b, r): return dict(a=a,b=b,t=[0,1],w=[r,r],d=[r,r],cu=[0,0],cv=[0,0],cap=[r,r])
@@ -88,7 +88,7 @@ class Checks(unittest.TestCase):
             q = dict(kind="field",view=view,edge=30.-abs(y),mid=0.*x+2,half=0.*x+3,origin=45.,facing=facing,turn=turn,move=move-turn@[0,40.,0]); w = self.r.uniform(-1,1,(60000,3))*[10,34,10]; o = solid.INTO[view]; self.near(q,w@turn.T+move,np.maximum(abs(w[:,o]-2)-3,abs(w[:,1])-30),f"flat field {view} {facing}")
         d = np.hypot(x,y); q = dict(kind="field",view="front",edge=30-d,mid=0*x,half=np.sqrt(np.clip(900-d*d,0,None)),origin=45.,facing=-1,turn=np.eye(3),move=np.array([0.,-40,0])); p = self.r.uniform(-1,1,(60000,3))*[33,33,33]; p = p[np.hypot(p[:,0],p[:,1])<22]; self.near(q,p,np.linalg.norm(p,axis=1)-30,"round field",deep=1.,far=1.) # The distance is taken from the slope of the surface, so it is off by the square of the distance where that is round.
         a,b = np.array([-20,40,3.]),np.array([25,70,-5.]); p = box((45,45,20)); t = np.clip((p-a)@(b-a)/((b-a)@(b-a)),0,1); d = np.linalg.norm(p-a-t[:,None]*(b-a),axis=1)-9; self.near(rod(a,b,9.),p,d,"limb"); self.near(rod(a,b,9.,floor=60.),p,np.maximum(d,p[:,1]-60),"limb on the floor")
-        table = np.broadcast_to(1000.-np.abs(np.arange(200)+.5-100),(120,200)); self.near(rod(a,b,9.,rooms=[("front",table,100.,-1)]),p,d,"limb in a wide room")
+        self.near(rod(a,b,9.),p,d,"limb without a clothing mask")
         p = box((36,36,36)); d = np.linalg.norm(p-[0,50,0],axis=1)-30; self.near(ball((0,50,0),30),p,d,"ball"); m = abs(p[:,1]-50)<24; self.near(skull(30.),p[m],d[m],"head",deep=1.,far=1.)
         e = np.linalg.norm(p-[20,50,0],axis=1)-30; self.near(dict(kind="several",parts=[ball((0,50,0),30),ball((20,50,0),30)],within=[ball((10,50,0),28)]),p,np.maximum(np.minimum(d,e),np.linalg.norm(p-[10,50,0],axis=1)-28),"several")
 
@@ -153,6 +153,19 @@ class Checks(unittest.TestCase):
         bump = ball((26,40,16),12); w = wig([bump]); rows = w["ys"]; need = shape.needed([shape.known(k,1.) for k in (bump,ball((0,40,0),30))],1.,rows,0*rows,0*rows,360,1.); m = w["keep"]>=w["radius"]-need+1; self.assertGreater(m.sum(),50); self.assertLess(abs(w["inner"]-np.maximum(need-1,0))[m].max(),1e-9) # Away from its border it is full down to what it holds.
         w = wig(bare=True); keep = w["keep"]; self.assertLess(keep[60,0],0); self.assertGreater(keep[60,180],3); self.assertGreater(keep[15,0],3)
 
+    def test_hair_bridges_only_internal_gaps(self):
+        ys = np.arange(6.)
+        need = np.ones((6,2))
+        need[2,1] = 9.
+        r = shape.hair_radius(ys,np.repeat([[0.,4.,0.,0.,10.,0.]],2,axis=0).T,need,[False,True,False,False,True,False])
+        np.testing.assert_allclose(r,[[1,1],[4,4],[6,9],[8,8],[10,10],[1,1]])
+
+    def test_rim_uses_local_tilt(self):
+        x = np.array([-8.,0.,8.])
+        near,far = [rim.baseline(x,(10.,50.),tip,0.,20.) for tip in (20.,40.)]
+        np.testing.assert_allclose(near,[8,20,40])
+        np.testing.assert_allclose(far,[20,40,52])
+
     def test_hidden_hair(self):
         """No view draws the hair: it lies on the head with the air between."""
         rows = np.arange(0.,81.); head = shape.known(ball((0,40,0),30),1.)
@@ -177,6 +190,13 @@ class Checks(unittest.TestCase):
     def test_time(self):
         rows = np.arange(0.,200.); o = 0*rows; z = np.array([-200.,200.]); held = [shape.sheet(rows,o,o,shape.oval_radius(rows,o-50,o+50,o-35,o+35,700)),skull(40.),ball((20,120,20),25),rod(np.array([30.,0,0]),np.array([60.,200,0]),12.,[bone([0,0,0.],[0,200,0.],30.),bone([-30.,0,0],[-60,200,0.],12.)]),shape.plate(ring(40,40,100.),np.array([0,100.,0]),ring(70,63,100.),(z,0*z+100),(z,0*z+100),2.,4.,2.,[],1.)]
         held = [shape.known(k,1.) for k in held]; t = time.time(); need = shape.needed(held,2.,rows,o,o,700,1.); t = time.time()-t; self.said("needed, 200 x 700, 5 parts, seconds",round(t,2)); self.assertGreater(need.min(),35); self.assertLess(t,10)
+
+    def test_closed_rows_have_no_seam_beside_an_opening(self):
+        ys = np.arange(5.)
+        start = np.array([0.,0.,.5,.5,0.])
+        q = shape.sheet(ys,0*ys,0*ys,np.full((5,64),20.),keep=3.,arc=(start,2*np.pi-start))
+        self.assertTrue((q["keep"][start==0]==3.).all())
+        self.assertTrue((q["keep"][start>0,0]<0).all())
 
     def test_open_sheet_arc(self):
         """An open sheet with arc=(pi/3, 5*pi/3) has no points in the front opening and stays exact on its surface."""

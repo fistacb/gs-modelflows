@@ -22,6 +22,11 @@
         "drawn_neck": [
           "k <= last"
         ],
+        "opening_plan": [
+          "0 <= x0 < len(row)",
+          "y < 0",
+          "y >= len(opening)"
+        ],
         "far_limbs": [
           "{n + near, n + far} <= {*shapes}"
         ],
@@ -31,9 +36,6 @@
           "ys < lips",
           "ys > corner",
           "ys > lobe"
-        ],
-        "limbs": [
-          "np.arange(len(room))[:, None] < self.joints['chin'][1]"
         ],
         "plain_neck": [
           "l < a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) < r"
@@ -107,22 +109,26 @@
           "x < wide"
         ]
       },
-      "place.py": {
-        "band": [
-          "ys <= f_ys[-1]",
-          "ys >= f_ys[0]"
-        ],
-        "open_arc": [
-          "y < 0",
-          "y >= own.shape[0]"
-        ]
-      },
       "sheet.py": {
         "match_profiles": [
           "i < len(owner)",
           "j < owner.shape[1]",
           "u < len(owner)",
           "v < owner.shape[1]"
+        ]
+      },
+      "place.py": {
+        "within": [
+          "p[:, 1] >= top - reach",
+          "p[:, 1] <= low + reach"
+        ],
+        "sections": [
+          "ys < start",
+          "ys >= start"
+        ],
+        "band": [
+          "ys <= f_ys[-1]",
+          "ys >= f_ys[0]"
         ]
       }
     },
@@ -182,19 +188,6 @@
           "float(np.nanmin(top_y)) < min(high, low) - self.line"
         ]
       },
-      "parts.py": {
-        "kept_wide": [
-          "ys >= top + (low - top + 1) // 2"
-        ]
-      },
-      "place.py": {
-        "sweep": [
-          "sign > 0"
-        ],
-        "within": [
-          "np.median(first + last, 1) > top + low"
-        ]
-      },
       "relate.py": {
         "level": [
           "near < 0"
@@ -209,6 +202,13 @@
       "rim.py": {
         "heights": [
           "tips[0] < tips[1]"
+        ]
+      },
+      "place.py": {
+        "sweep": [
+          "len(parts_) > 1",
+          "s_sign > 0",
+          "sign > 0"
         ]
       }
     },
@@ -255,6 +255,17 @@
       "sheet.py": {
         "match_profiles": [
           "score > best"
+        ]
+      },
+      "place.py": {
+        "sections": [
+          "edge[0] < edge[mid]",
+          "edge[-1] < edge[mid]"
+        ]
+      },
+      "gauge.py": {
+        "from_left": [
+          "np.maximum.accumulate(np.where(a, idx, 0), axis=1) > np.maximum.accumulate(np.where(a | b, 0, idx), axis=1)"
         ]
       }
     },
@@ -306,9 +317,6 @@
         ]
       },
       "body.py": {
-        "body_room": [
-          "solid.signed(self.told('figure', view)) > self.gap"
-        ],
         "sections_of": [
           "got > self.step"
         ]
@@ -348,11 +356,6 @@
         ],
         "raster": [
           "q > 0.5"
-        ]
-      },
-      "place.py": {
-        "within": [
-          "np.hypot(q[:, 0] - np.interp(q[:, 1], ys, cx), q[:, 2] - np.interp(q[:, 1], ys, cz)) <= r.max(0)[form.toward(q, ys, cx, cz, count)] + self.step"
         ]
       },
       "sheet.py": {
@@ -436,6 +439,21 @@
         "line_width": [
           "level > (np.median(level[5:]) + level[:4].min()) / 2"
         ]
+      },
+      "body.py": {
+        "flare_plan": [
+          "high < low",
+          "abs(bottom - near) < abs(bottom - far)"
+        ],
+        "sweep_plan": [
+          "last - first < self.step"
+        ]
+      },
+      "place.py": {
+        "attach": [
+          "distance[:, end] <= distance[:, end].min() + self.step",
+          "np.linalg.norm(centers[i] - anchor) > max(rx[i], rz[i])"
+        ]
       }
     },
     "report": {
@@ -469,12 +487,7 @@
       }
     },
     "assumed": {
-      "body.py": {
-        "sections_in": [
-          "away <= 2 * half[:, None]",
-          "away <= half[:, None]"
-        ]
-      },
+      "body.py": {},
       "gauge.py": {
         "grooves": [
           "n > 2 * nd.median(far, lab, same) + line"

@@ -7,7 +7,7 @@ import numpy as np
 from scipy import ndimage as nd
 import assign,branch,solid
 import sheet as drawn_sheet
-from shapes import BODY,CLOTH,SWELLS,LOCKS,PIECES,WHOLE
+from shapes import BODY,CLOTH,SWELLS,LOCKS,PIECES
 
 ROUND = np.ones((3,3),bool)
 FACE = dict(outline=range(0,5),brow_right=range(5,8),brow_left=range(8,11),eye_right=range(11,17),eye_left=range(17,23),nose=[23],mouth=range(24,28))
@@ -109,9 +109,14 @@ def face_colors(sheet, line, usual, boxes, brows):
     return (drawn*w+even*(1-w))*(1-share[...,None])+hue*share[...,None]
 
 
-def cuff(sheet, name):
-    """The pixels around a hand in front that belong to what lies over it, as far from it as half its height."""
-    own,_,over = lying(sheet,"front",name); return over&nd.binary_dilation(own,iterations=max(1,int(np.ptp(np.flatnonzero(own.any(1)))/2)))
+def support(sheet, view, name):
+    """Continue cloth across a foreground object bounded by cloth on both sides.
+    Paper and visible inner layers break the run. Never change pixel ownership."""
+    own,_,over = lying(sheet,view,name)
+    def from_left(a,b):
+        idx = np.arange(a.shape[1])+1
+        return np.maximum.accumulate(np.where(a,idx,0),axis=1)>np.maximum.accumulate(np.where(a|b,0,idx),axis=1)
+    return own|(over&from_left(own,over)&from_left(own[:,::-1],over[:,::-1])[:,::-1])
 
 
 def opening(sheet, view, name, inner, small, line, closed):
@@ -121,13 +126,6 @@ def opening(sheet, view, name, inner, small, line, closed):
     if not closed: seen[r[-1]+1:] = False
     seen = nd.binary_opening(seen,iterations=max(1,round(line/2))) # A drawn line lies between two parts. What is thinner than that is no opening.
     return known(nd.gaussian_filter(nd.distance_transform_edt(seen)-nd.distance_transform_edt(~seen),1.),seen.any())
-
-
-def layers_over(sheet, view, name, holds, gaps, layer):
-    """For every pixel in which a part is hidden: how much room the parts drawn over it need there. That is the thickness of the part over it, and of every layer in between.
-    holds: for every two parts, by their numbers, whether the first goes around the second. gaps, layer: of every part how far it keeps from what it covers, and its place in the order."""
-    me = sheet.id[name]-1; gaps,layer = (np.array([q[n] for n in sheet.names]) for q in (gaps,layer)); between = holds&holds[:,me]; more = np.sum([(between*gaps)[:,layer==k].max(1) for k in np.unique(layer)],0)
-    return np.r_[0.,sheet.hides[view][:,me]*holds[:,me]*(gaps+more)][sheet.owner[view]]
 
 
 def strips(sheet, view, names, low):
@@ -148,7 +146,7 @@ def hand(sheet, name, side, line, groove):
     """A hand that two views show: the side view shows its back with the fingers, the front view how thick it is and the thumb. All at the heights of the front view.
     shape: its outline from the side. row: for every row the depth of its middle and half its thickness, across. half: half its thickness at every pixel, thinner at the line beside a finger.
     thumb: where it stands out past the palm in front, how thick it is there. at: the depth of the thumb, how far the outline in front reaches across. turn: first row and height in both views."""
-    flat = big(sheet.owner["side"]==sheet.id[side]); edgewise = big(sheet.owner["front"]==sheet.id[name]); fy = np.flatnonzero(edgewise.any(1)); sy = np.flatnonzero(flat.any(1)); thumb = dict(_R=1,_L=-1)[name[-2:]]; both = []
+    flat = sheet.owner["side"]==sheet.id[side]; edgewise = sheet.owner["front"]==sheet.id[name]; fy = np.flatnonzero(edgewise.any(1)); sy = np.flatnonzero(flat.any(1)); thumb = dict(_R=1,_L=-1)[name[-2:]]; both = []
     for y in fy:
         e = np.flatnonzero(edgewise[y]); q = np.split(e,np.flatnonzero(np.diff(e)>1)+1)[::thumb][0]; both.append(sheet.across("front",np.array([q[0],q[-1]+1.]))) # The thumb points toward the body, the fingers hang on the outside.
     mid,thick = np.mean(both,1),np.ptp(both,1)/2
@@ -166,28 +164,28 @@ def tables(sheet, shape, line, boxes, brows, inner, skin, grooves):
     """What the views show of whole parts, as {"view/kind/part": numbers}. shape: how each part is built.
     inner: for every part that can be open, what lies inside it. skin: the parts that are skin.
     shape: its outline, round: half its depth if it is as deep as it is wide, opening: see there. These three are there for every part in every view: empty, 0 and nowhere (-inf) where that view shows no part or no opening.
-    seen: the pixels that show it. may: where a part can lie, brim: where that is the far half of a brim, rows: its first and last row."""
-    out = {"all/stray/all":np.array(sheet.stray())}; base = lambda n: n.removesuffix("_R").removesuffix("_L"); of = lambda group,names=sheet.names: [n for n in names if shape(n) in group]; ids = lambda names: [sheet.id[n] for n in names]; hands = {}
+    seen: the pixels that show it. rows: its first and last row."""
+    out = {}; base = lambda n: n.removesuffix("_R").removesuffix("_L"); of = lambda group,names=sheet.names: [n for n in names if shape(n) in group]; ids = lambda names: [sheet.id[n] for n in names]; hands = {}
     for v,o in sheet.owner.items():
         there = [n for n in sheet.names if sheet.seen(v,n)]; near = o[tuple(nd.distance_transform_edt(o==0,return_distances=False,return_indices=True))]; bare = np.isin(np.arange(len(sheet.names)+1),ids(of({"skin"}))); hands[v] = of({"hand"},there)
         out[f"{v}/figure/all"],out[f"{v}/bare/all"],out[f"{v}/skin/all"] = o>0,np.isin(o,ids(of(BODY-{"hand","skin"}))),np.isin(o,ids(skin))
         for n in sheet.names: out[f"{v}/shape/{n}"],out[f"{v}/round/{n}"],out[f"{v}/opening/{n}"] = np.zeros(o.shape,bool),np.zeros(o.shape),np.full(o.shape,-np.inf)
         for n in there:
-            own,within,_ = lying(sheet,v,n); r = np.flatnonzero(own.any(1))
-            out[f"{v}/may/{n}"],out[f"{v}/brim/{n}"],out[f"{v}/rows/{n}"],out[f"{v}/seen/{n}"],out[f"{v}/shape/{n}"] = (o>0)&~within|np.isin(o,ids([n,*sheet.grown.get(n,())])),sheet.behind(v,n),np.array([r[0],r[-1]]),o==sheet.id[n],own
+            own,_,_ = lying(sheet,v,n); r = np.flatnonzero(own.any(1))
+            out[f"{v}/rows/{n}"],out[f"{v}/seen/{n}"],out[f"{v}/shape/{n}"] = np.array([r[0],r[-1]]),o==sheet.id[n],own
+        for n in of({"wrap","tube","band"},there):
+            out[f"{v}/support/{n}"] = support(sheet,v,n)
         gaps = {n:opening(sheet,v,n,inner[n],of({"attached"}),line,shape(n)=="closed") for n in filter(inner.__contains__,there)}; out.update({f"{v}/opening/{n}":q for n,q in gaps.items() if q is not None})
         for n in of(CLOTH,there): out[f"{v}/beside/{n}"] = (o==0)&(near==sheet.id[n]) # The paper that lies nearest to this part.
         for n in of({"skin"},there): # An edge of skin is real beside the paper, or beside something that lies behind it. The other leg may cover it.
             out[f"{v}/clear/{n}"] = ~(bare|np.r_[False,sheet.hides[v][:,sheet.id[n]-1]]|np.array([False]+[base(k)==base(n) for k in sheet.names]))[o]
         for n in of(PIECES,there): out[f"{v}/strips/{n}"] = strips(sheet,v,[n],0) # It lies on others, so it ends where it is drawn.
-        for n in of(WHOLE,there): out[f"{v}/shape/{n}"] = big(o==sheet.id[n])
         for n in of({"ear","attached","separate"},there): out[f"{v}/round/{n}"] = solid.swell(out[f"{v}/shape/{n}"]) # As deep as it is wide (only shapes that read round).
         for n in of(SWELLS,there):
             m = out[f"{v}/shape/{n}"]; y,x = np.nonzero(m); at = sheet.across(v,x+.5); side = np.full((2,len(m)),np.nan); np.fmin.at(side[0],y,at-.5); np.fmax.at(side[1],y,at+.5)
             out[f"{v}/span/{n}"] = side # Its two sides at every height.
         for n in of(LOCKS,there): out[f"{v}/locks/{n}"] = solid.swell((o==sheet.id[n])&~grooves[v,n]) # The same, but every strand of it for itself.
     for n in hands["front"]:
-        out[f"front/cuff/{n}"] = cuff(sheet,n)
         for s in sorted((k for k in hands.get("side",()) if base(k)==base(n)),key=lambda k: k.endswith({-1:"_R",1:"_L"}[sheet.facing]))[:1]: # The near hand of the side view stands for both.
             for q,t in hand(sheet,n,s,line,grooves["side",s]).items(): v,kind = q.split("/"); out[f"{v}/hand_{kind}/{n}"] = t
     box,full,_ = sheet.ink("front","face",line); out["front/usual/face"] = usual = np.median(full[(sheet.owner["front"]==sheet.id["face"])[box]],axis=0); out["front/picture/face"] = face_colors(sheet,line,usual,boxes,brows)
