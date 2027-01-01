@@ -350,8 +350,8 @@ def section(places, ys, cx, cz, count, step):
 
 
 def around(own, need, line, gap):
-    """The radius of a part that has its own size, and goes around what it holds. Its rows are one pixel apart. line: the width of a drawn line, over which it gives way."""
-    own,need = np.broadcast_arrays(np.asarray(own,float),need); each = max(np.maximum(own,need).mean(),1.)*2*np.pi/own.shape[1]; return larger(own,covering(need,(line,line/each),True),gap)
+    """The radius of a part that has its own size, and goes around what it holds."""
+    own,need = np.broadcast_arrays(np.asarray(own,float),need); return larger(own,need,gap)
 
 
 def foot_ring(q):

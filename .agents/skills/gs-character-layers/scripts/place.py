@@ -212,7 +212,7 @@ class Placer(Parts):
         r = shape.around(own,shape.needed([*hold.values()],pad,ys,cx,cz,count,self.step),self.line,pad)
         drawn = {v:{k:(np.array(q["x"]),form.settled(*q[k],self.line,j)) for j,k in enumerate(("begin","end"))} for v,q in self.lines[name].items()}
         shown = next(drawn[v] for v in ("front","back","side") if v in drawn); line = {v:drawn.get(v,shown) for v in ALONG}; both = {k:{v:line[v][k] for v in ("front","back")} for k in ("begin","end")}
-        f = self.forms[name] = dict(ys=ys,cx=cx,cz=cz,radius=r,half=hx,blur=2*self.line+1,**both)
+        f = self.forms[name] = dict(ys=ys,cx=cx,cz=cz,radius=r,half=hx,blur=self.line,**both)
         look = dict(by="hem",form={k:q for k,q in f.items() if k not in ("radius","begin")},ends={v:q["end"] for v,q in line.items()},deep=hz)
         start,way = shape.rays(ys,cx,cz,count); p = (start+way*r[...,None]).reshape(-1,3); keep = np.minimum(p[:,1]-form.line_at(f,"begin",p),form.line_at(f,"end",p)-p[:,1]).reshape(r.shape)
         ok = self.open_keep(name,ys,cx,r)
@@ -305,7 +305,7 @@ class Placer(Parts):
         if getattr(self,"lines",None) and name in self.lines and self.lines[name]:
             drawn = {v:{k:(np.array(q["x"]),form.settled(*q[k],self.line,j)) for j,k in enumerate(("begin","end"))} for v,q in self.lines[name].items()}
             shown = next(drawn[v] for v in ("front","back","side") if v in drawn); line = {v:drawn.get(v,shown) for v in ALONG}; both = {k:{v:line[v][k] for v in ("front","back")} for k in ("begin","end")}
-            f = dict(ys=ys,cx=cx,cz=cz,half=(x1-x0)/2,blur=2*self.line+1,**both)
+            f = dict(ys=ys,cx=cx,cz=cz,half=(x1-x0)/2,blur=self.line,**both)
             keep = np.minimum(p[:,1]-form.line_at(f,"begin",p),form.line_at(f,"end",p)-p[:,1]).reshape(R.shape)
         ok = self.open_keep(name,ys,cx,R)
         if ok is not None: keep = ok if keep is None else np.minimum(keep,ok)

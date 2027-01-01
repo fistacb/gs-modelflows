@@ -431,19 +431,16 @@ class Body(Plans):
             with np.errstate(divide="ignore",invalid="ignore"):
                 for i in m[:1]: out[:i] = axis[:i]+(usual-axis)[:i]*max(1.,float(np.nanmedian((seen[m]-axis[m])/(usual[m]-axis[m]))))
             return known_or(out,usual)
-        def evened(q):
-            """One edge without the steps of the pixels, over the width of a drawn line. Beyond both ends it goes on turned around them, so the first and the last row stay where they are."""
-            n = int(np.ceil(4*self.line)); return even(np.pad(q,n,mode="reflect",reflect_type="odd"),self.line)[n:-n]
         note["above"] = "estimated above the first measured row: the section of the table, in the proportion that is measured there"
         # A face has two like halves. Where hair hides one edge, the other tells how wide it is there, and the skin
         # that still shows on the hidden side is the least it can be.
         (l,l_least),(g_,g_least) = (reaches(sheet,("front",),"face",ys,k) for k in (0,1)); C = self.centre_line(ys,X)
         eyes = [y for q in self.marks.values() for _,y in q.get("eye",[])]; mid_ = float(np.mean(eyes or [(ys[0]+chin)/2])); high = chin-mid_
         left,right = C-l,g_-C; left,right = known_or(left,right),known_or(right,left); x0,x1 = along(C-left,X-W,X),along(C+right,X+W,X)
-        lo,hi = self.figure_row("front",ys,C); x0 = known_or(l*0+x0,np.fmin(np.fmax(x0,np.minimum(lo+self.gap,C)),l_least)); x1 = known_or(g_*0+x1,np.fmax(np.fmin(x1,np.maximum(hi-self.gap,C)),g_least)); x0,x1 = evened(x0),evened(x1); half = np.maximum((x1-x0)/2,.5); X = (x0+x1)/2; grown = np.where(W>1,half/np.maximum(W,1),1.)
+        lo,hi = self.figure_row("front",ys,C); x0 = known_or(l*0+x0,np.fmin(np.fmax(x0,np.minimum(lo+self.gap,C)),l_least)); x1 = known_or(g_*0+x1,np.fmax(np.fmin(x1,np.maximum(hi-self.gap,C)),g_least)); half = np.maximum((x1-x0)/2,.5); X = (x0+x1)/2; grown = np.where(W>1,half/np.maximum(W,1),1.)
         seen,least = reaches(sheet,("side",),"face",ys,1); i = int(np.isfinite(seen).argmax()); style = float(np.median(grown[i:i+max(3,len(ys)//8)])) # How much wider than usual this head is where it shows. It is as much deeper behind.
         # Hair hides the forehead, but the skin that shows beside it is a lower bound for how far it comes forward.
-        lo,hi = self.figure_row("side",ys,Z); front = along(seen,Z+D,Z); front = evened(known_or(seen*0+front,np.fmax(np.fmin(front,np.maximum(hi-self.gap,Z)),least))); back = np.fmax(Z-D*style,np.minimum(lo+self.gap,Z))
+        lo,hi = self.figure_row("side",ys,Z); front = along(seen,Z+D,Z); front = known_or(seen*0+front,np.fmax(np.fmin(front,np.maximum(hi-self.gap,Z)),least)); back = np.fmax(Z-D*style,np.minimum(lo+self.gap,Z))
         # First the plain face, then the nose on it. The nose is lower than the way from the eyes to the chin, so an opening of that length takes it away. It lies between the brows and the mouth, and everywhere else the drawn profile is the face itself.
         mouth = [q for q in [self.features.get("mouth")] if q]; lips = first(*(q["box"][1] for q in mouth),chin-high/3); brow = float(np.mean([y for q in self.brows.values() for _,y in q or []] or [chin-high]))
         bump = np.where((ys>=brow)&(ys<lips),np.maximum(front-nd.grey_opening(front,max(3,int(high))),0),0); plain = front-bump
@@ -458,7 +455,7 @@ class Body(Plans):
         low_ = ys>lobe; fade = np.clip((ys-(lobe-(chin-lobe)/2))/((chin-lobe)/2),0,1); back = np.where(low_,jaw,back*(1-fade)+ear_z*fade)
         # What the side view shows of the jaw is not cut away, also where hair hides how far it goes on behind.
         drawn,least_ = reaches(sheet,("side",),"face",ys,0); back = np.where(low_,np.fmin(back,known_or(drawn,least_)),back); back = np.where(ys>corner,known_or(drawn,back),back)
-        back = evened(back); turn = np.clip(even(turn,(chin-lobe)/4),back+(plain-back)/4,plain-(plain-back)/4)
+        turn = np.clip(even(turn,(chin-lobe)/4),back+(plain-back)/4,plain-(plain-back)/4)
         soft = max((chin-corner)/4,1.); under = np.sqrt(np.clip(1-np.clip((ys-(chin-soft))/soft,0,1)**2,0,1)); back = turn+(back-turn)*under # The chin is round from below too. Its front is measured.
         note.update(jaw_corner=[round(ear_z,1),round(corner,1)],wider_than_usual=round(style,2)); power = self.roundness(ys,X,half,plain,turn); hollow = self.sockets(ys,X,half,plain,turn,power)
         a_,b_ = hollow[2]; deep_ = np.clip(1-np.maximum(np.maximum(a_-ys,ys-b_),0)/((b_-a_)/2),0,1); deep_ = deep_*deep_*(3-2*deep_) # It runs out over half the height of the eye.
@@ -533,7 +530,7 @@ class Body(Plans):
 
     def run(self):
         """The limbs, the head, and then the ears and the hands, which lie on them. Where a part may lie over the head is settled as soon as that is there."""
-        self.limbs(); self.head(); self.sheet.skull.update({v:nd.binary_dilation(np.isfinite(self.depth("face",v,self.toward(v))),iterations=int(np.ceil(self.gap))) for v in {"front","back"}&{*self.sheet.views()}})
+        self.limbs(); self.head(); self.sheet.skull.update({v:np.isfinite(self.depth("face",v,self.toward(v))) for v in {"front","back"}&{*self.sheet.views()}})
         ways = dict(ear=self.ear,hand=self.hand); shape = lambda n: self.role(n)["shape"]
         for n in sorted([n for n in self.sheet.names if (self.shown(n) or shape(n) in PIECES and self.views_of(n)) and shape(n) in ways],key=lambda n:(self.role(n)["layer"],shape(n) in FIXED,not self.sheet.seen("side",n))): ways[shape(n)](n)
         self.hidden_ears()

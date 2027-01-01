@@ -22,8 +22,7 @@ def frame(left, right, back, front, count):
 def settled(first, last, line, far):
     """A line from the first and last row it can be at in every column. Where it is not hidden the two are the same, and in between it runs from one such column to the next.
     far: which of the two is the further one, for a part whose end is hidden in all columns."""
-    a,b = np.asarray(first,float),np.asarray(last,float); known = a==b; x = np.arange(len(a)); q = np.clip(np.interp(x,x[known],a[known]),a,b) if known.any() else (a,b)[far]
-    return nd.gaussian_filter1d(q,line,mode="nearest")
+    a,b = np.asarray(first,float),np.asarray(last,float); known = a==b; x = np.arange(len(a)); return np.clip(np.interp(x,x[known],a[known]),a,b) if known.any() else (a,b)[far]
 
 
 def line_at(form, key, p):
