@@ -3,10 +3,10 @@ import time
 import unittest
 import numpy as np
 
-import mesh
-import rim
-import shape
-import solid
+import geometry.mesh as mesh
+import place.rim as rim
+import geometry.shape as shape
+import common.solid as solid
 
 ROWS = np.arange(0.,101.)
 
@@ -123,7 +123,7 @@ class Checks(unittest.TestCase):
 
     def test_a_slanted_band_goes_around_a_slanted_rod(self):
         """A rod leans by half of a right angle, and a band is wound square around it. In front the band is a slanted box, so most rows show only a piece of it. In every row it goes around the whole rod, and stands out as far as it is drawn to."""
-        import place
+        import place.clothing as place
         rod_,wide,out = 15.,8.,4.; e = np.array([1,1,0])/np.sqrt(2); mid = np.array([0,60.,0]); R = rod_+out; ys = np.arange(120.)+.5
         # The band reaches wide along the rod to both sides, and R across it. In front that is a box, and at the side the front of the ovals that lie in it.
         up = np.sqrt(2)*(ys-60)
@@ -133,6 +133,8 @@ class Checks(unittest.TestCase):
         b_ = place.Placer.__new__(place.Placer); b_.gap,b_.step,b_.line = 1.,1.,1.; b_.clear,b_.notes,b_.forms = {},{},{}; b_.colors,b_.sizes = {},{}; b_.roles = dict(rod=dict(shape="wrap",layer=1),band=dict(shape="band",layer=2)); b_.plans = dict(hosts=dict(band="rod")); b_.lines = dict(band=dict(front=line))
         b_.values = dict(rod=shape.known(rod(mid-90*e,mid+90*e,rod_),1.)); b_.places = {n:q["places"] for n,q in b_.values.items()}; b_.within = lambda n: dict(rod=shape.held(b_.values["rod"])); b_.rows = lambda n: (int(rows[0]),int(rows[-1]),int(rows[0]))
         b_.sheet = solid.Views({v:dict(origin=60.,facing=1) for v in ("front","side")},["band"],{v:np.zeros((1,1),bool) for v in ("front","side")},{"front":{"band"},"side":{"band"}},1.,{},{("front","band"):table(a,b),("side","band"):table(-z,z)})
+        from infer.visibility import edge_rules
+        b_.sheet.edges = edge_rules(b_.sheet)
         b_.band("band"); q = b_.values["band"]; g = net(q); p = g.reshape(-1,3)-mid; far = np.linalg.norm(p-(p@e)[:,None]*e,axis=1).reshape(g.shape[:2]); self.said("slanted band, least distance from the axis of the rod",round(float(far.min()),3)); self.assertGreater(far.min(),rod_+b_.gap)
         real = dict(left=np.sqrt(2)*out,right=np.sqrt(2)*out,back=out,front=out)
         for k,v in b_.notes["band"]["stands_out"].items(): self.said(f"slanted band, stands out at the {k}, measured and real",(v,round(float(real[k]),2))); self.assertAlmostEqual(v,real[k],delta=b_.step)

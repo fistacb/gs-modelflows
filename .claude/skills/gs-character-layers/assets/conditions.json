@@ -435,7 +435,7 @@
           "p[:, 1] > y0 - 5"
         ],
         "check": [
-          "d > rows[n]['spacing']",
+          "d > spacing[n]",
           "s > SHARE"
         ],
         "colors": [

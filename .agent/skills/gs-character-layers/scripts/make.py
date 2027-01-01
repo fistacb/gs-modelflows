@@ -15,13 +15,13 @@ from pathlib import Path
 import sys
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parents[2]),str(HERE),str(HERE.parents[1]/"gs-character-modeling/scripts"),str(HERE.parents[1]/"gs-character-rig/scripts")]
-import build
-import infer
-import measure
-import review
-import schema
-import settle
-from schema import read,save
+import build.pipeline as build
+import infer.pipeline as infer
+import measure.pipeline as measure
+import review.pipeline as review
+import contracts.schema as schema
+import place.pipeline as settle
+from contracts.schema import read,save
 
 def result(folder):
     """Fingerprint the stage output, excluding its record and preview images."""
@@ -53,7 +53,19 @@ def attempt(work, out, sheet):
     rows = read(log); n = 1+sum(q["sheet"]==sheet for q in rows); rows.append(dict(sheet=sheet,number=n,work=work.name,out=str(out))); save(log,rows); save(out/"attempt.json",rows[-1]); print("generation",n,"of this drawing")
 
 
-def lay(work, out, step): print(build.build(work,out,step))
+def place_stage(work):
+    settle.settle(work)
+    for name in ("owners.png","views.npz"):
+        (work/"placed"/name).write_bytes((work/"inferred"/name).read_bytes())
+
+
+MEASURE = {"local": measure.measure}
+INFER = {"agent": infer.infer}
+BUILD = {"gaussian": build.build}
+
+
+def lay(work, out, step, mode="gaussian"):
+    print(BUILD[mode](work,out,step))
 
 
 if __name__=="__main__":
@@ -63,9 +75,12 @@ if __name__=="__main__":
         p = sub.add_parser(name); p.set_defaults(do=do)
         for k in folders: p.add_argument(k,type=folder)
         return p
-    p = command("measure",lambda a: measure.measure(a.work,a.comfy,a.comfy_python,a.pose,a.device) if a.comfy and a.comfy_python and a.pose else sys.exit("give --comfy, --comfy-python and --pose"),"work"); p.add_argument("--device",choices=("cpu","cuda"),default="cpu")
+    p = command("measure",lambda a: MEASURE[a.backend](a.work,a.comfy,a.comfy_python,a.pose,a.device) if a.comfy and a.comfy_python and a.pose else sys.exit("give --comfy, --comfy-python and --pose"),"work"); p.add_argument("--device",choices=("cpu","cuda"),default="cpu")
+    p.add_argument("--backend",choices=MEASURE,default="local")
     p.add_argument("--comfy",type=folder,default=env("GS_COMFYUI_DIR")); p.add_argument("--comfy-python",default=env("GS_COMFYUI_PYTHON")); p.add_argument("--pose",type=folder,default=env("GS_POSE_DIR"))
-    command("infer",lambda a: run(a.work,"inferred",hashlib.sha256((a.work/"measured/sheet.png").read_bytes()).hexdigest(),infer.infer),"work")
-    command("place",lambda a: run(a.work,"placed",current(a.work,"inferred"),settle.settle),"work")
-    command("build",lambda a: ((sheet := current(a.work,"placed")),lay(a.work,a.out,a.step),attempt(a.work,a.out,sheet),review.check(a.work,a.out)),"work","out").add_argument("--step",type=float,help="lay at most one splat per cell of this many pixels. Without it every settled place gets one")
+    command("infer",lambda a: run(a.work,"inferred",hashlib.sha256((a.work/"measured/sheet.png").read_bytes()).hexdigest(),INFER[a.backend]),"work").add_argument("--backend",choices=INFER,default="agent")
+    command("place",lambda a: run(a.work,"placed",current(a.work,"inferred"),place_stage),"work")
+    p = command("build",lambda a: ((sheet := current(a.work,"placed")),lay(a.work,a.out,a.step,a.format),attempt(a.work,a.out,sheet),review.check(a.work,a.out)),"work","out")
+    p.add_argument("--format",choices=BUILD,default="gaussian")
+    p.add_argument("--step",type=float,help="lay at most one splat per cell of this many pixels. Without it every settled place gets one")
     a = cli.parse_args(); a.do(a)
