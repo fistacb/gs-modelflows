@@ -656,7 +656,7 @@ class Stages(unittest.TestCase):
         """Stages hand over files, not functions: none imports a script of another one, also not inside of a function. What several of them need lies in the shared scripts.
         The measurement does not read the answers of the agent. Only the inference knows the pictures and which part every pixel shows. Neither the placement nor the generation reads them, and the placement makes no surface."""
         import ast
-        stages = dict(measure="measure draft figures landmarks sam3_words tags",infer="infer agent sheet gauge joints relate body skeleton rim",place="settle place",build="build color",check="review",refit="refit"); stage = {n:k for k,q in stages.items() for n in q.split()}
+        stages = dict(measure="measure draft figures landmarks sam3_words tags",infer="infer agent sheet gauge joints relate body skeleton rim",place="settle place",build="build color",check="review"); stage = {n:k for k,q in stages.items() for n in q.split()}
         allowed = {("review","sheet")} # The check reads the drawing again.
         bad = [f"{n} ({k}) imports {m} ({stage[m]})" for n,k in stage.items() for m in sorted(self.imported(n+".py")) if m in stage and stage[m]!=k and (n,m) not in allowed]
         def named(name): q = [*ast.walk(self.tree(name))]; return {n.attr for n in q if isinstance(n,ast.Attribute)}|{k for n in q if isinstance(n,ast.Constant) and isinstance(n.value,str) for k in n.value.split("/")}|self.imported(name) # A name inside of a sentence does not count.
@@ -760,7 +760,8 @@ class Stages(unittest.TestCase):
         import infer
         import measure
         h,w = regions.shape; ids = [f"r{i}" for i in range(1,regions.max()+1)]; cell = draft.cell_of((w,h)); paint = (image<250).any(-1); solid = paint; piece,rows = draft.pieces(image,regions,solid,cell,ids)
-        return infer.figure_of(dict(region=regions,piece=piece,drawn=paint,solid=solid,image=image),dict(cell=cell,pieces=rows),ids,dict(crop=[0,0,w,h],box=[0,0,w,h]),view,parts,parts,{q["id"]:q["id"] for q in parts},h,h)
+        offsets,profiles = measure.profiles(image,measure.line_width(paint,image))
+        return infer.figure_of(dict(offsets=offsets,profiles=profiles,region=regions,piece=piece,drawn=paint,solid=solid,image=image),dict(cell=cell,pieces=rows),ids,dict(crop=[0,0,w,h],box=[0,0,w,h]),view,parts,parts,{q["id"]:q["id"] for q in parts},h,h)
 
     def test_the_number_of_a_piece_counts_more_than_that_of_its_region(self):
         """One answer of SAM 3 covers a coat and the sash on it. The region goes to the coat, and the piece with the color of the sash to the sash."""
@@ -882,6 +883,39 @@ class Stages(unittest.TestCase):
         sheet = SimpleNamespace(owner=dict(front=o),names=names,id={n:i+1 for i,n in enumerate(names)},hides=dict(front=hides),views=lambda:["front"],seen=lambda v,n:True)
         import gauge; q = gauge.opening(sheet,"front","cape",["dress"],["buckle","brooch"],1.,False); self.assertTrue((q[42:46,28:32]>0).all()); self.assertTrue((q[7:11,28:32]<0).all())
 
+    def test_measured_profiles_respect_ownership(self):
+        import measure
+        import sheet
+        im = np.full((40,60,3),(135,70,45),np.uint8)
+        im[:,30:] = (65,45,85)
+        im[:,29] = im[:,10] = (18,10,21)
+        im[:,31:33] = (235,180,80)
+        off,score = measure.profiles(im,2)
+        o = np.ones(im.shape[:2],int)
+        alien = np.zeros_like(o,bool)
+        match = lambda: sheet.match_profiles(o,im,off,score,alien)
+        self.assertFalse(match()[...,3].any())
+        o[:,30:] = 2
+        samples = match()
+        self.assertTrue((samples[:,29,3]>0).all())
+        np.testing.assert_array_equal(samples[:,29,:3],im[:,26])
+        self.assertFalse(samples[:,10,3].any())
+        self.assertFalse(samples[:,31:33,3].any())
+        alien[:,26:29] = True
+        self.assertFalse(match()[:,29,3].any())
+
+    def test_smooth_shading_and_narrow_parts(self):
+        import measure
+        import sheet
+        im = np.broadcast_to(np.arange(60)[None,:,None],(40,60,3)).copy()
+        o = np.ones(im.shape[:2],int)
+        o[:,30:] = 2
+        match = lambda: sheet.match_profiles(o,im,*measure.profiles(im,2),np.zeros_like(o,bool))
+        self.assertFalse(match()[:,25:35,3].any())
+        o[:,29] = 3
+        im[:,29] = 0
+        self.assertFalse(match()[:,29,3].any())
+
     def test_a_bright_trim_along_an_edge_keeps_its_color(self):
         """A cloth with a golden trim as wide as the margin that is kept clear of the drawn line. The trim is not taken for the line."""
         from sheet import Sheet
@@ -986,7 +1020,7 @@ class Stages(unittest.TestCase):
         """Every number in these scripts is listed in assets/numbers.json with the reason why it is no size, ratio or angle of a shape."""
         import ast
         known = json.loads((self.HERE.parent/"assets/numbers.json").read_text(encoding="utf8")); left = []
-        for name in ("draft.py","gauge.py","relate.py","parts.py","body.py","place.py","build.py","solid.py","mesh.py","make.py","form.py","joints.py","label.py","assign.py","rim.py","branch.py","review.py","sam3_words.py","measure.py","infer.py","settle.py","refit.py","sheet.py","names.py"):
+        for name in ("draft.py","gauge.py","relate.py","parts.py","body.py","place.py","build.py","solid.py","mesh.py","make.py","form.py","joints.py","label.py","assign.py","rim.py","branch.py","review.py","sam3_words.py","measure.py","infer.py","settle.py","sheet.py","names.py"):
             tree = self.tree(name); index = {id(k) for n in ast.walk(tree) if isinstance(n,ast.Subscript) for k in ast.walk(n.slice)}
             for n in ast.walk(tree):
                 if isinstance(n,ast.Constant) and type(n.value) in (int,float) and n.value not in (0,1,2) and id(n) not in index:
@@ -998,7 +1032,7 @@ class Stages(unittest.TestCase):
         import branches
         q = json.loads((self.HERE.parent/"assets/conditions.json").read_text(encoding="utf8")); self.assertEqual(set(q["conditions"]),set(q["reasons"]))
         known = {(f,w,c) for d in q["conditions"].values() for f,e in d.items() for w,v in e.items() for c in v}
-        found = {(f+".py",w,c) for f in "draft gauge label joints assign relate parts body place form rim branch solid mesh build make review measure infer settle refit sheet names".split() for w,c in branches.conditions(self.HERE/(f+".py"))}
+        found = {(f+".py",w,c) for f in "draft gauge label joints assign relate parts body place form rim branch solid mesh build make review measure infer settle sheet names".split() for w,c in branches.conditions(self.HERE/(f+".py"))}
         self.assertEqual((sorted(found-known),sorted(known-found)),([],[]))
 
     def test_no_list_of_garments(self):
@@ -1013,27 +1047,33 @@ class Stages(unittest.TestCase):
 
 
 class Whole(unittest.TestCase):
-    """A figure whose true form is known goes through every stage, and its clothes go to its own and to another body."""
+    """Two known figures go through the current point-based pipeline."""
     @classmethod
     def setUpClass(cls):
-        import subprocess
-        import sys
-        cls.tmp = tempfile.TemporaryDirectory(); root = Path(cls.tmp.name); cls.work = {n:root/n for n in ("a","b","same","other")}
-        def together(*jobs): # Each in a process of its own, since they do not depend on each other.
-            run = [subprocess.Popen([sys.executable,"-B","-c","import sys,checks,infer,make,refit,settle,surface; from pathlib import Path; w = lambda n: Path(sys.argv[1])/n; "+j,str(root)],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True,encoding="utf8",errors="replace") for j in jobs]
-            for p in run:
-                said = p.communicate()[1]
-                if p.returncode: raise RuntimeError(said[-2000:])
-        figure = lambda n,size: f"checks.drawn(w('{n}'),{size}); infer.infer(w('{n}')); settle.settle(w('{n}')); surface.build(w('{n}'))"
-        together(figure("a","380,1,1")+"; make.lay(w('a'),w('a')/'out',None)",figure("b","330,1.25,.85"))
-        together(*(f"refit.fit(w('a'),w('{b}'),w('{n}'),[],[])" for n,b in (("same","a"),("other","b"))))
+        import make
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.work = {n:Path(cls.tmp.name)/n for n in ("a","b")}
+        for name,size in (("a",(380,1,1)),("b",(330,1.25,.85))):
+            w = cls.work[name]
+            drawn(w,*size)
+            make.infer.infer(w)
+            make.settle.settle(w)
+            make.lay(w,w/"out",None)
 
     @classmethod
     def tearDownClass(cls): cls.tmp.cleanup()
 
     def faces(self, name):
         d = self.work[name]; parts = json.loads((d/"placed/placement.json").read_text(encoding="utf8"))["parts"]
-        with np.load(d/"surface/surfaces.npz") as z: return parts,{n:{k:z[f"{n}/{k}"] for k in ("p","n","f","rgb")} for n in parts}
+        floor = json.loads((d/"placed/placement.json").read_text(encoding="utf8"))["floor"]
+        made = {}
+        for file in (d/"out/units").glob("*/unit.json"):
+            for n,f in json.loads(file.read_text(encoding="utf8"))["files"].items():
+                with np.load(file.parent/f) as z:
+                    a = z["data"]
+                made[n] = dict(p=np.c_[100*a[:,0],floor-100*a[:,2],-100*a[:,1]])
+        self.assertEqual(set(made),set(parts))
+        return parts,made
 
     def test_the_table_is_that_of_the_figure(self):
         """Which part lies over which, what it is fixed to, what is a pair, and what it goes around: all as the figure was put together."""
@@ -1058,8 +1098,8 @@ class Whole(unittest.TestCase):
         import shutil
         import subprocess
         import sys
-        w = Path(self.tmp.name)/"blind"; shutil.copytree(self.work["a"]/"placed",w/"placed"); run = lambda c: subprocess.run([sys.executable,"-B","-c","import sys,make,surface; from pathlib import Path; w = Path(sys.argv[1]); "+c,str(w)],capture_output=True,text=True,encoding="utf8",errors="replace")
-        got = run("surface.build(w); make.lay(w,w/'out',None)"); self.assertEqual(got.returncode,0,got.stderr[-800:])
+        w = Path(self.tmp.name)/"blind"; shutil.copytree(self.work["a"]/"placed",w/"placed"); run = lambda c: subprocess.run([sys.executable,"-B","-c","import sys,make; from pathlib import Path; w = Path(sys.argv[1]); "+c,str(w)],capture_output=True,text=True,encoding="utf8",errors="replace")
+        got = run("make.lay(w,w/'out',None)"); self.assertEqual(got.returncode,0,got.stderr[-800:])
         self.assertEqual((w/"out/full/static.ply").read_bytes(),(self.work["a"]/"out/full/static.ply").read_bytes())
 
     def test_a_cord_starts_at_what_it_hangs_from(self):
@@ -1080,11 +1120,11 @@ class Whole(unittest.TestCase):
         from scipy.spatial import cKDTree
         for name in ("a","b"):
             _,m = self.faces(name); legs = [n for n in m if n.startswith("body_") and any(k in n for k in ("hips","thigh","shin","foot"))]; self.assertEqual(len(legs),7)
-            for n in legs:
-                f = m[n]["f"]; e,k = np.unique(np.sort(np.vstack([f[:,[0,1]],f[:,[1,2]],f[:,[2,0]]]),1),axis=0,return_counts=True); rim = m[n]["p"][np.unique(e[k==1])]; shut = np.zeros(len(rim),bool)
-                for q in m: # An end lies on a neighbour, or is buried in it. Anything else is a hole.
-                    if q.startswith("body_") and q!=n: d,i = cKDTree(m[q]["p"]).query(rim); shut |= (d<1.5)|(d<8)&(((rim-m[q]["p"][i])*m[q]["n"][i]).sum(1)<0)
-                self.assertTrue(shut.all(),f"{name} {n}: {(~shut).sum()} open")
+            for side in "RL":
+                chain = ["body_hips",*["body_"+part+"_"+side for part in ("thigh","shin","foot")]]
+                for a,b in zip(chain,chain[1:]):
+                    gap = cKDTree(m[a]["p"]).query(m[b]["p"],distance_upper_bound=1.5)[0]
+                    self.assertTrue(np.isfinite(gap).any(),f"{name}: gap between {a} and {b}")
 
     def test_thighs_meet_at_the_crotch(self):
         """The flesh at the root of a thigh belongs to it. Read without that, the pelvis ends in a flat floor between two thin legs."""
@@ -1107,40 +1147,17 @@ class Whole(unittest.TestCase):
         import shutil
         from unittest import mock
         import review
-        from schema import save_surfaces,surfaces
-        w = Path(self.tmp.name)/"apart"; [shutil.copytree(self.work["a"]/k,w/k) for k in ("placed","surface","out")]; cfg = json.loads((w/"placed/placement.json").read_text(encoding="utf8")); made = surfaces(w,cfg["parts"]); made["spare"] = made["staff"]
-        cfg["parts"]["spare"] = cfg["parts"]["staff"]; cfg["table"]["spare"] = cfg["table"]["staff"]; (w/"placed/placement.json").write_text(json.dumps(cfg),encoding="utf8"); save_surfaces(w,made)
+        w = Path(self.tmp.name)/"apart"; [shutil.copytree(self.work["a"]/k,w/k) for k in ("placed","out")]; cfg = json.loads((w/"placed/placement.json").read_text(encoding="utf8"))
+        cfg["parts"]["spare"] = cfg["parts"]["staff"]; cfg["table"]["spare"] = cfg["table"]["staff"]; (w/"placed/placement.json").write_text(json.dumps(cfg),encoding="utf8")
+        from schema import keep,kept
+        path = w/"placed/values.npz"
+        values = kept(path)
+        values["spare"] = values["staff"]
+        keep(path,values)
         f = w/"out/units"/cfg["parts"]["staff"]["unit"]/"unit.json"; unit = json.loads(f.read_text(encoding="utf8")); unit["files"]["spare"] = unit["files"]["staff"]; f.write_text(json.dumps(unit),encoding="utf8"); got = {}
         def seen(sheet, parts, builder, *more): got.update(parts=set(parts),shown={n for v in sheet.views() for n in np.array(["",*builder.parts])[np.unique(review.shown(sheet,builder,v)[0])]}); return []
         with mock.patch.object(review,"compare",seen),mock.patch.object(review,"from_above"),mock.patch.object(review,"bare_head"),mock.patch.object(review,"beside") as beside: review.check(w,w/"out")
         for q in got.values(): self.assertIn("staff",q); self.assertNotIn("spare",q)
         self.assertEqual({tuple(q.args[-1]) for q in beside.call_args_list},{("spare",)})
-
-    def test_clothes_go_to_another_body(self):
-        from scipy.spatial import cKDTree
-        _,a = self.faces("a")
-        for name,wearer in dict(same="a",other="b").items():
-            parts,m = self.faces(name); _,own = self.faces(wearer)
-            for n,q in parts.items():
-                if q["unit"]=="body":
-                    for k in ("p","f","rgb"): self.assertTrue(np.array_equal(m[n][k],own[n][k]),n) # The wearer stays as it is.
-                elif name=="same": self.assertLess(cKDTree(a[n]["p"]).query(m[n]["p"])[0].max(),1.,n) # The same body gives the same clothes.
-        ends = lambda p: (p[p[:,1].argmin()],p[p[:,1].argmax()])
-        for n in ("staff","cord"): # A held thing keeps its form, and a long piece hangs on without a kink.
-            def bend(p): u,v = ends(p); t = (p[:,1]-u[1])/(v[1]-u[1]); return np.linalg.norm(p-u-t[:,None]*(v-u),axis=1).max()/np.ptp(p[:,1])
-            self.assertLess(bend(m[n]["p"]),bend(a[n]["p"])*(1.02 if n=="staff" else 1.5),n)
-
-    def test_nothing_comes_through_on_another_body(self):
-        """What lay outside of the things under it on its own body lies outside of them on the new one."""
-        import mesh
-        (pa,a),(pb,b) = self.faces("a"),self.faces("other"); seen = 0
-        def out(parts, m, n, p):
-            under = [k for k,q in parts.items() if k in parts[n]["around"] and (q["unit"]=="body" or q["layer"]<parts[n]["layer"] and q["host"] is None and q["shape"] not in ("attached","separate"))]
-            return mesh.Under([m[k] for k in under])(p)[0]
-        for n,q in pa.items():
-            if q["unit"]=="body" or q["host"] or not q["around"] or q["shape"]=="separate": continue
-            p = a[n]["p"].astype(float); was = out(pa,a,n,p); now = out(pb,b,n,b[n]["p"][:len(p)].astype(float)); seen += 1
-            self.assertGreaterEqual(now[was>=0].min(),-.1,n) # A tenth of the distance between two splats.
-        self.assertGreater(seen,5)
 
 if __name__=="__main__": unittest.main()

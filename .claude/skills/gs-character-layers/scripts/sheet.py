@@ -9,9 +9,42 @@ from scipy import ndimage as nd
 from solid import Views,covering,edge,evened
 
 
+def match_profiles(owner, image, offsets, profiles, alien):
+    """Use an observed cross section only if it crosses one part boundary.
+    A sample must be connected to this pixel through the same visible part."""
+    y,x = np.indices(owner.shape)
+    best = np.zeros(owner.shape,np.float32)
+    color = image.astype(np.float32)
+    for (dy,dx),score in zip(offsets,profiles.transpose(2,0,1)):
+        for sign in (-1,1):
+            valid = (owner!=0)&~alien
+            for step in range(1,max(abs(dy),abs(dx))+1):
+                i,j = y+sign*np.sign(dy)*step,x+sign*np.sign(dx)*step
+                valid &= (i>=0)&(i<len(owner))&(j>=0)&(j<owner.shape[1])
+                i,j = i.clip(0,len(owner)-1),j.clip(0,owner.shape[1]-1)
+                valid &= (owner[i,j]==owner)&~alien[i,j]
+            u,v = y-sign*dy,x-sign*dx
+            valid &= (u>=0)&(u<len(owner))&(v>=0)&(v<owner.shape[1])
+            u,v = u.clip(0,len(owner)-1),v.clip(0,owner.shape[1]-1)
+            other = owner[u,v]
+            valid &= (other!=0)&(other!=owner)&~alien[u,v]
+            # Reject a third part or a return to this part along the profile.
+            crossed = np.zeros_like(valid)
+            for step in range(1,max(abs(dy),abs(dx))+1):
+                r = (y-sign*np.sign(dy)*step).clip(0,len(owner)-1)
+                c = (x-sign*np.sign(dx)*step).clip(0,owner.shape[1]-1)
+                crossed |= owner[r,c]==other
+                valid &= (owner[r,c]==np.where(crossed,other,owner))&~alien[r,c]
+            pick = valid&(score>best)
+            best[pick] = score[pick]
+            color[pick] = image[i[pick],j[pick]]
+    return np.dstack((color,best/255))
+
+
 class Sheet(Views):
     """The drawing with an owner for every pixel and the axes that place its views in space."""
-    def __init__(self, image, owner, names, axes, hides, alien=()):
+    def __init__(self, image, owner, names, axes, hides, alien=(), samples=()):
+        self.samples = dict(samples)
         self.image,self.owner = {v:np.asarray(q,float) for v,q in image.items()},owner; every = [None,*names]
         super().__init__(axes,names,{**dict.fromkeys(owner,hides),**dict(getattr(hides,"items",tuple)())},{v:{every[i] for i in np.unique(o)}-{None} for v,o in owner.items()},1.,{},{}) # hides[view][a,b]: part a is drawn over part b in that view. line: how wide the drawn line is. Whoever measured it writes it here.
         self.alien = {**dict.fromkeys(owner,np.zeros((1,1),bool)),**dict(alien)}
@@ -66,24 +99,31 @@ def further_in(blank, own, line):
 
 
 def tint(sheet, view, name, line):
-    """The colors of the surface of a part in one view: (box, colors, where the view shows the part, 0 to 1). A pixel at the edge is a mixture of the surface, the drawn line, and the paper or the part beside it.
-    How much of it is of those follows from its color, and that share is taken out again: what is left is the surface itself, with its pattern. Only beside the paper a pixel is taken as a whole for one further in, see further_in."""
+    """Resolve measured samples within the assigned part, then fill occluded pixels."""
     own = sheet.owner[view]==sheet.id[name]; y,x = np.nonzero(own); pad = int(np.ceil(4*(line+1)))
     box = slice(max(0,y.min()-pad),y.max()+pad+1),slice(max(0,x.min()-pad),x.max()+pad+1); m = own[box]; pic = sheet.image[view][box]; blank = sheet.owner[view]==0
     deep = nd.distance_transform_edt(np.pad(m,1))[1:-1,1:-1]; edge_ = np.exp(-(np.maximum(deep-1,0)/(line+1))**2); known = m*~np.broadcast_to(sheet.alien[view],own.shape)[box].astype(bool)*1.
-    white = np.full((1,3),float(np.iinfo(np.uint8).max)); ink = np.median(pic[m&(deep<=line)],axis=0); paper = np.median(np.r_[sheet.image[view][blank],white],axis=0); next_ = ~blank[box]&~m
-    # What another part has mixed into the pixel at the border comes from it. Its color is read behind its own line, not at the border.
-    inner = nd.distance_transform_edt(np.pad(next_,1))[1:-1,1:-1]; scales = [(line+1)*2**k for k in range(5)]
-    beyond = spread(pic,next_*(1-np.exp(-(np.maximum(inner-1,0)/(line+1))**2)+1e-3),scales)
+    white = np.full((1,3),float(np.iinfo(np.uint8).max)); ink = np.median(pic[m&(deep<=line)],axis=0); paper = np.median(np.r_[sheet.image[view][blank],white],axis=0)
+    # Retain paper and ink correction. Cross-part evidence comes from measure only.
+    scales = [(line+1)*2**k for k in range(5)]
     i,j = further_in(blank[box],known>0,line); pic,edge_ = pic[i,j],edge_[i,j]; clean = known*(1-edge_+1e-3)
-    others = (ink,edge_),(paper,nd.maximum_filter(blank[box],3)[i,j]),(beyond[i,j],nd.maximum_filter(next_,3)[i,j])
+    others = (ink,edge_),(paper,nd.maximum_filter(blank[box],3)[i,j])
     for _ in range(4): # The surface tells what is mixed in, and that tells the surface.
         under = spread(pic,clean,scales); uneven = max(float(np.sum(np.linalg.norm(pic-under,axis=-1)*clean)/clean.sum()),1.); own = pic; pure = 1.
         for other,near in others:
             # How much of another color is mixed in. Only a color that lies on the way from the surface to that one is a mixture. A trim has a hue of its own.
             way,off = other-under,own-under; k = np.clip((way*off).sum(-1)/np.maximum((way**2).sum(-1),1.),0,1); k = k*np.exp(-(np.linalg.norm(off-k[...,None]*way,axis=-1)/uneven)**2)*near; own = own-k[...,None]*way; pure = pure*(1-k)
         clean = known*np.maximum(pure,1e-3)**4
-    known_ = known[...,None]; return box,np.clip(own,0,white)*known_+spread(pic,clean,scales)*(1-known_),known
+    sure = known
+    if view in sheet.samples:
+        candidate = sheet.samples[view][box][i,j]
+        weight = candidate[...,3]*known
+        blend = (1-(1-weight)**3)[...,None]
+        own = own*(1-blend)+candidate[...,:3]*blend
+        pic = pic*(1-blend)+candidate[...,:3]*blend
+        clean = clean*(1-weight)
+        sure = known*(1-weight)**2
+    return box,np.where(known[...,None]>0,np.clip(own,0,white),spread(pic,clean,scales)),sure
 
 
 def runs(sheet, view, name, y, behind_row=None):

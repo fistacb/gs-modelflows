@@ -213,6 +213,6 @@ def level(owner, image, alien, names, roles, near):
         a,b = (np.array([rows(q,limb[0]).min(),*(touch(q,*p) for p in zip(limb,limb[1:])),rows(q,limb[-1]).max()+1],float) for q in (f,o)); a[0] = b[0] = min(a[0],b[0])
         if min(np.diff(a).min(),np.diff(b).min())<=0: continue # The parts of this limb do not follow each other downward in both views, so their rows cannot be matched.
         m = np.isin(o,[names.index(n)+1 for n in limb]); src = np.clip(np.interp(y+.5,[*a,a[-1]+len(o)],[*b,b[-1]+len(o)])-.5,0,len(o)-1); i = np.rint(src).astype(int); there = m[i,x]&(y>=a[0]); j,k = nd.distance_transform_edt(m,return_indices=True)[1]
-        out,pic,odd = np.where(m,o[j,k],o),image.astype(float).copy(),alien|m; pic[m] = pic[j,k][m]; moved = np.stack([nd.map_coordinates(image[...,c].astype(float),[src,x],order=1) for c in range(3)],-1)
+        out,pic,odd = np.where(m,o[j,k],o),image.astype(float).copy(),alien|m; pic[m] = pic[j,k][m]; moved = np.stack([nd.map_coordinates(image[...,c].astype(float),[src,x],order=1) for c in range(image.shape[-1])],-1)
         out[there] = o[i,x][there]; pic[there] = moved[there]; odd[there] = alien[i,x][there]; o,image,alien = out,pic.astype(image.dtype),odd
     return o,image,alien

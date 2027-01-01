@@ -157,19 +157,22 @@
  },
  "infer.py": {
   "0.5": "pixel centres and half coverage for ink",
-  "3": "fallback ink width in pixels when no transition is found",
-  "8": "number of distance bins sampled for ink width",
   "255": "white padding for byte images",
   "288": "reference grid resolution for the reach calculation"
- },
- "refit.py": {
-  "100": "100 pixels are 1 unit in the files"
  },
  "sheet.py": {
   "1e-09": "keeps a division by nothing from failing",
   "0.001": "keeps a division from running into zero",
   "3": "axes, colors, neighbours, or width of a fade in pixels",
   "4": "margin of a box, or length of a median filter",
-  "5": "how many times the reach of a color is doubled, until it goes across a part"
+  "5": "how many times the reach of a color is doubled, until it goes across a part",
+  "255": "decode measured byte confidence"
+ },
+ "measure.py": {
+  "8": "number of inward bands in the original outline width measurement",
+  "3": "fallback index in the outline width search",
+  "4": "unit peak of the quadratic mixture score and first four ink bands",
+  "10": "color residual scale in tenths of the cross-section contrast",
+  "255": "byte range of stored profile evidence"
  }
 }

@@ -47,15 +47,57 @@ def measure(work, comfy, python, pose, device):
     divide(out)
 
 
+def line_width(mask, image):
+    # Read the first rise from the outer ink to the surface on the front figure.
+    depth = nd.distance_transform_edt(mask)
+    gray = np.asarray(image).mean(-1)
+    bands = [gray[(depth>k)&(depth<=k+1)] for k in range(8)]
+    if not all(map(len,bands)):
+        return 1.
+    level = np.array([np.median(band) for band in bands])
+    past = np.flatnonzero(level>(np.median(level[5:])+level[:4].min())/2)
+    return float(max(1,[*past[past>=level[:4].argmin()],3][0]))
+
+
+def profiles(image, line):
+    """Four cross sections per pixel. Store the offsets into the RGB table and
+    the evidence for a dark stroke or a mixture, independent of part names."""
+    rgb = np.asarray(image,np.float32)
+    radius = int(np.ceil(line))+1
+    diag = int(np.rint(radius/np.sqrt(2)))
+    offsets = np.array([(0,radius),(radius,0),(diag,diag),(diag,-diag)])
+    scores = []
+    for dy,dx in offsets:
+        left,right = (nd.shift(rgb,(k*dy,k*dx,0),order=0,mode='nearest') for k in (-1,1))
+        low = np.minimum(left.mean(-1),right.mean(-1))
+        dark = np.clip((low-rgb.mean(-1))/np.maximum(low,1),0,1)
+        # A colored trim deviates from both a neutral dark stroke and a mixture.
+        spread = np.ptp(rgb,axis=-1)
+        stroke = dark*np.clip(1-spread/np.maximum(low,1),0,1)
+        way = right-left
+        t = np.clip(((rgb-left)*way).sum(-1)/np.maximum((way*way).sum(-1),1),0,1)
+        residual = np.linalg.norm(rgb-left-way*t[...,None],axis=-1)
+        mix = 4*t*(1-t)*np.exp(-residual/np.maximum(np.linalg.norm(way,axis=-1)/10,1))
+        # A gradual change continues beyond both endpoints. A mixed edge stops there.
+        a,b = (nd.shift(rgb,(k*dy,k*dx,0),order=0,mode='nearest') for k in (-2,2))
+        drift = np.linalg.norm(left-a,axis=-1)+np.linalg.norm(right-b,axis=-1)
+        mix *= np.clip(1-drift/np.maximum(np.linalg.norm(way,axis=-1),1),0,1)
+        scores.append(np.maximum(stroke,mix))
+    return offsets,np.rint(np.stack(scores,-1)*255).astype(np.uint8)
+
+
 def divide(out):
     """Cuts the regions of every figure into pieces of one color and measures these. Writes pieces.npz, pieces.json, and the pictures the agent looks at: one of every figure with its regions, and one of every region with its pieces."""
     im = Image.open(out/"sheet.png").convert("RGB"); fg,_,_ = figures.foreground(im); cfg,info = read(out/"figures.json"),read(out/"regions.json"); told,tables = {},{}
+    l,t,r,b = cfg[info["views"]["front"]]["crop"]
+    line = line_width(fg[t:b,l:r],im.crop((l,t,r,b)))
     for k in cfg["figures"]:
         l,t,r,b = cfg[k]["crop"]; pic = im.crop((l,t,r,b)); drawn = fg[t:b,l:r]; cell = draft.cell_of(pic.size); solid = drawn; ids = [q["id"] for q in info["regions"][k]]
         with np.load(out/f"{k}.npz") as z: owner = z["owner"]
         piece,rows = draft.pieces(pic,owner,solid,cell,ids); told[k] = dict(cell=cell,pieces=rows); tables.update({f"{k}/{n}":q for n,q in dict(region=owner,piece=piece,drawn=drawn,solid=solid,image=np.asarray(pic)).items()})
+        tables[k+"/offsets"],tables[k+"/profiles"] = profiles(pic,line)
         draft.picture(pic,owner,ids,out/f"{k}.png")
         for i,s in enumerate(nd.find_objects(owner,len(ids))):
             part = np.where(owner[s]==i+1,piece[s],0); have = np.unique(part[part>0]); back = np.zeros(len(rows)+1,int); back[have] = np.arange(len(have))+1
             draft.picture(pic.crop((s[1].start,s[0].start,s[1].stop,s[0].stop)),back[part],[rows[j-1]["id"] for j in have],out/f"{k}_{ids[i]}.png")
-    save(out/"pieces.json",dict(height=im.height,figures=told)); np.savez_compressed(out/"pieces.npz",**tables)
+    save(out/"pieces.json",dict(height=im.height,figures=told,line=line)); np.savez_compressed(out/"pieces.npz",**tables)

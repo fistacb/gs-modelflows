@@ -17,8 +17,6 @@ PYTHON は numpy、scipy、Pillow の入った Python のパスに置き換え�
     # 各コマンドの成功を確認してから次へ進む
     & $py -B $make place WORK
     & $py -B $make build WORK OUT
-    # 別のキャラクターの服を着せるときだけ。どちらの WORK も place まで済ませておく
-    & $py -B $make fit 服の持ち主のWORK 着る側のWORK 新しいWORK
 
 measure には、モデルの場所が要る。引数か環境変数で渡し、スクリプトには書かない。
 
@@ -28,19 +26,18 @@ measure には、モデルの場所が要る。引数か環境変数で渡し、
 | --comfy-python | GS_COMFYUI_PYTHON | ComfyUI を動かす Python |
 | --pose | GS_POSE_DIR | vision_runtime、pose_lib、face_lib を置いたフォルダー |
 
-既定では CPU で動く。measure の --device cuda は SAM 3 と姿勢・顔の検出にだけ適用する。WD14 は常に CPU で動く。3つの図と小物1つの原画では、モデルの計算に、GPU（メモリー 8GB）で約2分、CPU で約20分かかった。どちらも同じ精度（32ビット）で計算する。測定の中断時は同じ原画で measure を再実行する。build の --step は、点を減らすときだけ指定する間隔（画素）。指定しなければ、面に決めた間隔で全部置く。fit の --units は移す単位の名前、--keep は着る側に残す単位の名前（髪など）。--units を省くと全部移す。
+既定では CPU で動く。measure の --device cuda は SAM 3 と姿勢・顔の検出にだけ適用する。WD14 は常に CPU で動く。3つの図と小物1つの原画では、モデルの計算に、GPU（メモリー 8GB）で約2分、CPU で約20分かかった。どちらも同じ精度（32ビット）で計算する。測定の中断時は同じ原画で measure を再実行する。build の --step は、点を減らすときだけ指定する間隔（画素）。指定しなければ、面に決めた間隔で全部置く。
 
 ## ファイル
 
 | 場所 | 中身 |
 | --- | --- |
-| WORK/measured | sheet.png（原画の写し）、figures.json（図の範囲）、tags.json（タグ）、words.json（探した言葉）、found（SAM 3 の答え）、points（関節と顔の点）、regions.json（領域の一覧）、pieces.json（かけらごとの面積、囲む四角、色、中に入る一番大きい円の半径、隣のかけらと境目の長さ）、pieces.npz（図の画像と、画素ごとの領域とかけらの番号。0 は「決まっていない」）、figure番号.png（番号付きの領域）、figure番号_r番号.png（その領域のかけらと番号） |
+| WORK/measured | sheet.png（原画の写し）、figures.json（図の範囲）、tags.json（タグ）、words.json（探した言葉）、found（SAM 3 の答え）、points（関節と顔の点）、regions.json（領域の一覧）、pieces.json（正面の描線幅 line、かけらごとの面積、囲む四角、色、中に入る一番大きい円の半径、隣のかけらと境目の長さ）、pieces.npz（図ごとの参照位置 offsets、4方向の輪郭線・混色の候補強度 profiles、図の画像と、画素ごとの領域とかけらの番号。0 は「決まっていない」）、figure番号.png（番号付きの領域）、figure番号_r番号.png（その領域のかけらと番号） |
 | WORK/parts.json | エージェントが書く部品の一覧 |
 | WORK/relations.json | エージェントが書く、部品どうしの関係 |
 | WORK/inferred、WORK/placed に共通 | inputs.json（measured/sheet.png の SHA-256 と、その工程の出力ファイルごとの SHA-256。記録自身と .png は出力の照合対象外） |
 | WORK/inferred | measurements.json（画素から測った値）、eyes.json（答えに書かれた目の中心）、joints.json（関節の位置。手首は描かれた手に合わせて測った値、ほかはモデルの答えによる推定）、overlaps.json（どの部品とどの部品が、どのくらいの長さで接しているか、どれに囲まれているか。前後は入らない）、regions.npz（画素ごとの部品と色）、body.npz（顔・耳・手を含む素体の形と色の値）、body.json（骨、関節、推定の記録）、plans.npz（行範囲、確定した取付先、closed の形の値、flare の縁を求める式、飾りの厚み）、tables.npz（部品ごとに各図で使える範囲・輪郭・厚み）、figure.npz（部品ごとの色と輪郭線）、described.json（部品どうしの関係と、行ごとの幅。関係の表の limbs は、その部品が通す体の部位、paired は、左右に分ける部品かどうか、covers_bones は、その部品が覆う骨。holds は包む相手、hosts は付く相手、most は付く相手との前後を考慮して選んだ図、gap はすき間）、views.npz（最後の比較だけに使う図）、owners.png（画素ごとの部品を色で示した画像） |
 | WORK/placed | placement.json（関係、骨、推定の根拠。部品ごとの around は、その部品が包む物のうち、別々に外れる物の一覧）、values.npz（部品ごとの形の値、色の値、面の細かさ、置く位置への移動）、ink.npz（色を取るための、図の位置と、部品ごとの色の表）、views.npz、owners.png（推論の結果の写し） |
-| WORK/surface | surfaces.npz（部品ごとの面と色）。build の最初に、placed だけから作る。fit では、着せ替えた後の面を書く |
 | OUT | units（部品ごとの点）、full（全部着せた姿）、set（着せ替え用）、compare.png、compare_head.png、bare_head.png、preview.png、body.png、differences.png、colors.png、parts.png、check.json、colors.json、outlines.json（部品ごとの、原画の輪郭とできた面のずれ） |
 
 ## parts.json

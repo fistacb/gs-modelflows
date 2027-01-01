@@ -66,7 +66,10 @@ class Placer(Parts):
         top,low,_ = self.rows(name); more = 2*(self.step+1+self.gap_of(name)); ys = np.arange(int(np.floor(top-more)),int(np.ceil(low+more))+1); sign = np.array([-1,1,-1,1])[:,None]; ends = np.pad(sign*self.edges(name,ys,self.is_wrap(name))[1],((0,0),(1,1)),constant_values=-np.inf); covers = self.bones_of(name); out = {}
         for n in key[1]:
             p = self.places[n]; i = np.clip(np.floor(p[:,1]).astype(int)-ys[0]+1,0,len(ys)+1); room = np.nan_to_num(ends[:,i]-sign*p[:,[0,0,2,2]].T,nan=shape.FAR,neginf=-np.inf).min(0)
-            keep = (room>=0) if n in self.sheet.id else np.isfinite(room)
+            if n in self.sheet.id:
+                vis = np.pad(np.isfinite(self.edges(n,ys,False)[0]).any(0),(1,1),constant_values=False)
+                keep = np.where(vis[i],room>=0,np.isfinite(room))
+            else: keep = np.isfinite(room)
             out[n] = shape.held(self.values[n],keep&np.isin(self.bone_under(n,p),covers),np.maximum(room,0.))
         res = {n:v for n,v in out.items() if len(v["places"])}; cache[key] = res; return res
 
@@ -110,8 +113,8 @@ class Placer(Parts):
         return out
 
     def bone_axis(self, name, ys):
-        """(cx, cz) along the inner bones that a limb tube covers, interpolated to rows ys, or None if no bones are present."""
-        bones = [self.shapes[b]["own"][0] for b in self.bones_of(name) if b in self.shapes]
+        """(cx, cz) along the vertical limb bones that a tube covers, interpolated to rows ys, or None if none are present."""
+        bones = [self.shapes[b]["own"][0] for b in self.bones_of(name) if b in self.shapes and base(b)!="foot"]
         if not bones: return None
         pts = np.vstack([[l["a"],l["b"]] for l in bones]).astype(float)
         ord_ = np.argsort(pts[:,1]); return np.interp(ys,pts[ord_,1],pts[ord_,0]),np.interp(ys,pts[ord_,1],pts[ord_,2])
@@ -133,10 +136,27 @@ class Placer(Parts):
         return np.array([max([self.gap_of(name),*(float(np.quantile(k,.75)) for k in [q[np.isfinite(q)]] if len(k))]) for q in off])
 
     def band(self, name):
-        """Cloth around the axis of the one thing it is wound around: in every row it has the section of that, and stands out from it as far as it is seen to. It ends before a plate that grows from there."""
+        """Cloth around the axis of the one thing it is wound around: in every row it has the uncut section of that, and stands out from it as far as it is seen to. It ends before a plate that grows from there."""
         host = self.host(name); grown = [n for n in self.names("flare") if n in self.values and self.role(n).get("host")==base(host)]; hats = getattr(self,"hats",{}); base_p = hats.get(host,{}).get("trunk",self.places[host])
-        top,low,_ = self.rows(name); ys = np.arange(top,low+1.); at = np.array(self.lying_on(base_p,ys)); out = self.stands_out(name,base_p,ys); self.notes.setdefault(name,{}).update(ends_before=grown,stands_out=dict(zip(("left","right","back","front"),out.round(2).tolist())))
-        x0,x1,z0,z1 = at = filled(ys,at,np.full(at.shape,np.nan)); f = self.forms.get(host,dict(ys=ys,cx=(x0+x1)/2,cz=(z0+z1)/2)); cx,cz = (np.interp(ys,f["ys"],f[k]) for k in ("cx","cz")); sides = at+np.array([-1,1,-1,1])[:,None]*out[:,None]; count = self.turns(sides)
+        top,low,_ = self.rows(name); ys = np.arange(top,low+1.); f = self.forms.get(host)
+        if f is not None and "radius" in f:
+            f_ys,f_r = f["ys"],f["radius"]; cx,cz = (np.interp(ys,f_ys,f[k]) for k in ("cx","cz"))
+            if self.role(host)["shape"]=="tube":
+                ax = self.bone_axis(host,ys); ax_f = self.bone_axis(host,np.clip(ys,f_ys[0],f_ys[-1]))
+                if ax is not None and ax_f is not None: cx,cz = cx+(ax[0]-ax_f[0]),cz+(ax[1]-ax_f[1])
+            count_f = f_r.shape[1]; ry = np.stack([np.interp(ys,f_ys,f_r[:,j]) for j in range(count_f)],1); s0,c0 = shape.directions(count_f)
+            at = np.array([cx+(ry*s0).min(1),cx+(ry*s0).max(1),cz+(ry*c0).min(1),cz+(ry*c0).max(1)])
+            on_host = (ys>=f_ys[0])&(ys<=f_ys[-1]); off = np.array([-1,1,-1,1])[:,None]*(self.edges(name,ys.astype(int),False)[0]-at)
+            off_use = off[:,on_host] if on_host.any() else off
+            out = np.array([max([self.gap_of(name),*(float(np.quantile(k,.75)) for k in [q[np.isfinite(q)]] if len(k))]) for q in off_use])
+            sides = at+np.array([-1,1,-1,1])[:,None]*out[:,None]; count = self.turns(sides)
+            ang = np.arange(count)*count_f/count; base_r = np.stack([np.interp(ang,np.arange(count_f),row,period=count_f) for row in ry])
+        else:
+            at = np.array(self.lying_on(base_p,ys)); out = self.stands_out(name,base_p,ys)
+            x0,x1,z0,z1 = at = filled(ys,at,np.full(at.shape,np.nan)); f = f or dict(ys=ys,cx=(x0+x1)/2,cz=(z0+z1)/2); cx,cz = (np.interp(ys,f["ys"],f[k]) for k in ("cx","cz"))
+            sides = at+np.array([-1,1,-1,1])[:,None]*out[:,None]; count = self.turns(sides)
+            base_r = shape.section(base_p,ys,cx,cz,count,self.step)
+        self.notes.setdefault(name,{}).update(ends_before=grown,stands_out=dict(zip(("left","right","back","front"),out.round(2).tolist())))
         def within(r):
             got = []
             for n in grown:
@@ -144,12 +164,15 @@ class Placer(Parts):
             first,last = np.array(got).reshape(-1,2,count).transpose(1,0,2); below = np.median(first+last,1)>top+low; return dict(within=(np.max([np.full(count,top-1),*last[~below]],0),np.min([np.full(count,low+1),*first[below]],0))) # What grows above it ends before it begins, and what grows below it begins after it ends.
         hold = self.within(name)
         if host in hold and "trunk" in hats.get(host,{}): hold[host] = dict(places=base_p,room=np.broadcast_to(shape.FAR,len(base_p)))
-        self.wound(name,ys,sides,(cx,cz),shape.section(base_p,ys,cx,cz,count,self.step)+shape.quarters(*out[:,None],count),hold,within)
+        self.wound(name,ys,sides,(cx,cz),base_r+shape.quarters(*out[:,None],count),hold,within)
 
-    def open_arc(self, name, ys, cx, r):
-        """For an open wrap (e.g. open-front coat/haori), compute per-row angular interval (a0, a1) in radians where cloth exists, leaving the drawn front opening clear."""
-        if not self.role(name).get("open") or not self.sheet.seen("front",name): return None
-        own = self.own("front",name); a0 = np.zeros(len(ys)); a1 = np.full(len(ys),2*np.pi); any_open = False
+    def open_arc(self, name, ys, cx, r, always=False):
+        """For an open wrap or hair shell, compute per-row angular interval (a0, a1) in radians where cloth/hair exists, solving exact surface x(t) = cx + r(t)*sin(t) at the front opening edges."""
+        if (not always and not self.role(name).get("open")) or not self.sheet.seen("front",name): return None
+        own = self.own("front",name); count = r.shape[1]; q = count//4
+        ts_r = np.arange(q+1)*2*np.pi/count; sr = np.sin(ts_r)
+        ts_l = np.arange(count-q,count+1)*2*np.pi/count; sl = np.sin(ts_l)
+        a0 = np.zeros(len(ys)); a1 = np.full(len(ys),2*np.pi); any_open = False
         for idx,y in enumerate(ys.astype(int)):
             if y<0 or y>=own.shape[0]: continue
             row = own[y]
@@ -159,10 +182,10 @@ class Placer(Parts):
             left_cols = np.flatnonzero(row[:c_idx]); right_cols = np.flatnonzero(row[c_idx:])+c_idx
             if len(left_cols) and len(right_cols):
                 xl = float(self.sheet.across("front",left_cols[-1]+.5)); xr = float(self.sheet.across("front",right_cols[0]+.5))
-                rad = max(float(r[idx].mean()),self.step)
-                tl = float(np.arcsin(np.clip((xl-cx[idx])/rad,-1.,1.))); tr = float(np.arcsin(np.clip((xr-cx[idx])/rad,-1.,1.)))
-                a0[idx] = tr; a1[idx] = 2*np.pi+tl; any_open = True
-        return (a0,a1) if any_open else None
+                xs_r = cx[idx]+r[idx,:q+1]*sr; xs_l = cx[idx]+np.r_[r[idx,count-q:],r[idx,0]]*sl
+                a0[idx] = float(np.interp(xr,xs_r,ts_r)); a1[idx] = float(np.interp(xl,xs_l,ts_l)); any_open = True
+        if not any_open: return None
+        return nd.gaussian_filter1d(a0,self.line/2,mode="nearest"),nd.gaussian_filter1d(a1,self.line/2,mode="nearest")
 
     def wound(self, name, ys, sides, centre, own, hold, more):
         """The values of cloth around an axis: around what it holds by the one rule for all layers, and between the measured lines it begins and ends at.
@@ -177,10 +200,17 @@ class Placer(Parts):
         self.put(name,shape.sheet(ys,cx,cz,r,0.,keep,arc=self.open_arc(name,ys,cx,r)),self.paint(name,row=look))
 
     def sweep(self, name):
-        """A 3D curve swept with measured elliptical cross-section (hair lock, 3D cord, horn, tail, ear), anchored to its host."""
+        """A 3D curve swept with measured elliptical cross-section (hair lock, 3D cord, horn, tail, ear), anchored to its host surface."""
         top,low,_ = self.rows(name); ys = np.arange(top,low+1.); host = self.host(name); hp = self.places[host]
-        e,_,_ = self.edges(name,ys.astype(int),False); x0,x1,z0,z1 = filled(ys,e,np.array([np.full(len(ys),hp[:,0].mean()-self.step),np.full(len(ys),hp[:,0].mean()+self.step),np.full(len(ys),hp[:,2].mean()-self.step),np.full(len(ys),hp[:,2].mean()+self.step)]))
-        cx,cz = (x0+x1)/2,(z0+z1)/2; rx = np.maximum((x1-x0)/2,self.step/2); rz = np.maximum((z1-z0)/2,self.step/2)
+        e,_,_ = self.edges(name,ys.astype(int),False); hx0,hx1,hz0,hz1 = filled(ys,np.array(self.lying_on(hp,ys)),np.array([np.full(len(ys),hp[:,0].min()),np.full(len(ys),hp[:,0].max()),np.full(len(ys),hp[:,2].min()),np.full(len(ys),hp[:,2].max())]))
+        has_x,has_z = np.isfinite(e[:2]).any(),np.isfinite(e[2:]).any()
+        rx = np.maximum(filled(ys,(e[1]-e[0])[None]/2,np.full((1,len(ys)),self.step/2))[0],self.step/2) if has_x else None
+        rz = np.maximum(filled(ys,(e[3]-e[2])[None]/2,np.full((1,len(ys)),self.step/2))[0],self.step/2) if has_z else None
+        rx = rz if rx is None else rx; rz = rx if rz is None else rz
+        sign = self.toward(self.most[name][0]) if name in self.most else 1
+        est_x = (hx0+hx1)/2 if has_x else (hx1+rx+self.gap_of(name) if sign>0 else hx0-rx-self.gap_of(name))
+        est_z = (hz0+hz1)/2 if has_z else (hz1+rz+self.gap_of(name) if sign>0 else hz0-rz-self.gap_of(name))
+        cx = filled(ys,((e[0]+e[1])/2)[None],est_x[None])[0]; cz = filled(ys,((e[2]+e[3])/2)[None],est_z[None])[0]
         self.given[name] = dict(host=host)
         self.put(name,shape.sweep(np.c_[cx,ys,cz],rx,rz),self.paint(name),host=host)
 
@@ -219,11 +249,26 @@ class Placer(Parts):
     # ---- strands
 
     def strand(self, name):
-        """Strands that go around the head: anchored to the head axis, with quadrant radii to their measured edges, what they lie on, and where they are drawn."""
-        top,low,_ = self.rows(name); ys = np.arange(top,low+1); hold = self.within(name); sides = self.sections(name,ys,hold,False); shown = {view:solid.evened(self.own(view,s),self.line) for view,s in self.views_of(name)}
+        """Strands that go around the head: anchored to the head axis, with quadrant radii, 3D open-front arc for the face opening, and hem lines, with zero 2D mask carving."""
+        top,low,_ = self.rows(name); ys = np.arange(top,low+1.); hold = self.within(name); sides = x0,x1,z0,z1 = self.sections(name,ys.astype(int),hold,False)
         head = getattr(self,"shapes",{}).get("head",{}).get("own",[None])[0]
-        centre = (np.full(len(ys),float(head["a"][0])),np.full(len(ys),float(head["a"][2]))) if head is not None else None
-        self.put(name,shape.hair(sides,ys,[v for n,v in hold.items() if n!="face"],self.values["face"],self.gap_of(name),self.line,self.step,self.turns(sides),self.sheet,shown,self.ends_of(name),centre),self.paint(name))
+        cx,cz = (np.clip(np.full(len(ys),float(head["a"][0])),x0+self.step,x1-self.step),np.clip(np.full(len(ys),float(head["a"][2])),z0+self.step,z1-self.step)) if head is not None else ((x0+x1)/2,(z0+z1)/2)
+        ears = [e for e in self.values if base(e) in self.roles and self.role(e)["shape"]=="ear" and self.sheet.seen("side",base(e))]
+        held = [v for n,v in hold.items() if n!="face" and n not in ears]
+        count = self.turns(sides); own = shape.quarters(np.maximum(cx-x0,0.),np.maximum(x1-cx,0.),np.maximum(cz-z0,0.),np.maximum(z1-cz,0.),count)
+        need = shape.needed([*held,self.values["face"]],self.gap_of(name),ys,cx,cz,count,self.step); R = shape.around(own,need,self.line,self.gap_of(name))
+        start,way = shape.rays(ys,cx,cz,count); p = (start+way*R[...,None]).reshape(-1,3); keep = None
+        if getattr(self,"lines",None) and name in self.lines and self.lines[name]:
+            drawn = {v:{k:(np.array(q["x"]),form.settled(*np.clip(q[k],top-1,low+1),self.line,j)) for j,k in enumerate(("begin","end"))} for v,q in self.lines[name].items()}
+            shown = next(drawn[v] for v in ("front","back","side") if v in drawn); line = {v:drawn.get(v,shown) for v in ALONG}; both = {k:{v:line[v][k] for v in ("front","back")} for k in ("begin","end")}
+            f = dict(ys=ys,cx=cx,cz=cz,half=(x1-x0)/2,blur=2*self.line+1,**both)
+            keep = np.minimum(p[:,1]-form.line_at(f,"begin",p),form.line_at(f,"end",p)-p[:,1]).reshape(R.shape)
+        for e in ears:
+            ed = shape.out(self.values[e],p).reshape(R.shape)
+            keep = ed if keep is None else np.minimum(keep,ed)
+        arc = self.open_arc(name,ys,cx,R,always=True)
+        seen = np.isfinite(self.edges(name,ys.astype(int),False)[0]).any(0)
+        self.put(name,shape.hair(sides,ys,held,self.values["face"],self.gap_of(name),self.line,self.step,count,(cx,cz),arc,keep,seen),self.paint(name))
 
     # ---- what lies on others
 
@@ -291,7 +336,7 @@ class Placer(Parts):
 
     def run(self):
         """The values of every part, after those of all that it lies on or goes around."""
-        ways = dict(wrap=self.around_axis,tube=self.around_axis,band=self.band,strand=self.strand,sweep=self.sweep,closed=self.closed,flare=self.flare,cord=self.attached,attached=self.attached,separate=self.held)
+        ways = dict(wrap=self.around_axis,tube=self.around_axis,band=self.band,strand=self.strand,sweep=self.sweep,closed=self.closed,flare=self.flare,cord=self.sweep,attached=self.attached,separate=self.held)
         for n in self.plans["order"]: ways[self.role(n)["shape"]](n)
 
 

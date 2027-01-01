@@ -136,6 +136,7 @@ def surface_grid(q, size):
     dv = np.linalg.norm(np.diff(g,axis=0),axis=-1).max(initial=size)
     du = np.linalg.norm(np.roll(g,-1,1)-g,axis=-1).max(initial=size) if closed else np.linalg.norm(np.diff(g,axis=1),axis=-1).max(initial=size)
     nv = max(int(np.ceil((m-1)*dv/size))+1,m); nu = max(int(np.ceil((n if closed else n-1)*du/size))+(0 if closed else 1),n)
+    if nv==m and nu==n: return g
     iv = np.linspace(0,m-1,nv); iu = np.linspace(0,n,nu+1)[:-1] if closed else np.linspace(0,n-1,nu)
     vi,ui = np.meshgrid(iv,iu,indexing="ij")
     return np.stack([nd.map_coordinates(g[...,k],[vi,ui],order=1,mode="grid-wrap" if closed else "nearest") for k in range(3)],-1)
@@ -278,7 +279,8 @@ def sheet(ys, cx, cz, radius, inner=0., keep=np.inf, arc=None):
     if arc is not None:
         a0,a1 = (np.broadcast_to(np.asarray(k,float)[:,None] if np.ndim(k)==1 else np.asarray(k,float),radius.shape) for k in arc)
         t = np.arange(radius.shape[1])*2*np.pi/radius.shape[1]; mid,half = (a0+a1)/2,(a1-a0)/2
-        kept_ = np.minimum(kept_,(half-np.abs(np.angle(np.exp(1j*(t[None]-mid)))))*radius)
+        arc_keep = np.where(half<np.pi-1e-6,(half-np.abs(np.angle(np.exp(1j*(t[None]-mid)))))*radius,FAR)
+        kept_ = np.minimum(kept_,arc_keep)
     return dict(kind="sheet",ys=np.asarray(ys,float),cx=np.asarray(cx,float),cz=np.asarray(cz,float),radius=radius,inner=wide(inner),keep=np.clip(kept_,-FAR,FAR))
 
 
@@ -364,45 +366,41 @@ def foot_ring(q):
 
 
 def plate(root, mid, rim, top, outline, cloth, line, step, hold, pad):
-    """The values of a plate that grows out of a ring, such as a brim. root: the ring it starts from, going around mid, as foot_ring gives it. rim: its outer edge. top: its upper outline from the side, as (z, height).
-    outline: its upper outline in front, as (x, height). cloth: how thick it is. line: the width of a drawn line, step: the distance of two splats. hold, pad: the parts that it lies over, and the air between."""
-    # Two places to a splat, along the rim and from the root to it.
+    """Build a flaring 3D surface patch from a root ring to an outer rim ring over what it holds, returning a unified surface kernel."""
     each = step/2; h = np.linspace(-np.pi,np.pi,int(np.ceil(np.linalg.norm(rim-np.roll(rim,-1,0),axis=1).sum()/each))+1)[:-1]; ring = lambda a,p: np.stack([np.interp(h,a,k,period=2*np.pi) for k in p.T],-1)
     a = ring(np.linspace(-np.pi,np.pi,len(root)+1)[:-1],root); b = ring(np.arctan2((rim[:,2]-mid[2])/np.ptp(rim[:,2]),(rim[:,0]-mid[0])/np.ptp(rim[:,0])),rim); ts = np.linspace(0,1,int(np.ceil(np.linalg.norm(b-a,axis=1).max()/each))+1)
     g = a+(b-a)*ts[:,None,None]; soft = lambda k: nd.gaussian_filter1d(k,line/each,axis=0,mode="wrap")
-    # The side view shows how the plate bulges between its root and its rim. That holds in the plane of that view and fades to the sides. It never comes above its outline in front.
     up = np.maximum(np.minimum(g[...,1]-np.interp(g[...,2],*top,left=np.inf,right=np.inf),g[...,1]-np.interp(g[...,0],*outline)),0); w = 4*ts*(1-ts); bulge = soft(w@up/(w@w)*np.sin(h)**2)
-    # All places on one way from the root to the rim are lifted in the same direction: square to that way and to the ring, upward or outward.
     rise = solid.unit(soft(solid.unit(np.cross(b-a,np.roll(a,-1,0)-np.roll(a,1,0))))); g[...,1] -= bulge*w[:,None]
-    tight = min(np.linalg.norm(k-np.roll(k,-1,0),axis=1).mean() for k in (a,b)) # At the root the directions lie closer together than at the rim. The width of a line holds there too.
-    # Every place of the parts below counts in the place of the net that is nearest to it, if it lies in the direction in which that is lifted, and in all others around that one, as far as the ball around it reaches.
+    tight = min(np.linalg.norm(k-np.roll(k,-1,0),axis=1).mean() for k in (a,b))
     from scipy.spatial import cKDTree
-    p = places_of(hold); k = cKDTree(g.reshape(-1,3)).query(p,workers=-1)[1]; p = p-g.reshape(-1,3)[k]; i,j = np.divmod(k,len(h)); way = rise[j]; high = (p*way).sum(1); rho = air(pad,step); m = np.linalg.norm(p-way*high[:,None],axis=1)<=rho; i,j = i[m],j[m]
+    p = places_of(hold); k = cKDTree(g.reshape(-1,3)).query(p,workers=-1)[1]; p = p-g.reshape(-1,3)[k]; i,j = np.divmod(k,len(h)); way = rise[j]; high = (p*way).sum(1); rho = air(pad+cloth/2,step); m = np.linalg.norm(p-way*high[:,None],axis=1)<=rho; i,j = i[m],j[m]
     down,along = np.linalg.norm(b-a,axis=1)/(len(ts)-1),np.linalg.norm(np.roll(g,-1,1)-g,axis=-1); lift = above((len(ts),len(h)),i,j,high[m],rho,down[j],along[i,j],True)
-    lift = covering(np.maximum(lift+cloth/2,0),(line/each,line/tight),True); return dict(kind="plate",root=a,mid=np.asarray(mid,float),rim=b,bulge=bulge,rise=rise,lift=lift,cloth=float(cloth),ts=ts)
+    lift = covering(np.maximum(lift,0),(line/each,line/tight),True)
+    g = g+rise*lift[...,None]
+    # Inset both v-ends by cloth/2 along arc length so on_surface's outward cloth/2 edge caps land exactly on root and rim.
+    way = np.vstack([np.zeros(len(h)),np.cumsum(np.linalg.norm(np.diff(g,axis=0),axis=-1),0)]); half = np.minimum(cloth/2,way[-1]/2)
+    want = half+(way[-1]-2*half)*np.linspace(0,1,len(ts))[:,None]; first = np.r_[0,np.cumsum(way[-1]+1)[:-1]]
+    idx = np.interp((want+first).T.ravel(),(way+first).T.ravel(),np.arange(way.size)); i0 = np.minimum(idx.astype(int),way.size-2)
+    flat = g.transpose(1,0,2).reshape(-1,3); g = (flat[i0]+(flat[i0+1]-flat[i0])*(idx-i0)[:,None]).reshape(len(h),len(ts),3).transpose(1,0,2)
+    return dict(surface(g,cloth,closed_u=True),bulge=bulge,lift=lift)
 
 
-def hair(sides, ys, held, head, pad, line, step, count, at, shown, ends, centre=None):
-    """The values of hair around a head: one smooth cover, as far out as it is measured, and full down to what it lies on.
-    sides: left, right, back and front of it for every row of ys. held, head: the parts it lies on. pad: the air between. line: the width of a drawn line. at: solid.Views.
-    shown: per view the signed distance to the outline of what is drawn of it, positive inside. ends: per view the signed distance to where it can go on, and how far the views disagree. centre: optional (cx, cz) axis anchored to the head."""
+def hair(sides, ys, held, head, pad, line, step, count, centre=None, arc=None, keep=None, seen=None):
+    """Smooth 3D hair shell around a head using quadrant radii, inner core clearance, 1D row visibility, and optional 3D open-front angular interval (arc), with zero 2D mask carving."""
     ys = np.asarray(ys,float); x0,x1,z0,z1 = (np.asarray(k,float) for k in sides); cx,cz = ((x0+x1)/2,(z0+z1)/2) if centre is None else (np.asarray(centre[0],float),np.asarray(centre[1],float))
-    own = quarters(np.maximum(cx-x0,0.),np.maximum(x1-cx,0.),np.maximum(cz-z0,0.),np.maximum(z1-cz,0.),count); axis,way = rays(ys,cx,cz,count); need = needed([*held,head],pad,ys,cx,cz,count,step); S = around(own,need,line,pad); s,c = way[0,:,0],way[0,:,2]
-    turn = (np.roll(S,-1,1)-np.roll(S,1,1))*count/(4*np.pi)/np.maximum(S,1.); n = solid.unit(np.stack([s-turn*c,0*S,c+turn*s],-1)); looks = solid.faces(n.reshape(-1,3)) # How directly every view looks at the cover.
-    face = lambda v: looks[v].reshape(S.shape); on = lambda R: axis+way*R[...,None]; ink = {v:np.clip(1+at.look(k,v,on(S))/line,0,1) for v,k in shown.items()}
-    sure = lambda much: np.max([np.zeros(S.shape),*(np.where(face(v)>0,k,0) for v,k in much.items())],0) # A place is drawn as much as the view tells that shows it best, of those that see it from their own side.
-    seen = sure(ink).max(1,keepdims=True); R = np.maximum(S*seen+need*(1-seen),need) # Only rows completely hidden (e.g. under a hat) hug the inner core; visible rows stay smooth without 2D mask cliffs.
-    # Smoothly blend each facing view's reach with sharp facing weights so each view governs its own side cleanly without a 45-degree cut.
-    p = on(R); ws = [(f:=np.maximum(face(v),0.))*f*f*f for v,_,_ in ends]; ds = [at.look(free,v,p)+loose+.5 for v,free,loose in ends]
-    wsum = sum(ws,np.zeros(R.shape)); edge = np.where(wsum>0,sum((w*d for w,d in zip(ws,ds)),np.zeros(R.shape))/np.maximum(wsum,1e-9),R)
-    keep = np.minimum(np.minimum(R,np.broadcast_to(np.minimum(ys-ys[0],ys[-1]-ys)[:,None],R.shape)),edge)
-    full = R-np.maximum(need-pad,0); thick = full*np.sqrt(1-(1-np.clip(np.divide(keep,full,out=np.zeros(R.shape),where=full>0),0,1))**2); return sheet(ys,cx,cz,R,R-thick,keep) # Toward its border it gets thinner, down to nothing.
+    own = quarters(np.maximum(cx-x0,0.),np.maximum(x1-cx,0.),np.maximum(cz-z0,0.),np.maximum(z1-cz,0.),count); need = needed([*held,head],pad,ys,cx,cz,count,step); R = around(own,need,line,pad)
+    if seen is not None: w = np.asarray(seen,float)[:,None]; R = np.maximum(R*w+need*(1-w),need)
+    span = np.broadcast_to(np.minimum(ys-ys[0],ys[-1]-ys)[:,None],R.shape); keep = span if keep is None else np.minimum(span,keep)
+    keep = np.minimum(R,keep)
+    full = R-np.maximum(need-pad,0); thick = full*np.sqrt(1-(1-np.clip(np.divide(keep,full,out=np.zeros(R.shape),where=full>0),0,1))**2); return sheet(ys,cx,cz,R,R-thick,keep,arc=arc)
 
 
 # ---- places on the surface of a part
 
 def cloth(q, size):
-    """Places in the middle of the cloth of a plate, no further apart than size, by row from the root to the rim and by direction. The middle ends half the thickness of the cloth before both of its ends, measured along the way, so that the round edges end in the lines themselves."""
+    """Places in the middle of the cloth of a surface or plate, no further apart than size."""
+    if q["kind"]=="surface": return surface_grid(q,size)
     n = len(q["root"]); long = np.linalg.norm(q["rim"]-np.roll(q["rim"],-1,0),axis=1).sum(); h = np.linspace(0,n,max(int(np.ceil(long/size)),n)+1)[:-1]; ring = lambda k: nd.map_coordinates(k,[h],order=1,mode="grid-wrap"); a,b,rise = (np.stack([ring(k) for k in q[name].T],-1) for name in ("root","rim","rise")); bulge = ring(q["bulge"])
     ts = q["ts"]; most = np.linalg.norm(q["rim"]-q["root"],axis=1).max(); t = np.linspace(ts[0],ts[-1],max(int(np.ceil((ts[-1]-ts[0])*most/size)),len(ts))+1); i,j = np.meshgrid(np.interp(t,ts,np.arange(len(ts))),h,indexing="ij"); lift = read(q["lift"],corners(q["lift"].shape,i.ravel(),j.ravel(),True))[0].reshape(i.shape)
     g = a+(b-a)*t[:,None,None]+rise*lift[...,None]; g[...,1] -= bulge*(4*t*(1-t))[:,None]

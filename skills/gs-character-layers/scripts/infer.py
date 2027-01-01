@@ -76,14 +76,8 @@ def figure_of(q, told, ids, cfg, v, parts, own, to, floor, height):
         far = label.far_limbs({i:(m,(first==i)&~m) for i,m in ends.items()},o,assign.ink(pic,solid_)>.5)
     lift = cfg["crop"][1]+dict(item=cfg["box"][3]).get(v,floor)-cfg["box"][3]; y = np.arange(height)-lift; ok = (y>=0)&(y<len(o))
     def shift(k, fill): out = np.full((height,*k.shape[1:]),fill,k.dtype); out[ok] = k[y[ok]]; return out
-    return dict(owner=shift(o,0),far=shift(far,False),alien=shift(alien,False),held=shift(held,False),eye=shift(np.any([np.zeros(o.shape,bool),*eyes],0),False),image=shift(pic,255),left=cfg["crop"][0],
+    return dict(owner=shift(o,0),far=shift(far,False),alien=shift(alien,False),held=shift(held,False),eye=shift(np.any([np.zeros(o.shape,bool),*eyes],0),False),profiles=shift(q["profiles"],0),offsets=q["offsets"],image=shift(pic,255),left=cfg["crop"][0],
                 eyes=[[float(x.mean()+.5),float(k.mean()+.5+lift)] for k,x in map(np.nonzero,eyes)])
-
-
-def line_width(sheet):
-    """How wide the dark outline is: from the figure's border inward until the color is halfway between the line and the surface."""
-    o = sheet.owner["front"]>0; d = nd.distance_transform_edt(o); g = sheet.image["front"].mean(-1); level = np.array([np.median(g[(d>k)&(d<=k+1)]) for k in range(8)])
-    past = np.flatnonzero(level>(np.median(level[5:])+level[:4].min())/2); return float([*past[past>=level[:4].argmin()],3][0])
 
 
 def marks_of(drawn, eyes, axes, line, views):
@@ -99,6 +93,7 @@ def marks_of(drawn, eyes, axes, line, views):
 def infer(work):
     """From measured/, parts.json and relations.json to inferred/: one owner per pixel, and every number the pixels show."""
     src,out = work/"measured",work/"inferred"; out.mkdir(exist_ok=True); info,cfg,told = (read(src/f) for f in ("regions.json","figures.json","pieces.json")); regions,pieces,view = names_in(info,told,cfg)
+    if "line" not in told: raise SystemExit("Missing measured color profiles. Run measure again.")
     parts = agent.read_parts(work/"parts.json",{v:[*rs,*pieces[v]] for v,rs in regions.items()}); to,own = named(parts); asked = unnamed(parts,regions,pieces); tables = stored(src/"pieces.npz")
     names = [q["id"] for q in own]; kind = {q["id"]:q["shape"] for q in own}; ids = lambda group: [i+1 for i,n in enumerate(names) if kind[n] in group]
     floor = cfg[info["views"]["front"]]["box"][3]; called = {k:dict(item=k).get(v,v) for k,v in view.items()} # Every item keeps a name of its own.
@@ -108,7 +103,7 @@ def infer(work):
     for v in {"side"}&axes.keys():
         # The face looks away from the middle of the head.
         o = data[v]["owner"]; m = o==names.index("face")+1; axes[v]["facing"] = int(np.copysign(1,np.nonzero(m)[1].mean()-np.nonzero((o>0)&m.any(1)[:,None])[1].mean()))
-    sheet = lambda: drawn_sheet.Sheet(image,{v:data[v]["owner"] for v in seen},names,axes,np.zeros((len(names),)*2,bool)); line = line_width(sheet()); reach = 2*max(front["image"].shape[:2])/288; hair = ids({"strand"}); skin = ids({"head"})
+    sheet = lambda: drawn_sheet.Sheet(image,{v:data[v]["owner"] for v in seen},names,axes,np.zeros((len(names),)*2,bool)); line = told["line"]; reach = 2*max(front["image"].shape[:2])/288; hair = ids({"strand"}); skin = ids({"head"})
     face_points = lambda q: [pts[k][:2] for k in (f"face0_{i}" for i in q) if k in pts]
     # Where a brow runs is read first: it is drawn through hair and skin alike, and is no strand.
     brows = {k:tool.follow(front["image"],np.isin(front["owner"],hair+skin),face_points(tool.FACE[k]),line,reach) for k in ("brow_right","brow_left")}; path = np.zeros(front["owner"].shape,bool)
@@ -128,7 +123,7 @@ def infer(work):
     save(out/"measurements.json",dict(line=line,hairline={v:tool.border(o,hair,skin) for v,o in owner.items()},floor=floor,axes=axes,marks=drawn,features=features,brows=brows))
     save(out/"parts.json",own); save(out/"called.json",{k:v for k,v in to.items() if k!=v}); save(out/"eyes.json",{v:data[v]["eyes"] for v in seen})
     save(out/"overlaps.json",{v:dict(contacts=[[*k,*q] for k,q in e["contacts"].items()],around=e["around"]) for v,e in edges.items()})
-    np.savez_compressed(out/"regions.npz",**{f"{v}/{k}":q[k] for v,q in data.items() for k in ("owner","far","alien","image")},**left,
+    np.savez_compressed(out/"regions.npz",**{f"{v}/{k}":q[k] for v,q in data.items() for k in ("owner","far","alien","image","profiles","offsets")},**left,
                         **{f"{v}/groove/{n}":tool.grooves(image[v],owner[v]==flat.id[n],line) for v in seen for n in names if kind[n] in shapes.GROOVES and flat.seen(v,n)})
     label.picture({v:Image.fromarray(q["image"]) for v,q in data.items()},{v:q["owner"] for v,q in data.items()},names,out/"owners.png")
     divide(work,asked); print({n:sorted(v for v in seen if flat.seen(v,n)) for n in names})
@@ -158,8 +153,15 @@ def divide(work, asked):
     apart = {names[i-1] for v in items for i in np.unique(data["owner"][v,""]) if i}; gone = {n for n in names if table[n]["on"]=="prop"}&(apart|{*names}-{n for _,n in shown})
     figure = [n for n in names if n not in gone]; back = np.zeros(len(names)+1,int); back[[names.index(n)+1 for n in figure]] = np.arange(len(figure))+1
     owner,new = relate.split({v:back[o] for v,o in pixels.items()},figure,table,left,facing,data["far"].get(("side",""))); image = dict(drawn)
-    for v in {"side"}&owner.keys(): owner[v],image[v],alien[v] = relate.level(owner,image[v],alien[v],new,table,facing)
-    behind = hides(new); sheet = drawn_sheet.Sheet(image,owner,new,axes,behind,alien)
+    def colors(v,o):
+        return drawn_sheet.match_profiles(o,data["image"][v,""],data["offsets"][v,""],data["profiles"][v,""],data["alien"][v,""])
+    samples = {v:colors(v,o) for v,o in owner.items()}
+    for v in {"side"}&owner.keys():
+        # Carry the sample and its reliability through exactly the same row map.
+        packed = np.dstack((image[v],samples[v]))
+        owner[v],packed,alien[v] = relate.level(owner,packed,alien[v],new,table,facing)
+        image[v],samples[v] = packed[...,:3].astype(image[v].dtype),packed[...,3:]
+    behind = hides(new); sheet = drawn_sheet.Sheet(image,owner,new,axes,behind,alien,samples)
     hosts = relate.hosts(sheet,table,said)
     brims(sheet,table); bare = {n for n in new if row(n).get("skin")}; sheet.skin = [n for n in new if n in bare|{"face"}]; shape = lambda n: row(n)["shape"]
     shown = [(v,n) for v in views for n in new if sheet.seen(v,n)]
@@ -177,6 +179,7 @@ def divide(work, asked):
         # Something drawn once, on its own.
         o = data["owner"][v,""]; alone = drawn_sheet.Sheet({"front":data["image"][v,""]},{"front":o},names,{"front":dict(origin=float(np.nonzero(o)[1].mean()))},np.zeros((len(names),)*2,bool)); tables[f"{v}/origin/all"] = np.array(alone.axes["front"]["origin"])
         told[v] = [n for n in names if alone.seen("front",n)]
+        alone.samples["front"] = colors(v,o)
         for n in told[v]: own = o==alone.id[n]; tables[f"{v}/shape/{n}"],tables[f"{v}/round/{n}"] = own,solid.swell(own); tints[v,n] = alone.ink("front",n,line)
     save(src/"described.json",dict(runs=relate.table_of(owner,new,table,axes),table=table,note=note,said=said,names=new,shown=told,hides=behind,holds=relate.holds(new,table,sheet.grown),hosts=hosts,most=most,gap=gap,marks=marks_of(num["marks"],read(src/"eyes.json"),axes,line,views),chin_tip=tool.tip(owner["front"]==sheet.id["face"]),ends=[[*k,y,met] for k,(y,met) in tool.beyond(sheet,line,[n for n in new if shape(n)=="attached"]).items()]))
     # For the last check only: the drawing and the regions that the finished figure is compared with.

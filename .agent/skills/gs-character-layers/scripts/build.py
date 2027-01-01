@@ -59,7 +59,7 @@ def build(work, out, step):
     made = {n:make_one(n) for n in cfg["parts"]}
     hexed = lambda c: "#"+"".join(f"{int(v):02x}" for v in np.clip(np.median(c,axis=0),0,255)); rows = {n:spans(p) for n,(_,p,_,_) in made.items()}
     write(out/"design.json",dict(frame=frame,step=max(step,min(q["spacing"] for q in cfg["parts"].values())),parts=[dict(id=n,bone=cfg["parts"][n]["bone"],layer=dict(body="base").get(u,u),color=hexed(made[n][3]),rows=rows[n]) for u,ns in units.items() for n in ns]))
-    plan = {u:dict(slots=[u],order=i+1,parts=ns,covers={n:cfg["parts"][n]["around"] for n in ns}) for i,(u,ns) in enumerate(worn.items(),1)}
+    plan = {u:dict(slots=[u],order=i+1,parts=ns,covers={n:cfg["parts"][n]["around"] for n in ns if cfg["parts"][n]["around"]}) for i,(u,ns) in enumerate(worn.items(),1)}
     write(out/"plan.json",plan); sha = md.digest(out/"design.json")
     write(out/"measurement.json",dict(design_sha256=sha,wardrobe=plan,sources={},units=units,parts={n:dict(origin=cfg["parts"][n].get("origin","measured")) for n in made},version=1))
     count = {}

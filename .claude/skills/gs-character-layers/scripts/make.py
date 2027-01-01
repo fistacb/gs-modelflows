@@ -4,7 +4,6 @@ python make.py measure WORK      Reads WORK/sheet.png, writes WORK/measured: the
 python make.py infer WORK        Reads WORK/measured, WORK/parts.json and WORK/relations.json, writes WORK/inferred.
 python make.py place WORK        Reads WORK/inferred, writes WORK/placed.
 python make.py build WORK OUT    Lays the splats directly from WORK/placed, assembles them and draws them beside the drawing.
-python make.py fit SOURCE WEARER OUT   Makes the clothes of one WORK for the body of another and builds them.
 Clothes are changed with gs-character-rig: wardrobe.py dress, on OUT/set.
 
 Folders of the models: --comfy or GS_COMFYUI_DIR, --comfy-python or GS_COMFYUI_PYTHON, --pose or GS_POSE_DIR.
@@ -69,6 +68,4 @@ if __name__=="__main__":
     command("infer",lambda a: run(a.work,"inferred",hashlib.sha256((a.work/"measured/sheet.png").read_bytes()).hexdigest(),infer.infer),"work")
     command("place",lambda a: run(a.work,"placed",current(a.work,"inferred"),settle.settle),"work")
     command("build",lambda a: ((sheet := current(a.work,"placed")),lay(a.work,a.out,a.step),attempt(a.work,a.out,sheet),review.check(a.work,a.out)),"work","out").add_argument("--step",type=float,help="lay at most one splat per cell of this many pixels. Without it every settled place gets one")
-    p = command("fit",lambda a: (current(a.source,"placed"),current(a.wearer,"placed"),__import__("refit").fit(a.source,a.wearer,a.out,a.units,a.keep),lay(a.out,a.out/"out",None),review.from_above(a.out/"out/full/static.ply",a.out/"out/preview.png")),"source","wearer","out") # WORK of the character whose clothes are taken, WORK of the one that puts them on.
-    p.add_argument("--units",nargs="*",default=[],help="which units to take. Without it all"); p.add_argument("--keep",nargs="*",default=[],help="which units of the wearer stay on, such as the hair")
     a = cli.parse_args(); a.do(a)

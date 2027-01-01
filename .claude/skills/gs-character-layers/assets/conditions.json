@@ -108,9 +108,21 @@
         ]
       },
       "place.py": {
+        "band": [
+          "ys <= f_ys[-1]",
+          "ys >= f_ys[0]"
+        ],
         "open_arc": [
           "y < 0",
           "y >= own.shape[0]"
+        ]
+      },
+      "sheet.py": {
+        "match_profiles": [
+          "i < len(owner)",
+          "j < owner.shape[1]",
+          "u < len(owner)",
+          "v < owner.shape[1]"
         ]
       }
     },
@@ -176,6 +188,9 @@
         ]
       },
       "place.py": {
+        "sweep": [
+          "sign > 0"
+        ],
         "within": [
           "np.median(first + last, 1) > top + low"
         ]
@@ -208,11 +223,6 @@
           "2 * (owner == i + 1).sum() < k['mask'].sum()"
         ]
       },
-      "infer.py": {
-        "line_width": [
-          "past >= level[:4].argmin()"
-        ]
-      },
       "joints.py": {
         "nearer": [
           "left < right"
@@ -235,6 +245,16 @@
       "solid.py": {
         "radius": [
           "d >= nd.maximum_filter(d, 3) - 1e-06"
+        ]
+      },
+      "measure.py": {
+        "line_width": [
+          "past >= level[:4].argmin()"
+        ]
+      },
+      "sheet.py": {
+        "match_profiles": [
+          "score > best"
         ]
       }
     },
@@ -320,10 +340,6 @@
       "infer.py": {
         "figure_of": [
           "np.array([0.0, *(p['radius'] for p in told['pieces'])]) > cell"
-        ],
-        "line_width": [
-          "d <= k + 1",
-          "d > k"
         ]
       },
       "joints.py": {
@@ -355,6 +371,12 @@
         ],
         "radius": [
           "(yy - y) ** 2 + (xx - x) ** 2 < r * r + 1"
+        ]
+      },
+      "measure.py": {
+        "line_width": [
+          "depth <= k + 1",
+          "depth > k"
         ]
       }
     },
@@ -410,18 +432,13 @@
           "off > split(off[m])"
         ]
       },
-      "infer.py": {
+      "measure.py": {
         "line_width": [
           "level > (np.median(level[5:]) + level[:4].min()) / 2"
         ]
       }
     },
     "report": {
-      "refit.py": {
-        "fit": [
-          "q > rows[n]['spacing'] / 2"
-        ]
-      },
       "review.py": {
         "bare_head": [
           "p[:, 1] < y1 + 5",

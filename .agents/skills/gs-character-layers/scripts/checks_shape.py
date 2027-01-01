@@ -61,10 +61,12 @@ class Views(solid.Views):
 
 def wig(held=(), pad=1., wide=40., bare=False, rows=np.arange(0.,81.)):
     """Hair as a long oval around the height, on a ball for a head."""
-    at = Views(100); x = np.arange(200)+.5-100; y = np.arange(120)+.5; edge = np.broadcast_to(wide+40-abs(x),(120,200))
-    free = {v:np.full((120,200),60.) for v in solid.VIEWS}
-    if bare: free["front"] = np.maximum(abs(x)-15,(30-y)[:,None])
-    return shape.hair([0*rows-wide,0*rows+wide,0*rows-wide*1.1,0*rows+wide*1.1],rows,[shape.known(k,1.) for k in held],shape.known(ball((0,40,0),30),1.),pad,4.,1.,360,at,{v:edge for v in solid.VIEWS},[(v,k,0.) for v,k in free.items()])
+    arc = None
+    if bare:
+        a0 = np.where(rows>30,float(np.arcsin(min(15./wide,1.))),0.)
+        a1 = np.where(rows>30,2*np.pi-float(np.arcsin(min(15./wide,1.))),2*np.pi)
+        arc = (a0,a1)
+    return shape.hair([0*rows-wide,0*rows+wide,0*rows-wide*1.1,0*rows+wide*1.1],rows,[shape.known(k,1.) for k in held],shape.known(ball((0,40,0),30),1.),pad,4.,1.,360,arc=arc)
 
 
 class Checks(unittest.TestCase):
@@ -153,8 +155,8 @@ class Checks(unittest.TestCase):
 
     def test_hidden_hair(self):
         """No view draws the hair: it lies on the head with the air between."""
-        rows = np.arange(0.,81.); at = Views(100); none = {v:np.full((120,200),-50.) for v in solid.VIEWS}; free = [(v,np.full((120,200),60.),0.) for v in solid.VIEWS]; head = shape.known(ball((0,40,0),30),1.)
-        w = shape.hair([0*rows-45,0*rows+45,0*rows-45,0*rows+45],rows,[],head,1.,4.,1.,360,at,none,free); self.assertLess(abs(w["radius"]-shape.needed([head],1.,rows,0*rows,0*rows,360,1.)).max(),1e-9); self.assertGreater(w["keep"][20:60].min(),0); self.assertLessEqual(w["keep"][:5].max(),0)
+        rows = np.arange(0.,81.); head = shape.known(ball((0,40,0),30),1.)
+        w = shape.hair([0*rows-45,0*rows+45,0*rows-45,0*rows+45],rows,[],head,1.,4.,1.,360,seen=np.zeros(len(rows),bool)); self.assertLess(abs(w["radius"]-shape.needed([head],1.,rows,0*rows,0*rows,360,1.)).max(),1e-9); self.assertGreater(w["keep"][20:60].min(),0); self.assertLessEqual(w["keep"][:5].max(),0)
 
     def test_the_skin_of_one_limb_does_not_reach_another(self):
         """Two bones stand side by side, with a little air between their surfaces. All ways from the one end on its own surface."""
