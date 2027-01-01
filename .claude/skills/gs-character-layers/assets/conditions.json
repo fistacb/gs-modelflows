@@ -52,11 +52,6 @@
           "a > -far",
           "b < far"
         ],
-        "slope_of_shoulders": [
-          "y < start",
-          "y <= top",
-          "y_ < start"
-        ],
         "sockets": [
           "0 < s < 1",
           "0 < u < 1"
@@ -172,9 +167,6 @@
     },
     "side": {
       "body.py": {
-        "outward": [
-          "sign * ((q[-1][1] - q[-2][1]) * (e[0] - q[-2][0]) - (e[1] - q[-2][1]) * (q[-1][0] - q[-2][0])) <= 0"
-        ],
         "flare_plan": [
           "float(np.nanmin(top_y)) < min(high, low) - self.line"
         ]
@@ -254,11 +246,6 @@
       }
     },
     "step": {
-      "body.py": {
-        "outward": [
-          "len(q) > 1"
-        ]
-      },
       "mesh.py": {
         "lay": [
           "i + j < k",

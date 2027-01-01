@@ -46,15 +46,6 @@ def stretch(on, at):
     return before[row,at]+1,after[row,at]-1
 
 
-def outward(x, y, sign):
-    """The line through these places that bends one way only: the outermost one for sign 1, the innermost one for sign -1."""
-    q = []
-    for e in zip(x,y):
-        while len(q)>1 and sign*((q[-1][1]-q[-2][1])*(e[0]-q[-2][0])-(e[1]-q[-2][1])*(q[-1][0]-q[-2][0]))<=0: q.pop()
-        q.append(e)
-    return np.array(q).T
-
-
 def body_config(names, roles, table, points, frame, step, build):
     """Which measured part tells what about the hidden body. Follows from the chains the parts belong to."""
     of = lambda n:roles[base(n)]; rows_ = lambda n,v:np.array([r[0] for r in table[n]["visible"][v]]); front,side = ([n for n in names if n in table and v in table[n]["visible"]] for v in SECTION)
@@ -128,9 +119,9 @@ def drawn_neck(shapes, table):
 
 
 def neck_shows(shapes, table):
-    """Down to where the neck is as wide as it is drawn: the last row that plain_neck leaves, or two thirds of its length."""
+    """Down to where the neck is as wide as it is drawn: the last row that plain_neck leaves within the neck bone, or two thirds of its length."""
     limb = shapes["neck"]["own"][0]; top,low = limb["a"][1],limb["b"][1]
-    shapes["neck"]["shows"] = float(max([k for n in {"neck"}&{*table} for k in outline(table,[n],"front")],default=top+(low-top)*2/3))
+    shapes["neck"]["shows"] = min(float(max([k for n in {"neck"}&{*table} for k in outline(table,[n],"front")],default=top+(low-top)*2/3)),float(low))
 
 
 def root_of_neck(shapes):
@@ -150,21 +141,6 @@ def root_of_neck(shapes):
     for q,i in (("cu",0),("cv",2)): rows[q] = C[i]+t[up]*(D[i]-C[i])+new[q][up]-(A[i]+h*(B[i]-A[i]))
     trunk.update({q:[*v.tolist(),*trunk[q]] for q,v in rows.items()},t=[*h.tolist(),*trunk["t"]],cap=[float(min([*rows["w"][:1],*rows["d"][:1]],default=1.)),float(far)])
     replaced(shapes,[(limb,limb),(trunk,trunk)])
-
-
-def slope_of_shoulders(shapes):
-    """Connect the neck to the shoulder tips using the skeleton."""
-    limb,trunk,*arms = (shapes[n]["own"][0] for n in ("neck","torso","upper_arm_R","upper_arm_L")); start = float(shapes["neck"]["shows"])
-    old = np.asarray(trunk["t"],float); a,b = np.asarray(trunk["a"],float),np.asarray(trunk["b"],float); t = np.linspace(old[0],old[-1],max(len(old),int(abs((old[-1]-old[0])*(b[1]-a[1])))+1)); y = a[1]+t*(b[1]-a[1]); row = {k:np.interp(t,old,trunk[k]) for k in ("w","d","cu","cv")}
-    out = float(np.mean([abs(l["a"][0]) for l in arms])); top = float(np.mean([l["a"][1]-bone_ends(l)[0] for l in arms])); tip = max(top,start+1)
-    q = np.arange(start,tip+.5); line = np.interp(q,[start,tip],[float(np.interp(start,y,row["w"])),out])
-
-    # Down to the tip of the shoulder that line is the outline, for the trunk and for the root of the neck inside of it. From there to the armpit
-    # the arm goes on, and the trunk comes back to its own width evenly. All at once it would leave a ledge across the chest.
-    edge_ = outward(q,line,-1); pit = max(l["a"][1]+bone_ends(l)[0] for l in arms); k = np.clip((y-top)/max(pit-top,1.),0,1); k = k*k*(3-2*k)
-    row["w"] = np.where(y<start,row["w"],np.where(y<=top,np.interp(y,*edge_),np.maximum(row["w"],out+(row["w"]-out)*k)))
-    y_ = limb["a"][1]+np.asarray(limb["t"],float)*(limb["b"][1]-limb["a"][1]); limb["w"] = np.where(y_<start,limb["w"],np.interp(y_,*edge_)).tolist()
-    trunk.update(t=t.tolist(),**{q:v.tolist() for q,v in row.items()}); replaced(shapes,[(limb,limb),(trunk,trunk)])
 
 
 def straight(x, y, at):
@@ -379,7 +355,6 @@ class Body(Plans):
     def limbs(self):
         self.drawn_limbs()
         root_of_neck(self.shapes)
-        slope_of_shoulders(self.shapes)
         drawn = {dict(face="head").get(n,n) for n in [*self.names("head"),*self.names("hand")]}
         for n in [n for n in self.shapes if n not in {"cranium",*drawn}]: self.put("body_"+n,self.limb(n),self.bare_color(n),shape="estimated from the joints and the table of the body") # A hand that shows in no view is still there, with the shape the body table gives it. Where a hand or the face is drawn, that is built, and no estimated one.
 

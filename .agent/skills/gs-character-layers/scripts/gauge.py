@@ -53,15 +53,15 @@ def other_half(sheet, view, name, line):
 
 
 def lines(sheet, view, name, half=None):
-    """Where the part begins and ends in every column. Its own pixels speak for a stretch of the column, and those of what does not lie over it against one:
-    the stretch most of them agree on is the part. Paper between two of its stretches says nothing: the outline turns away there and comes back.
+    """Where the part begins and ends in every column: from its first own pixel to its last, extended only across pixels of what lies over it.
     What lies over it hides how far it goes, so an end is given as the first and the last row it can be at. half: the pixels of its other half."""
-    o = sheet.owner[view]; own,_,over = lying(sheet,view,name); other = own&np.asarray(half,bool); mine = own&~other
-    gap = (o==0)&np.maximum.accumulate(mine,0)&np.maximum.accumulate(mine[::-1],0)[::-1]; said = np.where(mine,1,np.where(over|other|gap,0,-1)); cols = np.flatnonzero(mine.any(0)); out = [] # A column that shows nothing of it tells nothing.
+    o = sheet.owner[view]; own,_,over = lying(sheet,view,name); other = own&np.asarray(half,bool); mine = own&~other; hid = over|other; cols = np.flatnonzero(mine.any(0)); out = [] # A column that shows nothing of it tells nothing.
     for c in cols:
-        t = np.r_[0,np.cumsum(said[:,c])]; low = np.minimum.accumulate(t); b = int((t-low).argmax()); a = np.flatnonzero(t[:b+1]==low[b]); k = np.flatnonzero(np.r_[t[b+1:],t[b]-1]!=t[b])[0]
+        ys = np.flatnonzero(mine[:,c]); a1,b0 = int(ys[0]),int(ys[-1])+1
+        up = np.flatnonzero(~hid[:a1,c]); a0 = int(up[-1])+1 if len(up) else 0
+        dn = np.flatnonzero(~hid[b0:,c]); b1 = b0+int(dn[0]) if len(dn) else len(o)
         # At the outline against the paper above it the part may as well turn away. Such a column does not tell where it begins.
-        out.append((int(a[0])*bool(o[max(a[0]-1,0),c]),int(a[-1]),b,b+int(k)))
+        out.append((a0*bool(o[max(a0-1,0),c]),a1,b0,b1))
     q = np.array(out,float).T; at = sheet.across(view,cols+.5); i = np.argsort(at)
     return dict(x=at[i].tolist(),begin=q[:2,i].tolist(),end=q[2:,i].tolist())
 
