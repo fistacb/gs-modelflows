@@ -68,6 +68,14 @@ def body_config(names, roles, table, points, frame, step, build):
             at = points[joint+word][1]; near = {n:(max(ys.min()-at,at-ys.max(),0),np.ptp(ys)) for n in side if of(n)["on"]==chain for ys in [rows_(n,"side")]}
             cfg["depth"].update({joint+word:n for n in sorted(near,key=near.get)[:1]})
     cfg["girth"].update({n:dict(id=n,y=neck_rows(table,"front")) for n in {"neck"}&{*front}})
+    # Measure limb girth from visible bare skin only where BOTH edges are unhidden (never occluded slivers).
+    for limb,chain,a,b in (("forearm","arm","elbow","wrist"),("shin","leg","knee","ankle")):
+        for s,word in WORD.items():
+            y0,y1 = sorted((float(points[a+word][1]),float(points[b+word][1])))
+            cands = [n for n in front if of(n)["shape"]=="skin" and of(n)["on"]==chain and together(n,s)]
+            for n in cands[:1]:
+                free_ys = [y for y,e in outline(table,[n],"front").items() if np.isfinite(e).all() and y0<=y<=y1]
+                if len(free_ys)>=3: cfg["girth"][limb+s] = dict(id=n,y=[min(free_ys),max(free_ys)],layers=[])
     # A width counts only where both of its edges are seen. skeleton.py needs three of them.
     whole = lambda g: sum(np.isfinite(e).all() and g["y"][0]<=y<=g["y"][1] for y,e in outline(table,[g["id"]],"front",g["y"]).items())
     cfg["girth"] = {k:g for k,g in cfg["girth"].items() if whole(g)>=3}

@@ -17,7 +17,8 @@
     "bounds": {
       "body.py": {
         "body_config": [
-          "g['y'][0] <= y <= g['y'][1]"
+          "g['y'][0] <= y <= g['y'][1]",
+          "y0 <= y <= y1"
         ],
         "drawn_neck": [
           "k <= last"
@@ -135,6 +136,7 @@
     "enough": {
       "body.py": {
         "body_config": [
+          "len(free_ys) >= 3",
           "whole(g) >= 3"
         ],
         "fit_body": [

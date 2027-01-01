@@ -57,7 +57,7 @@ def lines(sheet, view, name, half=None):
     the stretch most of them agree on is the part. Paper between two of its stretches says nothing: the outline turns away there and comes back.
     What lies over it hides how far it goes, so an end is given as the first and the last row it can be at. half: the pixels of its other half."""
     o = sheet.owner[view]; own,_,over = lying(sheet,view,name); other = own&np.asarray(half,bool); mine = own&~other
-    gap = (o==0)&np.maximum.accumulate(mine,0)&np.maximum.accumulate(mine[::-1],0)[::-1]; said = np.where(mine,1,np.where(over|other|gap,0,-1)); cols = np.flatnonzero(mine.any(0)); out = [] # A column that shows nothing of it tells nothing.
+    gap = np.maximum.accumulate(mine,0)&np.maximum.accumulate(mine[::-1],0)[::-1]; said = np.where(mine,1,np.where(over|other|gap,0,-1)); cols = np.flatnonzero(mine.any(0)); out = [] # A column that shows nothing of it tells nothing.
     for c in cols:
         t = np.r_[0,np.cumsum(said[:,c])]; low = np.minimum.accumulate(t); b = int((t-low).argmax()); a = np.flatnonzero(t[:b+1]==low[b]); k = np.flatnonzero(np.r_[t[b+1:],t[b]-1]!=t[b])[0]
         # At the outline against the paper above it the part may as well turn away. Such a column does not tell where it begins.
